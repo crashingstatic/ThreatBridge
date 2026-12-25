@@ -4,7 +4,7 @@
 //   TB_URL=http://127.0.0.1:5055 node tests/ui_smoke.mjs [screenshot-dir]
 // Needs the `playwright` npm package (see ui_helpers.mjs).
 import assert from "node:assert/strict";
-import { accepting, checkpoint, clickMap, finish, launch } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, finish, launch, unexclude } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5055";
 const SHOTS = process.argv[2];
@@ -162,10 +162,10 @@ try {
 
   // 4. Shared exclude list round-trip through the UI.
   await page.fill("#exclude-input", "10.200.0.0/16");
-  await page.click("#exclude-form button");
+  await accepting(page, /^Add 10\.200\.0\.0\/16 to the shared exclude list\?/, () => page.click("#exclude-form button"));
   await waitStatus(/^Excluded 10\.200\.0\.0\/16 for everyone; re-expand hosts to apply CIDRs$/);
   await page.waitForSelector("#exclude-list li >> text=10.200.0.0/16");
-  await page.click("#exclude-list li:has-text('10.200.0.0/16') button");
+  await unexclude(page, "10.200.0.0/16");
   await waitStatus(/^Removed 10\.200\.0\.0\/16 from exclude list$/);
   await page.waitForSelector("#exclude-list li >> text=10.200.0.0/16", { state: "detached" });
 
@@ -186,7 +186,7 @@ try {
   const marked = await menuItems();
   assert.ok(marked.includes("Unmark compromised"), marked);
   assert.ok(!marked.some((item) => item.startsWith("Mark compromised")), marked);
-  await choose("Unmark compromised");
+  await accepting(page, /^Unmark .* for everyone\?$/, () => choose("Unmark compromised"));
   await waitStatus(new RegExp(`^Unmarked ${esc(victim.id)}$`));
   assert.equal(await detail("Compromised"), "no");
   await page.waitForSelector("#compromised-list li", { state: "detached" });
@@ -195,7 +195,7 @@ try {
   await waitStatus(new RegExp(`^Marked ${esc(victim.id)} compromised at ${esc(victimAnchor)}$`));
   assert.equal(await detail("Compromised"), victimAnchor);
   assert.equal(await page.textContent("#compromised-list li span"), `${victim.id} @ ${victimAnchor}`);
-  await accepting(page, () => page.click("#compromised-list li button"));
+  await accepting(page, /^Unmark /, () => page.click("#compromised-list li button"));
   await waitStatus(new RegExp(`^Unmarked ${esc(victim.id)}$`));
   await page.waitForSelector("#compromised-list li", { state: "detached" });
 

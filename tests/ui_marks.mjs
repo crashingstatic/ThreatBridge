@@ -6,7 +6,7 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_marks.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, clickMap, finish, keepMap, launch } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, finish, keepMap, launch, openFile } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -128,12 +128,14 @@ try {
   await page.waitForSelector(`#marked-flow-list li >> text=${B} → ${F}`);
   assert.equal(await page.textContent("#flows ol.flows li button.mark"), "Unmark");
   assert.ok((await shared()).flows.some((f) => f.src === B && f.dst === F));
-  await page.click("#flows ol.flows li button.mark");
+  await accepting(page, /^Unmark the flow 10\.9\.0\.4 → 10\.9\.0\.6 at .* for everyone\?$/,
+                  () => page.click("#flows ol.flows li button.mark"));
   await page.waitForFunction(() => document.querySelectorAll("#marked-flow-list li").length === 1);
   assert.equal(await page.textContent("#flows ol.flows li button.mark"), "Mark compromised");
 
   // Unmarking X takes its marked flow with it, so A goes too: back to B's lines (ATK-6).
-  await menu(node(X), "Unmark compromised");
+  await accepting(page, /^Unmark 10\.9\.0\.3 and its 1 marked flow for everyone\?$/,
+                  () => menu(node(X), "Unmark compromised"));
   await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 1);
   assert.deepEqual((await shared()).flows, []);
   assert.equal(await hiddenNote(), "2 connection(s) hidden by marks");
@@ -216,6 +218,15 @@ try {
     [B, F, "ssh", "", "suspect"]]);                                   // no Windows events for these hosts
   assert.ok(flowRows.every((c) => /^1:[A-Za-z0-9+/]{27}=$/.test(c[10])), "each flow's Community ID");
   await waitStatus(/^Exported 1 marked host\(s\) and 4 marked or suspect flow\(s\)$/);
+  // The server gives only so many flows: the status says when they aren't all.
+  const cutShort = async (route) => {
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...await response.json(), truncated: true } });
+  };
+  await page.route("**/api/export*", cutShort);
+  await page.click("#export-csv");
+  await waitStatus(/^Exported 1 marked host\(s\) and 4 marked or suspect flow\(s\) \(the first ones only\)$/);
+  assert.ok(await page.$eval("#status", (s) => s.classList.contains("warn")));
 
   // The report (D31): an HTML file, the same in Markdown, and the map as an image, with the
   // evidence files' SHA-256. What it shows from evidence and analysts stays text: a note with
@@ -231,6 +242,13 @@ try {
   await waitStatus(/^No report saved$/);
   assert.equal(reportAsked, "Hashing the evidence files (48.0 GB) for the report will take about 25 min. Continue?");
   await page.unroute("**/api/evidence/estimate");
+  // As if chain.pcap had been changed since the case was built, and the flows cut short (above).
+  await page.route("**/api/evidence", async (route) => {
+    const response = await route.fetch(), evidence = await response.json();
+    for (const f of evidence.files) if (f.path.endsWith("chain.pcap")) f.state = "changed";
+    return route.fulfill({ response, json: evidence });
+  });
+  await page.fill("#range-from", "2024-05-01T00:00:00Z");
   const reportFiles = [];
   const take = (d) => reportFiles.push(d);
   page.on("download", take);
@@ -238,6 +256,9 @@ try {
   await waitStatus(/^Saved the report: /);
   for (let i = 0; i < 100 && reportFiles.length < 3; i++) await page.waitForTimeout(50);
   page.off("download", take);
+  await page.unroute("**/api/evidence");
+  await page.unroute("**/api/export*");
+  await page.fill("#range-from", "");
   const report = Object.fromEntries(reportFiles.map((d) => [d.suggestedFilename().replace(`threatbridge-${A}-`, ""), d]));
   assert.deepEqual(Object.keys(report).sort(), ["map.png", "report.html", "report.md"]);
   assert.equal(await status(), `Saved the report: threatbridge-${A}-report.html, threatbridge-${A}-report.md and ` +
@@ -255,6 +276,7 @@ try {
     h2: [...document.querySelectorAll("h2")].map((h) => h.textContent),
     images: [...document.images].map((i) => i.src.slice(0, 22)),
     pwned: window.pwned === 1,
+    text: document.body.innerText,
     tables: [...document.querySelectorAll("h2")].reduce((o, h) => {
       let t = h.nextElementSibling;
       while (t && t.tagName !== "TABLE" && t.tagName !== "H2") t = t.nextElementSibling;
@@ -274,7 +296,12 @@ try {
   const files = read.tables["Evidence files"];
   assert.deepEqual(files[0], ["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"]);
   assert.deepEqual(files.slice(1).map((r) => r[0].split("/").pop()).sort(), ["Security.jsonl", "chain.pcap", "dhcpd.leases"]);
-  assert.ok(files.slice(1).every((r) => /^[0-9a-f]{64}$/.test(r[3]) && r[4] === "unchanged"), JSON.stringify(files));
+  assert.ok(files.slice(1).every((r) => /^[0-9a-f]{64}$/.test(r[3])), JSON.stringify(files));
+  assert.deepEqual(files.slice(1).map((r) => [r[0].split("/").pop(), r[4]]).sort(),
+                   [["Security.jsonl", "unchanged"], ["chain.pcap", "changed"], ["dhcpd.leases", "unchanged"]]);
+  assert.ok(read.text.includes("The first 4 only."), "a cut list of flows says so");
+  assert.deepEqual(read.tables.Settings.filter((r) => r[0].startsWith("Range")),
+                   [["Range from", "2024-05-01T00:00:00Z"], ["Range to", "—"]]);
   assert.equal(read.tables["Marked and suspect flows"].length, 5);                 // the header and 4 flows
   assert.deepEqual(read.tables.Settings.filter((r) => r[0].startsWith("TB_DHCP") || r[0].startsWith("TB_LOGON")),
                    [["TB_DHCP_TIMEZONE", "UTC"], ["TB_LOGON_TOLERANCE", "2m"]]);
@@ -284,6 +311,7 @@ try {
                             `| ${A === B ? "" : B} | — | \\<img src=x onerror="window.pwned=1"\\> \\| \\*x\\* \\[y\\](z) | direct | 1 |\n`),
             mdText);
   assert.ok(mdText.includes(`![The map](threatbridge-${A}-map.png)`));
+  assert.ok(mdText.includes("The first 4 only.") && /\| changed \|/.test(mdText));
   await page.request.post(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip: B, note: '=1+1, "x"' } });
   // Marking it again, at the same time: no question, and the note stays (D37).
   answer((d) => d.dismiss());
@@ -301,10 +329,39 @@ try {
   await page.click("#compromised-form button");
   await other.waitForSelector(`#compromised-list li >> text=${C} @ time unknown`, { timeout: 8000 });
   assert.equal(await hiddenNote(), "1 connection(s) hidden by marks");          // X -> C is on C's line
-  await accepting(other, () => other.click(`#compromised-list li:has-text('${C}') button`));
+  // Not only a new host: a changed time and a marked flow reach the other maps too.
+  const mark = (path, data, method = "post") => page.request[method](`${BASE}/api/compromised${path}`, {
+    headers: { "X-ThreatBridge": "1" }, data });
+  await mark("", { ip: C, time: "2024-05-01T12:16:40Z" });
+  await other.waitForSelector(`#compromised-list li >> text=${C} @ 2024-05-01T12:16:40.000Z`, { timeout: 8000 });
+  const bf = { src: B, dst: F, start: "2024-05-01T12:21:40.000Z", sport: 50153, dport: 22, proto: "tcp" };
+  await mark("/flows", bf);
+  await other.waitForSelector(`#marked-flow-list li >> text=${B} → ${F}`, { timeout: 8000 });
+  await mark("/flows", bf, "delete");
+  await other.waitForSelector("#marked-flow-list li", { state: "detached", timeout: 8000 });
+  await accepting(other, /^Unmark /, () => other.click(`#compromised-list li:has-text('${C}') button`));
   await page.waitForFunction(() => document.getElementById("hidden-note").textContent === "2 connection(s) hidden by marks",
                              null, { timeout: 8000 });
   assert.deepEqual(await listed("#compromised-list li"), [[`${B} @ time unknown`, "Remove"]]);
+  // What the marks hide, answered out of order: with C marked, one connection was hidden, but
+  // by the time that is answered C is unmarked again.
+  let late = null;
+  await page.route("**/api/suspect*", async (route) => {
+    if (late) return route.continue();
+    late = { route };
+    late.response = await route.fetch();
+  });
+  await page.fill("#compromised-ip", C);
+  await page.click("#compromised-form button");
+  await page.waitForSelector(`#compromised-list li >> text=${C} @ time unknown`);
+  while (!late?.response) await page.waitForTimeout(50);
+  const answered = page.waitForResponse((r) => r.url().includes("/api/suspect"));
+  await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${C}') button`));
+  await answered;
+  assert.equal((await late.response.json()).edges.filter((x) => x.status === "hidden").length, 1);
+  await late.route.fulfill({ response: late.response });
+  assert.equal(await hiddenNote(), "2 connection(s) hidden by marks");
+  await page.unroute("**/api/suspect*");
 
   // Saved, the map keeps its filters, marks and queries. Opened, it shows its own marks: marking
   // changes only them, until shared; sharing asks first (D19, INT-9).
@@ -327,7 +384,8 @@ try {
   await page.click("#session-list .session >> text=story");
   assert.match(openAsked, /^Discard this map \(\d+ hosts?\) and open "story"\?$/);
   assert.deepEqual(await nodeIds(), workedOn);
-  await page.click("#session-list .session >> text=story");
+  await accepting(page, /^Discard this map \(\d+ hosts?\) and open "story"\?$/,
+                  () => page.click("#session-list .session >> text=story"));
   await waitStatus(/^Opened "story" \(saved .*\): /);
   assert.deepEqual(await listed("#filter-list li"), [["NOT DNS", "×"]]);
   assert.ok(await page.locator("#local-marks").isVisible());
@@ -335,23 +393,45 @@ try {
   await page.click("#compromised-form button");
   await page.waitForSelector(`#compromised-list li >> text=${Y} @ time unknown`);
   assert.deepEqual((await shared()).hosts.map((h) => h.ip), [B]);
-  await page.waitForTimeout(6000);                       // other analysts don't see it
+  // Changing the time of a mark asks here too.
+  let timeAsked = null;
+  answer((d) => { timeAsked = d.message(); return d.dismiss(); });
+  await page.fill("#compromised-ip", Y);
+  await page.fill("#compromised-time", "2024-05-01T12:31:40Z");
+  await page.click("#compromised-form button");
+  assert.equal(timeAsked, `${Y} is marked compromised (time unknown) in this map. Change it to 2024-05-01T12:31:40Z?`);
+  await page.fill("#compromised-ip", "");
+  await page.fill("#compromised-time", "");
+  // Another analyst marks C: the other maps show it, this one keeps its own marks. Nor do they see Y.
+  await mark("", { ip: C });
+  await other.waitForSelector(`#compromised-list li >> text=${C} @ time unknown`, { timeout: 8000 });
+  await page.waitForTimeout(6000);
   assert.equal(await other.locator(`#compromised-list li >> text=${Y}`).count(), 0);
+  const OWN = [[`${B} @ time unknown`, "Remove"], [`${Y} @ time unknown`, "Remove"]];
+  assert.deepEqual((await listed("#compromised-list li")).sort(), OWN);
+  // Sharing says how many marks it replaces: C's too.
   let asked = null;
   answer((d) => { asked = d.message(); d.dismiss(); });
   await page.click("#share-marks");
   await page.waitForTimeout(300);
-  assert.equal(asked, "Replace the 1 shared mark(s) with this map's 2? Every analyst's map will show them.");
+  assert.equal(asked, "Replace the 2 shared mark(s) with this map's 2? Every analyst's map will show them.");
   assert.ok(await page.locator("#local-marks").isVisible());
-  assert.deepEqual((await shared()).hosts.map((h) => h.ip), [B]);
-  answer((d) => d.accept());
-  await page.click("#share-marks");
+  assert.deepEqual((await shared()).hosts.map((h) => h.ip), [B, C]);
+  // They are still its own after a reload, and still not shared.
+  await checkpoint(page, "marks-1");
+  await page.reload();
+  await waitStatus(/^Restored the map: /);
+  assert.ok(await page.locator("#local-marks").isVisible());
+  assert.match(await page.textContent("#local-marks-name"), /^"story" \(saved /);
+  assert.deepEqual((await listed("#compromised-list li")).sort(), OWN);
+  await accepting(page, /^Replace the 2 shared mark\(s\) with this map's 2\?/, () => page.click("#share-marks"));
   await waitStatus(/^Shared this map's 2 mark\(s\) with every analyst$/);
   assert.ok(await page.locator("#local-marks").isHidden());
   assert.deepEqual((await shared()).hosts.map((h) => h.ip).sort(), [B, Y]);
   await other.waitForSelector(`#compromised-list li >> text=${Y} @ time unknown`, { timeout: 8000 });
   // Opened again, then Map: back to the shared marks.
-  await page.click("#session-list .session >> text=story");
+  await accepting(page, /^Discard this map \(\d+ hosts?\) and open "story"\?$/,
+                  () => page.click("#session-list .session >> text=story"));
   await waitStatus(/^Opened "story"/);
   assert.ok(await page.locator("#local-marks").isVisible());
   await clickMap(page);
@@ -363,15 +443,13 @@ try {
 
   // A map saved before filters (version 1) is re-queried connection by connection. Opened, its
   // marks (none) are its own: marked flows too, and they are saved with it.
-  const openFile = (name, doc) => page.setInputFiles("#session-file", {
-    name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(doc)) });
   const T1 = "2024-05-01T12:06:40.000Z", T2 = "2024-05-01T12:31:40.000Z", T3 = "2024-05-01T12:32:40.000Z";
-  await openFile("v1.json", { version: 1,
+  await openFile(page, "v1.json", { version: 1,
     nodes: [{ id: A, root: true, anchor: "2024-05-01T12:00:00.000Z", position: { x: 0, y: 0 } },
             { id: X, anchor: T1, position: { x: 50, y: 50 } }, { id: Y, position: { x: -50, y: 50 } }],
     edges: [{ source: A, target: X, direction: "out", count: 1, ports: [445], protocols: ["smb"], first_seen: T1, last_seen: T1 },
             { source: A, target: Y, direction: "out", count: 2, ports: [53, 80], protocols: ["dns", "http"], first_seen: T2,
-              last_seen: T3 }] });
+              last_seen: T3 }] }, { asks: false });                          // the map shown is as Map drew it
   await waitStatus(/^Opened v1\.json: 3 host\(s\), 2 connection\(s\)$/);
   assert.equal(await page.locator("#compromised-list li").count(), 0);
   await page.fill("#compromised-ip", Y);
@@ -380,7 +458,7 @@ try {
   await typeFilter("SMB");
   await waitStatus(/^Re-ran 5 of 5 queries with 1 filter\(s\): 3 host\(s\), 1 connection\(s\)$/);
   assert.deepEqual(await nodeIds(), [A, X, Y]);          // Y, marked, stays with no connection
-  await accepting(page, () => page.click(`#compromised-list li:has-text('${Y}') button`));
+  await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${Y}') button`));
   await page.waitForFunction(() => window.threatbridge.cy.nodes().length === 2);   // then it goes (C2)
   await menu(edge(A, X), "Mark compromised", "edge");
   await page.waitForSelector(`#marked-flow-list li >> text=${A} → ${X} @ ${T1}`);
@@ -390,11 +468,13 @@ try {
   await page.click("#marked-flow-list li button");
   assert.equal(flowAsked, `Unmark the flow ${A} → ${X} at ${T1} in this map?`);
   assert.equal(await page.locator("#marked-flow-list li").count(), 1, "Cancel keeps it");
-  await page.click("#marked-flow-list li button");
+  await accepting(page, /^Unmark the flow 10\.9\.0\.2 → 10\.9\.0\.3 at .* in this map\?$/,
+                  () => page.click("#marked-flow-list li button"));
   await page.waitForSelector("#marked-flow-list li", { state: "detached" });
   await menu(edge(A, X), "Mark compromised", "edge");
   await page.waitForSelector("#marked-flow-list li");
-  await menu(node(A), "Unmark compromised");             // takes its marked flow with it
+  await accepting(page, /^Unmark 10\.9\.0\.2 and its 1 marked flow in this map\?$/,
+                  () => menu(node(A), "Unmark compromised"));             // takes its marked flow with it
   await page.waitForSelector("#marked-flow-list li", { state: "detached" });
   await menu(edge(A, X), "Mark compromised", "edge");
   await page.waitForSelector("#marked-flow-list li");
@@ -413,14 +493,14 @@ try {
   // Expansions and removals are re-run too.
   await menu(node(X), "Expand outbound");
   await waitStatus(/^10\.9\.0\.3: showing top 1 of 1 distinct peer/);     // X -> C, SMB
-  await accepting(page, () => menu(node(X), "Remove from map"));
+  await accepting(page, /^Remove 10\.9\.0\.3 and its \d+ connections? /, () => menu(node(X), "Remove from map"));
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 7 of 7 queries with 0 filter\(s\)/);
   // The expansion brought C back; removing X took its connections (the attack path between the
   // marked A and X draws X again).
   assert.ok((await nodeIds()).includes(C) && (await nodeIds()).includes(Y));
   assert.deepEqual(await edgeIds(), [`${A}->${X}`, `${A}->${Y}`]);
-  await openFile("v2.json", Object.assign({}, v2, { queries: [...v2.queries, { op: "something new" }] }));
+  await openFile(page, "v2.json", Object.assign({}, v2, { queries: [...v2.queries, { op: "something new" }] }));
   await waitStatus(/^Opened v2\.json: /);
   assert.deepEqual(await listed("#marked-flow-list li"), [[`${A} → ${X} @ ${T1}`, "tcp 50151 → 445", "Remove"]]);
   assert.deepEqual(await listed("#filter-list li"), [["SMB", "×"]]);
@@ -430,7 +510,7 @@ try {
   await waitStatus(/^10\.9\.0\.2: showing/);
 
   // Clean up for the next test on this server.
-  for (const ip of [B, Y]) await accepting(page, () => page.click(`#compromised-list li:has-text('${ip}') button`));
+  for (const ip of [B, Y]) await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${ip}') button`));
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   answer((d) => d.accept());
   await page.click("#session-list li:has-text('story') button");

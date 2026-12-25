@@ -10,7 +10,7 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_actions.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, finish, keepMap, launch } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, exclude, finish, keepMap, launch, openFile, unexclude } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -96,8 +96,7 @@ try {
   await waitStatus(/invalid IP address/);
   assert.equal(await status(), "invalid IP address: 'not-an-ip'");
   assert.ok(await statusIs("error"));
-  await page.fill("#exclude-input", "not valid!");
-  await page.press("#exclude-input", "Enter");
+  await exclude(page, "not valid!");
   await waitStatus(/invalid IP, CIDR or domain name/);
   // Adding to the shared list asks first (D37): Cancel adds nothing and keeps what was typed.
   let excludeAsked = null;
@@ -122,10 +121,8 @@ try {
     sent.push(`< ${entry}`);
     return route.fulfill({ response });
   });
-  await page.fill("#exclude-input", "192.0.2.30");
-  await page.press("#exclude-input", "Enter");
-  await page.fill("#exclude-input", "192.0.2.31");
-  await page.press("#exclude-input", "Enter");               // while the first is on its way
+  await exclude(page, "192.0.2.30");
+  await exclude(page, "192.0.2.31");                         // while the first is on its way
   await page.fill("#exclude-input", "192.0.2.32");           // typed, not added yet
   await page.waitForSelector("#exclude-list li >> text=192.0.2.31");
   assert.deepEqual(sent, ["> 192.0.2.30", "< 192.0.2.30", "> 192.0.2.31", "< 192.0.2.31"]);
@@ -134,9 +131,7 @@ try {
   assert.equal(await page.inputValue("#exclude-input"), "192.0.2.32");
   await page.unroute("**/api/excludes");
   assert.deepEqual(await othersSee("#exclude-list li span"), ["192.0.2.30", "192.0.2.31"]);
-  for (const entry of ["192.0.2.30", "192.0.2.31"]) {
-    await page.click(`#exclude-list li:has-text('${entry}') button`);
-  }
+  for (const entry of ["192.0.2.30", "192.0.2.31"]) await unexclude(page, entry);
   await page.waitForSelector("#exclude-list li", { state: "detached" });
   await page.fill("#exclude-input", "");
 
@@ -259,7 +254,7 @@ try {
   await menu(node("10.0.0.77"), "Remove from map");
   assert.equal(removeAsked, "Remove 10.0.0.77 and its 1 connection from the map?");
   assert.ok((await ids()).includes("10.0.0.77"));
-  await accepting(page, () => menu(node("10.0.0.77"), "Remove from map"));
+  await accepting(page, /^Remove 10\.0\.0\.77 and its \d+ connections? /, () => menu(node("10.0.0.77"), "Remove from map"));
   assert.ok(!(await ids()).includes("10.0.0.77"));
   await menu(node("10.0.0.9"), "Remove from map");                  // the IOC host stays
   assert.ok((await ids()).includes("10.0.0.9"));
@@ -267,7 +262,8 @@ try {
   await menu(node("203.0.113.66"), "Add to shared exclude list");
   assert.ok(excludeAsked.startsWith("Add 203.0.113.66 to the shared exclude list?"), excludeAsked);
   assert.ok((await ids()).includes("203.0.113.66"), "Cancel keeps it on the map");
-  await menu(node("203.0.113.66"), "Add to shared exclude list");
+  await accepting(page, /^Add 203\.0\.113\.66 to the shared exclude list\?/,
+                  () => menu(node("203.0.113.66"), "Add to shared exclude list"));
   await page.waitForSelector("#exclude-list li >> text=203.0.113.66");
   assert.equal(await status(), "Excluded 203.0.113.66 for everyone; re-expand hosts to apply CIDRs");
   assert.ok(!(await ids()).includes("203.0.113.66"));
@@ -275,13 +271,14 @@ try {
   await page.click("#exclude-list li:has-text('203.0.113.66') button");
   assert.equal(excludeAsked, "Remove 203.0.113.66 from the shared exclude list, for every analyst?");
   assert.equal(await page.locator("#exclude-list li").count(), 1, "Cancel keeps it");
-  await page.click("#exclude-list li:has-text('203.0.113.66') button");
+  await unexclude(page, "203.0.113.66");
   await waitStatus(/^Removed 203\.0\.113\.66 from exclude list$/);
   await page.waitForSelector("#exclude-list li", { state: "detached" });
-  await menu(node("10.0.0.9"), "Add to shared exclude list");       // the IOC host stays on the map
+  await accepting(page, /^Add 10\.0\.0\.9 to the shared exclude list\?/,
+                  () => menu(node("10.0.0.9"), "Add to shared exclude list"));       // the IOC host stays on the map
   await page.waitForSelector("#exclude-list li >> text=10.0.0.9");
   assert.ok((await ids()).includes("10.0.0.9"));
-  await page.click("#exclude-list li:has-text('10.0.0.9') button");
+  await unexclude(page, "10.0.0.9");
   await page.waitForSelector("#exclude-list li", { state: "detached" });
   await menu(node("10.0.0.5"), "Mark compromised (time unknown)");
   await page.waitForSelector("#compromised-list li >> text=10.0.0.5 @ time unknown");
@@ -290,7 +287,7 @@ try {
   await menu(node("10.0.0.5"), "Unmark compromised");
   assert.equal(unmarkAsked, "Unmark 10.0.0.5 for everyone?");
   assert.equal(await page.locator("#compromised-list li").count(), 1, "Cancel keeps the mark");
-  await menu(node("10.0.0.5"), "Unmark compromised");
+  await accepting(page, /^Unmark 10\.0\.0\.5 for everyone\?$/, () => menu(node("10.0.0.5"), "Unmark compromised"));
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await waitStatus(/^0 attack path\(s\) between 0 compromised host\(s\)$/);
 
@@ -308,7 +305,7 @@ try {
   assert.equal(await page.inputValue("#route-dst"), "10.0.0.5");
   assert.equal(await page.inputValue("#route-dst-time"), "2024-05-01T12:10:00.000Z");
   assert.equal(await status(), "Now enter the host to find paths from (side panel)");
-  await menu(node("10.0.0.5"), "Unmark compromised");
+  await accepting(page, /^Unmark 10\.0\.0\.5 for everyone\?$/, () => menu(node("10.0.0.5"), "Unmark compromised"));
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await waitStatus(/^0 attack path\(s\) between 0 compromised host\(s\)$/);
   await clearRouteFields();
@@ -336,7 +333,8 @@ try {
   await sleep(200);
   assert.equal(await page.locator("#compromised-list li >> text=10.0.2.2 @ 2024-05-01T12:00:00.000Z").count(), 1);
   assert.equal(await page.inputValue("#compromised-time"), "2024-05-01T13:00:00Z");
-  await page.click("#compromised-form button");
+  await accepting(page, /^10\.0\.2\.2 is marked compromised at .* Change it to 2024-05-01T13:00:00Z\?$/,
+                  () => page.click("#compromised-form button"));
   await page.waitForSelector("#compromised-list li >> text=10.0.2.2 @ 2024-05-01T13:00:00.000Z");
   assert.equal(await page.inputValue("#compromised-ip"), "");
   assert.equal(await page.inputValue("#compromised-time"), "");
@@ -367,15 +365,14 @@ try {
   assert.equal(await page.textContent("#path-list li.pair span"), "10.0.2.1 → 10.0.2.2: first 10 paths");
   assert.ok(await attackDrawn());
   // A CIDR applies to the attack paths at once, and to the map from the next expansion.
-  await page.fill("#exclude-input", "10.0.2.0/24");
-  await page.press("#exclude-input", "Enter");
+  await exclude(page, "10.0.2.0/24");
   await waitStatus(/^Excluded 10\.0\.2\.0\/24 for everyone; re-expand hosts to apply CIDRs$/);
   await page.waitForSelector("#path-list li.hint >> text=No time-consistent path between the marked hosts.");
   assert.ok((await ids()).includes("10.0.2.10"), "still on the map");
   await clickMap(page);
   await waitStatus(/^10\.0\.2\.1: showing top 0 of 0 distinct peer/);
   assert.ok(!(await ids()).includes("10.0.2.10"), "gone once expanded again");
-  await page.click("#exclude-list li:has-text('10.0.2.0/24') button");
+  await unexclude(page, "10.0.2.0/24");
   await page.waitForSelector("#path-list li.pair button");
   await page.click("#path-list li.pair button");
   await page.waitForFunction(() => document.querySelectorAll("#route-list li.path").length === 11);
@@ -385,7 +382,7 @@ try {
   assert.ok(await statusIs("warn"));
   await shot("show-all");
   for (const ip of ["10.0.2.1", "10.0.2.2"]) {
-    await accepting(page, () => page.click(`#compromised-list li:has-text('${ip}') button`));
+    await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${ip}') button`));
   }
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await clearRouteFields();
@@ -569,7 +566,7 @@ try {
   await waitStatus(/^a map called 'incident 42' is already saved$/);
   assert.equal(replaceAsked, 'Replace the saved map "incident 42"?');
   assert.ok(await statusIs("error"));
-  await page.click("#session-form button");
+  await accepting(page, /^Replace the saved map "incident 42"\?$/, () => page.click("#session-form button"));
   await waitStatus(/^Replaced the map "incident 42" for everyone$/);
   assert.equal(await page.locator("#session-list li").count(), 1);
   assert.deepEqual(await othersSee("#session-list .session"), ["incident 42"]);
@@ -587,7 +584,8 @@ try {
   await page.fill("#range-to", "");
   await clearRouteFields();
   await page.focus("#session-list .session >> text=incident 42");      // from the keyboard (D33)
-  await accepting(page, () => page.keyboard.press("Enter"));
+  await accepting(page, /^Discard this map \(\d+ hosts?\) and open "incident 42"\?$/,
+                  () => page.keyboard.press("Enter"));
   await waitStatus(/^Opened "incident 42" \(saved .*\): \d+ host\(s\), \d+ connection\(s\)$/);
   assert.deepEqual(await elements(), before);
   assert.deepEqual(await settings(), savedSettings);
@@ -603,25 +601,21 @@ try {
   assert.equal(doc.version, 2);
   assert.deepEqual([doc.filters, doc.marks], [[], { hosts: [], flows: [] }]);
   assert.deepEqual(doc.queries.map((q) => q.op), ["root", "threatline"]);
-  const openFile = async (name, content) => {
-    await page.setInputFiles("#session-file", { name, mimeType: "application/json",
-                                                buffer: Buffer.from(typeof content === "string" ? content : JSON.stringify(content)) });
-  };
-  await openFile("incident.json", doc);
+  await openFile(page, "incident.json", doc);
   await waitStatus(/^Opened incident\.json: /);
   assert.deepEqual(await elements(), before);
-  await openFile("notes.json", "not a map");
+  await openFile(page, "notes.json", "not a map");
   await waitStatus(/^notes\.json is not a ThreatBridge map$/);
-  await openFile("v3.json", Object.assign({}, doc, { version: 3 }));
+  await openFile(page, "v3.json", Object.assign({}, doc, { version: 3 }));
   await waitStatus(/^v3\.json is not a ThreatBridge map$/);
   assert.deepEqual(await elements(), before, "a refused file leaves the map alone");
   const noView = Object.assign({}, doc);
   delete noView.view;                                          // no view saved: fit the map
-  await openFile("no-view.json", noView);
+  await openFile(page, "no-view.json", noView);
   await waitStatus(/^Opened no-view\.json: /);
   // Only what a map holds is taken from a file: hosts need a name, connections two known ends.
   // A host saved without a place goes next to the host it is connected to (D29): below it.
-  await openFile("odd.json", { version: 1,
+  await openFile(page, "odd.json", { version: 1,
     nodes: [{ id: "10.0.0.1", position: { x: 1, y: 2 } }, { id: "10.0.0.1" }, { id: "" }, { id: 5 }, { position: "x" },
             { id: "10.0.0.2", position: "here" }],
     edges: [{ source: "10.0.0.1", target: "10.0.0.2", count: "many", ports: ["x", 80], direction: "sideways",
@@ -637,7 +631,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#protocol option:nth-child(2)")?.value === "quic");
   assert.equal(await page.textContent("#protocol option:nth-child(2)"), "QUIC");
   // Without a name, the file is named after the IOC host, or "map" for an empty map.
-  await openFile("incident.json", doc);
+  await openFile(page, "incident.json", doc);
   await waitStatus(/^Opened incident\.json: /);
   await page.fill("#session-name", "");
   let [named] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
@@ -649,7 +643,7 @@ try {
   assert.equal(named.suggestedFilename(), "threatbridge-map.json");
   // An opened map shows its own marks, and marking changes only them (D19): the shared list
   // stays as it was, and the attack paths come from the map's marks.
-  await openFile("incident.json", doc);
+  await openFile(page, "incident.json", doc, { asks: false });              // no map to discard
   await waitStatus(/^Opened incident\.json: /);
   assert.equal(await page.textContent("#local-marks-name"), "incident.json");
   assert.ok(await page.locator("#local-marks").isVisible());
@@ -666,15 +660,15 @@ try {
   assert.ok(pathsDoc.edges.some((e) => e.classes.includes("attack")));
   assert.deepEqual(pathsDoc.marks.hosts.map((h) => [h.ip, h.time]),
                    [["203.0.113.66", null], ["10.0.0.20", "2024-05-01T12:20:00.000Z"]]);
-  await accepting(page, () => page.click("#compromised-list li:has-text('203.0.113.66') button"));
+  await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('203.0.113.66') button"));
   await page.waitForSelector("#path-list li.hint >> text=Mark at least two hosts as compromised.");
   assert.ok(!(await attackDrawn()));
-  await openFile("with-paths.json", pathsDoc);              // its marks, so its paths, come back
+  await openFile(page, "with-paths.json", pathsDoc);              // its marks, so its paths, come back
   await waitStatus(/^Opened with-paths\.json: /);
   await page.waitForFunction(() => window.threatbridge.cy.edges(".attack").nonempty());
   assert.equal(await page.locator("#compromised-list li").count(), 2);
-  await accepting(page, () => page.click("#compromised-list li:has-text('10.0.0.20') button"));
-  await accepting(page, () => page.click("#compromised-list li:has-text('203.0.113.66') button"));
+  await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('10.0.0.20') button"));
+  await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('203.0.113.66') button"));
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   // Names and hosts from saved maps and files are shown as text, never run as HTML.
   const markup = '<img src=x onerror="window.injected=1">';
@@ -688,7 +682,7 @@ try {
   await page.locator("#session-list li").nth(names.indexOf(markup)).locator("button").click();
   assert.equal(asked, `Delete the saved map "${markup}" for everyone?`);
   await waitStatus(new RegExp(`^Deleted the saved map "${esc(markup)}"$`));
-  await openFile("markup.json", { version: 1, nodes: [{ id: markup, position: { x: 0, y: 0 } }], edges: [] });
+  await openFile(page, "markup.json", { version: 1, nodes: [{ id: markup, position: { x: 0, y: 0 } }], edges: [] });
   await waitStatus(/^Opened markup\.json: 1 host\(s\), 0 connection\(s\)$/);
   const mp = await cyEval((id) => {
     const p = window.threatbridge.cy.getElementById(id).renderedPosition(), b = document.getElementById("cy").getBoundingClientRect();
@@ -822,7 +816,8 @@ try {
   const blankAt = await page.locator("#cy").boundingBox();
   await page.mouse.click(blankAt.x + 5, blankAt.y + 5, { button: "right" });
   assert.deepEqual(await menuItems(), ["Tidy", "Fit"]);
-  await page.locator("#menu li", { hasText: "Tidy" }).click();
+  await accepting(page, /^Lay out the whole map again\? The 1 host you placed by hand will move too\.$/,
+                  () => page.locator("#menu li", { hasText: "Tidy" }).click());
   const tree = await places();
   const rowsY = ["10.0.0.9", "10.0.0.5", "10.0.0.77", "203.0.113.66"].map((ip) => tree[ip].y);
   assert.ok(rowsY[0] < rowsY[1] && rowsY[1] === rowsY[2] && rowsY[2] < rowsY[3], `a tree again: ${JSON.stringify(rowsY)}`);

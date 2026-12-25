@@ -25,7 +25,8 @@ try {
   const errors = [];
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   page.on("pageerror", (e) => errors.push(String(e)));
-  page.on("dialog", (d) => d.accept());          // changes to the shared lists ask first (D37)
+  const asked = [];                               // changes to the shared lists ask first (D37)
+  page.on("dialog", (d) => { asked.push(d.message().split("?")[0]); d.accept(); });
   const opened = await page.goto(`${BASE}/?ip=10.0.0.5&ts=2024-05-01T12:00:00Z&dir=in`);
   assert.equal(opened.status(), 200, "the certificate is accepted");
   await page.waitForFunction(() => window.threatbridge.cy.edges().length > 0);
@@ -35,6 +36,8 @@ try {
   await page.waitForSelector("#exclude-list li >> text=192.0.2.99");
   await page.click("#exclude-list li:has-text('192.0.2.99') button");
   await page.waitForSelector("#exclude-list li >> text=192.0.2.99", { state: "detached" });
+  assert.deepEqual(asked, ["Add 192.0.2.99 to the shared exclude list",
+                           "Remove 192.0.2.99 from the shared exclude list, for every analyst"]);
   assert.deepEqual(errors, [], "browser console errors");
   console.log("UI mTLS test passed");
 } finally {

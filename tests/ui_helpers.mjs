@@ -4,10 +4,14 @@
 //   node tests/js_coverage.mjs DIR                lists the parts of app.js no test ran
 // Set CHROMIUM_PATH to use a preinstalled browser, and TB_TOKEN to the server's login token
 // (local mode, D23).
+import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
 const COVERAGE_DIR = process.env.JS_COVERAGE;
+
+// What answers the questions of each browser context's pages (see launch and accepting).
+const questions = new WeakMap();
 
 // A page in a new browser. `errors` collects page exceptions and console errors, except
 // console messages matching `expected`. `at(selector, kind)` gives the screen position (and
@@ -29,11 +33,24 @@ export async function launch({ context = {}, expected = null, base = null } = {}
     if (m.type() === "error" && !(expected && expected.test(m.text()))) errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(String(e)));
-  // Questions (D37: whatever removes or overwrites what an undo couldn't bring back asks first):
-  // each is answered yes, unless the test queued its own answer for the next one (answer()).
+  // Questions (D37: whatever removes or overwrites what an undo couldn't bring back asks first),
+  // on any page of this browser. Each is answered by the test: by the next answer it queued
+  // (answer()), or yes where it named the question (accepting()). One that no test expected is
+  // answered no and listed in `errors`, so a question where none belongs fails the test.
   const answers = [];
-  page.on("dialog", (d) => { const fn = answers.shift(); Promise.resolve(fn ? fn(d) : d.accept()).catch(() => {}); });
-  page.answersQuestions = true;
+  const asked = { agree: null };
+  questions.set(ctx, asked);
+  ctx.on("dialog", (d) => {
+    const fn = answers.shift();
+    if (fn) return Promise.resolve(fn(d)).catch(() => {});
+    if (asked.agree && asked.agree.question.test(d.message())) {
+      asked.agree.times += 1;
+      return d.accept().catch(() => {});
+    }
+    console.error(`unexpected question: ${d.message()}`);
+    errors.push(`unexpected question: ${d.message()}`);
+    return d.dismiss().catch(() => {});
+  });
   const answer = (fn) => answers.push(fn);
   const unused = () => answers.splice(0).length;            // answers no question took, dropped
   // Marks may hide part of the map and lay it out again: positions are read once that settles.
@@ -61,24 +78,48 @@ async function saveCoverage(page, name) {
                 JSON.stringify(entries.filter((e) => e.url.endsWith("/static/app.js"))));
 }
 
-// Before loading the page again: coverage of the page loaded so far is lost on navigation,
-// so save it under `name` and start afresh.
-// Do `action`, saying yes to any question it asks: on a page from launch(), which does so
-// already, just the action; on another page (a second analyst's), with a listener for it.
-export async function accepting(page, action) {
-  if (page.answersQuestions) return action();
-  const yes = (d) => d.accept().catch(() => {});
-  page.on("dialog", yes);
+// Do `action`, saying yes to the question it asks, which must match `question`; it must ask it
+// once, or with `maybe`, need not.
+export async function accepting(page, question, action, { maybe = false } = {}) {
+  const asked = questions.get(page.context());
+  const agree = asked.agree = { question, times: 0 };
   try {
-    return await action();
+    const done = await action();
+    // It may come only once the server has answered (replacing a saved map).
+    for (let i = 0; i < 100 && !maybe && !agree.times; i++) await page.waitForTimeout(50);
+    assert.ok(maybe || agree.times === 1, `asked ${agree.times} times: ${question}`);
+    return done;
   } finally {
-    page.off("dialog", yes);
+    asked.agree = null;
   }
 }
 
 // Click Map, saying yes if it asks before discarding the map.
-export const clickMap = (page) => accepting(page, () => page.click("#go"));
+export const clickMap = (page) => accepting(page, /^Discard this map \(\d+ hosts?\) and start a new one from /,
+                                            () => page.click("#go"), { maybe: true });
 
+// Add an entry to the shared exclude list from its box, or take one off it: both ask first (D37).
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const exclude = async (page, entry) => {
+  await page.fill("#exclude-input", entry);
+  await accepting(page, new RegExp(`^Add ${literal(entry)} to the shared exclude list\\?`),
+                  () => page.press("#exclude-input", "Enter"));
+};
+export const unexclude = (page, entry) => accepting(
+  page, new RegExp(`^Remove ${literal(entry)} from the shared exclude list, for every analyst\\?$`),
+  () => page.click(`#exclude-list li:has-text('${entry}') button`));
+
+// Open a map file. Over a map worked on, that asks before discarding it (D32).
+export async function openFile(page, name, content, { asks = true } = {}) {
+  const choose = () => page.setInputFiles("#session-file", {
+    name, mimeType: "application/json",
+    buffer: Buffer.from(typeof content === "string" ? content : JSON.stringify(content)) });
+  if (!asks) return choose();
+  return accepting(page, new RegExp(`^Discard this map \\(\\d+ hosts?\\) and open ${literal(name)}\\?$`), choose);
+}
+
+// Before loading the page again: coverage of the page loaded so far is lost on navigation,
+// so save it under `name` and start afresh.
 export async function checkpoint(page, name) {
   if (!COVERAGE_DIR) return;
   await saveCoverage(page, name);

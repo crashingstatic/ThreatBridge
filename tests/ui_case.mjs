@@ -3,7 +3,7 @@
 //   python tests/make_case.py DIR && python -m threatbridge --case DIR --port 5056
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_case.mjs [screenshot-dir]
 import assert from "node:assert/strict";
-import { accepting, clickMap, finish, launch } from "./ui_helpers.mjs";
+import { accepting, clickMap, exclude, finish, launch, unexclude } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -242,12 +242,11 @@ try {
   assert.equal(await page.textContent("#detail-body .timeline-title"), "Attack path 203.0.113.66 → 10.0.0.5 → 10.0.0.20");
 
   // Excluded hosts are never crossed: without 10.0.0.5 there is no path, and back with it.
-  await page.fill("#exclude-input", "10.0.0.5");
-  await page.press("#exclude-input", "Enter");
+  await exclude(page, "10.0.0.5");
   await page.waitForSelector("#path-list li.hint >> text=No time-consistent path between the marked hosts.");
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".attack").length), 0);
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.5").empty()));
-  await page.click("#exclude-list li:has-text('10.0.0.5') button");
+  await unexclude(page, "10.0.0.5");
   await page.waitForFunction(() => document.querySelectorAll("#path-list li.path").length === 2);
   assert.deepEqual(await pathList(), TWO_PATHS);
 
@@ -266,7 +265,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("#path-list li.path").length === 2);
 
   // Unmarking recomputes: no path left.
-  await accepting(page, () => page.locator("#compromised-list li", { hasText: "10.0.0.20" }).locator("button").click());
+  await accepting(page, /^Unmark /, () => page.locator("#compromised-list li", { hasText: "10.0.0.20" }).locator("button").click());
   await page.waitForFunction(() => !document.querySelector("#path-list li.path"));
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".attack").length), 0);
 
@@ -312,14 +311,13 @@ try {
 
   // Exclude a domain: it resolves to 10.0.0.77 from the capture's DNS answers.
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.77").nonempty()));
-  await page.fill("#exclude-input", "Updates.Example.com");
-  await page.press("#exclude-input", "Enter");
+  await exclude(page, "Updates.Example.com");
   await page.waitForFunction(() => document.querySelector("#exclude-list li"));
   assert.match(await page.textContent("#exclude-list li"), /^updates\.example\.comcapture: 10\.0\.0\.77/);
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.77").empty()));
   assert.equal(await status(), "Excluded updates.example.com (1 address(es)) for everyone");
   await shot("domain-exclude");
-  await page.locator("#exclude-list li button").click();
+  await unexclude(page, "updates.example.com");
   await page.waitForFunction(() => !document.querySelector("#exclude-list li"));
 
   // A time range limits the map: from 12:20 only the later inbound connection is left.
@@ -385,6 +383,16 @@ try {
   await page.fill("#contact-target", "nothing.example");
   await page.click("#contact-form button");
   await waitStatus(/^nothing\.example: no inside host talked to it \(no address for it in the capture's DNS answers\)$/);
+  // The server lists only so many hosts: the status says when they aren't all.
+  await page.route("**/api/contacts*", async (route) => {
+    const response = await route.fetch();
+    return route.fulfill({ response, json: { ...await response.json(), truncated: true } });
+  });
+  await page.fill("#contact-target", "10.0.0.30");
+  await page.click("#contact-form button");
+  await waitStatus(/^10\.0\.0\.30: 1 inside host\(s\) talked to it, .* \(the first 1 only\)$/);
+  assert.ok(await page.$eval("#status", (s) => s.classList.contains("warn")));
+  await page.unroute("**/api/contacts*");
 
   // Beacons and long connections (ATK-12): listed, added from the list, marked halfway along the
   // connection, and described in its details.
