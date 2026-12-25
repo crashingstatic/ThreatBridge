@@ -14,6 +14,8 @@ what a schema can't say.
 
 ## Changes
 
+- **Which evidence a map is from (D50).** `/api/config` has `evidence`, a tag that is another for any other evidence, and the map
+  document may have the one it was made from. Additions, so `api_version` stays 2.
 - **Which marks a result was worked out with (D31).** `made_with` has `marks`, the `version` `/api/compromised` gave the shared
   marks then, or null for the marks the request sent. `/api/joining` has `made_with` too. Additions, so `api_version` stays 2.
 - **Why there is nobody (D48).** `/api/neighbors` has `nothing`: null, or, when `peers` is empty, whether the address is in the

@@ -15,6 +15,7 @@
   let localMap = null;         // the opened map whose own marks are shown (D19), or null
   let filters = [];            // the analyst's filter expressions, combined with AND (D17)
   let queries = [];            // the queries the map was built from, to re-run with the filters
+  let madeFrom;                // the evidence it was made from: cfg.evidence then (D50)
   let detailsFor = null;       // host shown in the details panel
   let flowsFor = null;         // connection whose flows the details panel lists
   let lastFlows = null;        // the page of flows listed, to redraw when marks change
@@ -1004,6 +1005,7 @@
     cy.elements().remove();
     detailsFor = flowsFor = lastFlows = null;
     $("detail-body").replaceChildren();            // of the old map
+    madeFrom = cfg.evidence;
   }
 
   // What the side panel tells of a map's own queries, for a map that has none of them.
@@ -2934,6 +2936,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const root = cy.nodes("[?root]").map((n) => n.id())[0];
     sections.push({ title: "Map", parts: [{ image },
       { text: `${shown.nodes().length} host(s), ${shown.edges().length} connection(s).${root ? ` IOC host ${host(root)}${iocTime ? `, ${iocTime}` : ""}.` : ""}` },
+      ...(ofOther() ? [{ text: "This map was made from other evidence than this report's." }] : []),
       ...(hidden ? [{ text: `${hidden} connection(s) hidden: on no line in time to or from a marked host. ${withText(hiddenWith, excludes)}` }] : []),
       ...drawnCut.map((text) => ({ text }))] });
 
@@ -3143,7 +3146,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       view: { zoom: cy.zoom(), pan: cy.pan() },
       filters: filters.slice(),
       marks: { hosts: marks.hosts, flows: marks.flows },
-      queries,
+      queries, evidence: madeFrom,
     };
   }
 
@@ -3166,6 +3169,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     for (const id of SETTINGS) if (isText(settings[id])) $(id).value = settings[id];
     showBlankTime();
     iocTime = isText(doc.iocTime) ? doc.iocTime : null;
+    madeFrom = isText(doc.evidence) ? doc.evidence : undefined;
     drawSaved(doc);
     filters = doc.version !== 1 && Array.isArray(doc.filters) ? doc.filters.filter(isText).slice(0, maxFilters()) : [];
     renderFilters();
@@ -3185,19 +3189,27 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     await refreshHiding();
     await loadFlagged();
     setStatus(`${restoring ? "Restored the map" : `Opened ${what}`}: ${cy.nodes().length} host(s), ` +
-              `${cy.edges().length} connection(s)`);
+              `${cy.edges().length} connection(s)${ofOther() ? ", from other evidence" : ""}`);
   }
 
+  // Whether the map was made from other evidence than the server has now (D50); not known of a map
+  // saved before maps kept this.
+  const ofOther = () => !!(madeFrom && cfg.evidence && madeFrom !== cfg.evidence);
+
   // ---- the working map, kept for a reload (D32): in this tab's session storage, with the
-  // page's address. Reloading the same address restores it; another address starts afresh.
+  // page's address, and the evidence it was last worked on over. Reloading the same address restores
+  // it; another address starts afresh. Over other evidence it is only offered.
   const WORKING = "threatbridge-working-map";
+  let offered = false;
   let keepTimer = null;
   function keepWorking() {
     clearTimeout(keepTimer);
     keepTimer = setTimeout(() => {
       try {
-        if (cy.nodes().empty()) sessionStorage.removeItem(WORKING);
-        else sessionStorage.setItem(WORKING, JSON.stringify({ url: location.search, local: localMap, map: mapDocument() }));
+        if (cy.nodes().nonempty()) {
+          offered = false;
+          sessionStorage.setItem(WORKING, JSON.stringify({ url: location.search, local: localMap, over: cfg.evidence, map: mapDocument() }));
+        } else if (!offered) sessionStorage.removeItem(WORKING);
       } catch (_) { /* storage full or blocked: a reload starts afresh */ }
     }, 300);
   }
@@ -3206,8 +3218,17 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   async function restoreWorking() {
     let saved = null;
     try { saved = JSON.parse(sessionStorage.getItem(WORKING) || "null"); } catch (_) { return false; }
-    if (!saved || !location.search || saved.url !== location.search || !isMap(saved.map)) return false;
-    await openMap(saved.map, "the working map", { local: isText(saved.local) ? saved.local : null });
+    if (!saved || !isMap(saved.map) || !(location.search ? saved.url === location.search : saved.offered)) return false;
+    const open = () => {
+      history.replaceState(null, "", saved.url);
+      return openMap(saved.map, "the working map", { local: isText(saved.local) ? saved.local : null });
+    };
+    if (saved.over === cfg.evidence || !cfg.evidence) { await open(); return true; }
+    offered = true;
+    try { sessionStorage.setItem(WORKING, JSON.stringify(Object.assign(saved, { offered }))); } catch (_) { /* as in keepWorking */ }
+    history.replaceState(null, "", location.pathname);        // its address would ask for its host
+    setStatus(`${statusEl.textContent ? `${statusEl.textContent}. ` : ""}The map open here before is from other evidence. `);
+    statusEl.append(button("Open it", open));
     return true;
   }
 

@@ -226,6 +226,8 @@ class Config(Shape):
     beacon_score: float = Field(description="the score from which a scored group is a beacon (TB_BEACON_SCORE)")
     beacon_min: int = Field(description="the flows a beacon needs at least (TB_BEACON_MIN)")
     long_connection: float = Field(description="seconds from which a flow is long (TB_LONG_CONNECTION)")
+    evidence: str = Field(description=(
+        "a tag of the evidence: another for any other evidence file (by name and size), or another Security Onion"))
     case: Optional[CaseSummary] = Field(description="the case backend's evidence; otherwise null")
 
 
@@ -977,6 +979,7 @@ class MapDocument(Shape):
     filters: list[str] = None
     marks: Marks = None
     queries: list[MapQuery] = Field(None, description="in order, to run again with other filters")
+    evidence: str = Field(None, description="the evidence it was made from (config.evidence)")
 
 
 # ---- query parameters ------------------------------------------------------------------------

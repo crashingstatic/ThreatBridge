@@ -162,6 +162,11 @@ def marked_flow_rows(backend, edges, flows, limit):
     return rows
 
 
+def _tag(what):
+    """A short tag of `what`, for a map to keep of the evidence it was made from (D50)."""
+    return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:16]
+
+
 class ElasticBackend:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -170,6 +175,9 @@ class ElasticBackend:
             self.session.auth = (cfg.es_user, cfg.es_pass or "")
         self.session.verify = cfg.es_ca if cfg.es_ca else cfg.es_verify
         self.session.headers["Content-Type"] = "application/json"
+
+    def evidence_tag(self):
+        return _tag([self.cfg.es_url.rstrip("/"), self.cfg.es_index])
 
     def _search(self, body):
         return self._post(body).get("aggregations", {})
@@ -394,6 +402,9 @@ class DemoBackend:
 
     def __init__(self, cfg):
         self.cfg = cfg
+
+    def evidence_tag(self):
+        return _tag("demo")
 
     @staticmethod
     def _rng(key):
@@ -756,6 +767,14 @@ class CaseBackend:
             if self._hashing is None or self._hashing.stale():
                 self._hashing = hashing.Hashing(self.store.evidence()).start()
             return self._hashing.report()
+
+    def evidence_tag(self):
+        """Another for any other file, but the same wherever the files are: a map is of the case still when
+        it is opened on another machine."""
+        names = self.cfg.hosts_file and os.path.abspath(self.cfg.hosts_file)
+        files = sorted((os.path.basename(p), size) for p, size, _ in self.store.evidence()
+                       if not p.startswith(hashing.SETTING) and p != names)
+        return _tag(files or [self.flow_count, *map(fmt_time, self.span or ())])
 
     def summary(self):
         return {

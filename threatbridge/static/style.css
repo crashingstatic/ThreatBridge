@@ -37,6 +37,7 @@ label.button input { display: none; }
 #apply-protocol:disabled { opacity: .5; cursor: default; }
 .local-marks { padding: 6px 8px; border: 1px solid var(--warn); border-radius: 4px; color: var(--text); }
 .part h3 { font-size: 12px; margin: 10px 0 0; color: var(--muted); font-weight: 600; }
+#status button { padding: 0 8px; font-size: 12px; }
 #status.error { color: var(--error); }
 #status.warn { color: var(--warn); }
 #busy { align-self: center; color: var(--muted); }

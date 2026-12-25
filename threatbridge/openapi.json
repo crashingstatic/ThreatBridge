@@ -3584,6 +3584,10 @@
       "description": "seconds from which a flow is long (TB_LONG_CONNECTION)",
       "type": "number"
      },
+     "evidence": {
+      "description": "a tag of the evidence: another for any other evidence file (by name and size), or another Security Onion",
+      "type": "string"
+     },
      "case": {
       "anyOf": [
        {
@@ -3624,6 +3628,7 @@
      "beacon_score",
      "beacon_min",
      "long_connection",
+     "evidence",
      "case"
     ],
     "type": "object"
@@ -6526,6 +6531,10 @@
        "$ref": "#/components/schemas/MapQuery"
       },
       "type": "array"
+     },
+     "evidence": {
+      "description": "the evidence it was made from (config.evidence)",
+      "type": "string"
      }
     },
     "required": [

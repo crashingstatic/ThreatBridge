@@ -1201,6 +1201,61 @@ try {
   await settled();
   assert.deepEqual(await placesNow(), beforeReload);
   assert.deepEqual(await pinnedNow(), ["10.0.0.5"], "still the one dragged");
+  // The same address over other evidence (D50): the map isn't shown as if it were from it, but can be opened.
+  const evidence = async (tag) => {
+    await page.unroute("**/api/config");
+    if (tag) await page.route("**/api/config", async (r) => { const response = await r.fetch(); await r.fulfill({ response, json: { ...await response.json(), evidence: tag } }); });
+  };
+  await evidence("another case");
+  await sleep(400);
+  await page.reload();
+  await waitStatus(/^Case: .*\. The map open here before is from other evidence\. Open it$/);
+  await sleep(400);
+  assert.deepEqual(await ids(), []);
+  assert.equal(new URL(page.url()).search, "");
+  assert.equal(await page.inputValue("#ip"), "");
+  await page.reload();                                      // still there
+  await waitStatus(/The map open here before is from other evidence\. Open it$/);
+  await page.click("#status button");
+  await waitStatus(/^Restored the map: 4 host\(s\), 3 connection\(s\), from other evidence$/);
+  await settled();
+  assert.deepEqual(await placesNow(), beforeReload);
+  await sleep(400);
+  await page.reload();                                      // opened knowingly: no need to ask again
+  await waitStatus(/^Restored the map: 4 host\(s\), 3 connection\(s\), from other evidence$/);
+  await settled();
+  // It is saved, and reported, as what it is, until every query was asked of this evidence.
+  const mapSaved = async () => {
+    const [d] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
+    return JSON.parse(await readFile(await d.path(), "utf8"));
+  };
+  const reportText = async () => {
+    const files = [], take = (d) => files.push(d);
+    page.on("download", take);
+    await page.click("#report");
+    await waitStatus(/^Saved the report: /);
+    for (let i = 0; i < 100 && files.length < 3; i++) await sleep(50);
+    page.off("download", take);
+    return readFile(await files.find((d) => d.suggestedFilename().endsWith(".md")).path(), "utf8");
+  };
+  const ofOther = await mapSaved();
+  keepMap("other-evidence", ofOther);
+  assert.ok(ofOther.evidence && ofOther.evidence !== "another case");
+  assert.match(await reportText(), /This map was made from other evidence than this report's\./);
+  await page.fill("#filter", "NOT DNS");
+  await page.press("#filter", "Enter");
+  await waitStatus(/^Re-ran /);
+  await settled();
+  assert.equal((await mapSaved()).evidence, "another case");
+  assert.ok(!(await reportText()).includes("other evidence"));
+  await openFile(page, "other.json", ofOther);
+  await waitStatus(/^Opened other\.json: 4 host\(s\), 3 connection\(s\), from other evidence$/);
+  await evidence(null);
+  await page.goto(BASE);
+  await openFile(page, "other.json", ofOther, { asks: false });
+  await waitStatus(/^Opened other\.json: 4 host\(s\), 3 connection\(s\)$/);
+  await openFile(page, "old.json", { ...ofOther, evidence: undefined });       // saved before maps knew
+  await waitStatus(/^Opened old\.json: 4 host\(s\), 3 connection\(s\)$/);
   // The bare address starts afresh.
   await page.goto(BASE);
   await page.selectOption("#direction", "in");

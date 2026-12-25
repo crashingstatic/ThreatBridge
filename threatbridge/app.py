@@ -330,7 +330,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
                        live_dns=cfg.live_dns, pcap_download=soc is not None, internal_nets=internal_nets,
                        contacts=hasattr(backend, "contacts"), flagged=hasattr(backend, "flagged"),
                        beacon_score=flags["beacon_score"], beacon_min=flags["beacon_min"],
-                       long_connection=flags["long"],
+                       long_connection=flags["long"], evidence=backend.evidence_tag(),
                        case=summary() if summary else None)
 
     @app.get("/api/openapi.json")

@@ -1,5 +1,6 @@
 """Post-mortem ("case") backend: the flow store, graph queries and the HTTP API on top of them."""
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from threatbridge.communityid import community_id
 from threatbridge import protocols, sources
 from threatbridge import store as store_mod
 from threatbridge.app import create_app
-from threatbridge.backends import CaseBackend, DemoBackend
+from threatbridge.backends import CaseBackend, DemoBackend, ElasticBackend
 from threatbridge.config import Config
 from threatbridge.excludes import ExcludeStore
 from threatbridge.graph import build_graph
@@ -789,6 +790,43 @@ def test_case_db_is_reused_until_the_evidence_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "read", real_read)
     write_pcap(d / "more.pcap", [(T + 5, udp(H, "10.0.0.53", 40000, 53, b"q"))])
     assert CaseBackend(cfg).summary()["flows"] == 2           # new file: rebuilt
+
+
+def test_the_evidence_has_a_tag_that_follows_the_files(tmp_path):
+    """What a map keeps of the evidence it was made from (D50): the same wherever the files are, and
+    whatever else is set; another with any other file."""
+    def tag(d, **settings):
+        cfg = Config(backend="case", case_paths=[str(d)], live_dns=False, compromised_file=str(tmp_path / "c.json"), **settings)
+        return create_app(cfg, CaseBackend(cfg)).test_client().get("/api/config").get_json()["evidence"]
+
+    def capture(path, peer):
+        write_pcap(path, [(T, tcp(peer, H, 50000, 445, SYN)), (T + 0.001, tcp(H, peer, 445, 50000, SYN | ACK))])
+
+    one, moved, other = (tmp_path / d for d in ("one", "moved", "other"))
+    for d in (one, moved, other):
+        d.mkdir()
+    capture(one / "a.pcap", "10.0.0.5")
+    shutil.copy(one / "a.pcap", moved / "a.pcap")            # with another modification time
+    capture(other / "b.pcap", "10.0.0.6")
+    (tmp_path / "names.csv").write_text("10.0.0.5,ws-1\n")
+    first = tag(one)
+    assert first and tag(moved) == first == tag(one, hosts_file=str(tmp_path / "names.csv"), logon_tolerance="9s")
+    assert tag(other) != first
+    capture(one / "b.pcap", "10.0.0.6")
+    assert tag(one) not in (first, tag(other))
+
+
+def test_evidence_that_is_no_files_has_a_tag_too(tmp_path):
+    def tag(backend, cfg=None):
+        cfg = cfg or Config(backend="case", live_dns=False)
+        return backend(cfg).evidence_tag()
+    flows = lambda *peers: lambda cfg: CaseBackend(cfg, flows=[    # noqa: E731
+        Flow(p, H, 50000, 445, "tcp", T, T + 1, 2, 120, "x.pcap", "smb") for p in peers])
+    assert tag(flows("10.0.0.5")) != tag(flows("10.0.0.5", "10.0.0.6"))
+    grid = lambda **k: tag(ElasticBackend, Config(**k))            # noqa: E731
+    assert grid() == grid(es_url="https://localhost:9200/") != grid(es_url="https://other:9200")
+    assert grid() != grid(es_index="*:so-*")
+    assert tag(DemoBackend) == tag(DemoBackend)
 
 
 def test_evidence_is_read_by_one_worker_per_cpu_unless_set(tmp_path, monkeypatch):
