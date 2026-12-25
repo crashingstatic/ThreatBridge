@@ -594,7 +594,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | ATK-5 Mark a single flow | `test_marks.py` (store, API, locked in through filters); `ui_marks.mjs` (flow list, single-flow menu) | VIS-03 |
 | ATK-6 Marked while any mark holds it | `test_marks.py` (counts, cascade); `ui_marks.mjs` | |
 | ATK-7 Hide what isn't on a line through the marks | `test_analysis.py` (the user story's timeline; against brute force), `test_marks.py` (`/api/suspect`: parts, Window, time range, filters, sent marks); `ui_marks.mjs`, `ui_case.mjs` | VIS-02 step 2, VIS-03 |
-| ATK-8 Marks shared within 5 seconds | `test_marks.py` (versions); `ui_marks.mjs` (a second analyst's page, both ways) | SO-07 step 4 (two workstations through the deployment) |
+| ATK-8 Marks shared within 5 seconds | `test_marks.py` (versions, in every answer worked out with marks); `ui_marks.mjs` (a second analyst's page, both ways; a mark that comes and goes between two checks) | SO-07 step 4 (two workstations through the deployment) |
 | ATK-9 Filters in threat lines and paths | `test_marks.py` (threat line, paths between hosts, attack paths, marked flows passing) | |
 | ATK-10 Expand in the past or the future | `test_case.py` (`time=before|after`; a host reached several times; a marked host); `ui_actions.mjs` (the four menu items; first and last contact) | |
 | ATK-11 Who talked to an address | `test_case.py` (`/api/contacts`); `ui_case.mjs` (the side panel, the menu item) | |

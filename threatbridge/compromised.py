@@ -197,9 +197,9 @@ class CompromisedStore:
             return self._view(lists)
 
     def marks(self):
-        """(hosts marked themselves, marked flows), as parse_marks gives them."""
+        """(hosts marked themselves, marked flows), as parse_marks gives them, and their version."""
         view = self.list()
-        return view["marked"], view["flows"]
+        return (view["marked"], view["flows"]), view["version"]
 
     @staticmethod
     def _is(entry, ip):

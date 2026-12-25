@@ -73,6 +73,15 @@ export async function launch({ context = {}, expected = null, base = null } = {}
   return { browser, ctx, page, errors, at, answer, unused, settled };
 }
 
+// What `fn` answers in the page. Many calls on the map answer the map itself, or a part of it: that is
+// no answer to a test, and copying it out of the page takes 14 s and 2.9 GB of memory.
+export async function inPage(page, fn, arg) {
+  const answer = await page.evaluateHandle(fn, arg);
+  const value = await answer.evaluate((x) => (x && typeof x.instanceString === "function" ? undefined : x));
+  await answer.dispose();
+  return value;
+}
+
 async function saveCoverage(page, name) {
   const entries = await page.coverage.stopJSCoverage();
   mkdirSync(COVERAGE_DIR, { recursive: true });

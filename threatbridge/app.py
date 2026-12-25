@@ -146,10 +146,11 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     def marks_arg():
         """(hosts marked themselves, marked flows): those a POST sends ("marks", an opened
-        map's: D19), else the shared ones."""
-        if request.method == "POST" and "marks" in json_body():
-            return parse_marks(json_body()["marks"])
-        return compromised.marks()
+        map's: D19), else the shared ones, read once: they may change while the request runs."""
+        if "marks" not in g:
+            own = request.method == "POST" and "marks" in json_body()
+            g.marks, g.marks_version = (parse_marks(json_body()["marks"]), None) if own else compromised.marks()
+        return g.marks
 
     def scope_arg():
         """The analyst's filters (D17), "filter" parameters or a POST's "filters" list, with
@@ -225,9 +226,10 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         """The settings an answer was worked out with, for whoever keeps it (D31)."""
         lo, hi = range_arg()
         texts = json_body().get("filters") if request.method == "POST" else request.args.getlist("filter")
+        marks_arg()
         return {"window": (args().get("window") or "").strip() or cfg.default_window, "hops": hops_arg(),
                 "range_from": fmt_time(lo) if lo else None, "range_to": fmt_time(hi) if hi else None,
-                "filters": texts or [], "excludes": excludes.list()}
+                "filters": texts or [], "excludes": excludes.list(), "marks": g.marks_version}
 
     def require(method):
         if not hasattr(backend, method):
@@ -647,7 +649,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         require("suspects")
         hosts, flows = marks_arg()
         return jsonify(**backend.joining(edges_arg(), hosts, flows, window_arg(args().get("window")),
-                                         hops_arg(), exclusions(), range_arg(), scope=scope_arg()))
+                                         hops_arg(), exclusions(), range_arg(), scope=scope_arg()),
+                       made_with=made_with())
 
     @app.post("/api/export")
     def api_export():

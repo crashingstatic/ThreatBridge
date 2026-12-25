@@ -7,13 +7,13 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_list.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, finish, launch } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, finish, launch, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 const { browser, page, errors, at, settled } = await launch({ base: BASE, expected: /status of 502/ });
 
-const cyEval = (fn, arg) => page.evaluate(fn, arg);
+const cyEval = (fn, arg) => inPage(page, fn, arg);
 const status = () => page.textContent("#status");
 const waitStatus = (re) => page.waitForFunction(
   (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source)

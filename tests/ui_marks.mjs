@@ -6,7 +6,7 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_marks.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, finish, keepMap, launch, openFile } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, finish, keepMap, launch, openFile, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -14,8 +14,8 @@ const SHOTS = process.argv[2];
 const { browser, ctx, page, errors, at, answer, unused, settled } = await launch({ base: BASE, expected: /status of 400/ });
 
 const E = "10.9.0.1", A = "10.9.0.2", X = "10.9.0.3", B = "10.9.0.4", C = "10.9.0.5", F = "10.9.0.6", Y = "10.9.0.7";
-const R1 = "10.9.1.1", R2 = "10.9.1.2";
-const cyEval = (fn, arg) => page.evaluate(fn, arg);
+const R1 = "10.9.1.1", R2 = "10.9.1.2", GONE = "10.9.0.99";
+const cyEval = (fn, arg) => inPage(page, fn, arg);
 const edge = (a, b) => `edge[id = "${a}->${b}"]`;
 const node = (ip) => `node[id = "${ip}"]`;
 const classes = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).classes(), id);
@@ -646,9 +646,43 @@ try {
   await page.waitForSelector(`#compromised-list li >> text=${F} @ time unknown, active from 2024-05-01T12:30:00.000Z`);
   assert.deepEqual((await shared()).hosts, []);
 
-  // Clean up for the next test on this server.
   await clickMap(page);                                  // the shared marks again: none
   await page.waitForSelector("#compromised-list li", { state: "detached" });
+  await settled();
+
+  // Another analyst's mark that comes and goes between two of the page's checks: what was searched
+  // meanwhile, with it, is searched again. Here it is there only while the server answers.
+  const elsewhere = (method, ip) => page.request[method](`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip } });
+  for (const ip of [A, X]) await elsewhere("post", ip);
+  await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 2);
+  for (const what of ["paths", "suspect", "joining"]) {
+    let brief = true, asked = 0;
+    await page.route(`**/api/${what}*`, async (r) => {
+      asked += 1;
+      if (!brief) return r.continue();
+      await elsewhere("post", GONE);
+      const response = await r.fetch();
+      await elsewhere("delete", GONE);
+      await r.fulfill({ response }).catch(() => {});          // the page may have asked anew meanwhile
+    });
+    await clickMap(page);
+    await waitStatus(/^10\.9\.0\.\d: /);
+    await settled();
+    if (what === "paths") assert.ok((await page.textContent("#path-list")).includes(`Not in the evidence: ${GONE}`));
+    brief = false;
+    const before = asked;
+    assert.ok(before > 0, what);
+    for (let i = 0; i < 160 && asked === before; i++) await page.waitForTimeout(50);
+    assert.ok(asked > before, `${what}: searched again`);
+    await settled();
+    await page.unroute(`**/api/${what}*`);
+  }
+  assert.ok(!(await page.textContent("#path-list")).includes(GONE));
+  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await page.waitForSelector("#compromised-list li", { state: "detached" });
+  await settled();
+
+  // Clean up for the next test on this server.
   answer((d) => d.accept());
   await page.click("#session-list li:has-text('story') button");
   await waitStatus(/^Deleted the saved map "story"$/);

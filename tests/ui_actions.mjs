@@ -10,14 +10,14 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_actions.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, exclude, finish, keepMap, launch, openFile, unexclude } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, exclude, finish, keepMap, launch, openFile, unexclude, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 // The errors this test provokes on purpose (HTTP 400, 409 and 502, an aborted request) are expected.
 const { browser, ctx, page, errors, at, answer, unused, settled } = await launch({ base: BASE, expected: /status of (400|409|502)|ERR_FAILED/ });
 
-const cyEval = (fn, arg) => page.evaluate(fn, arg);
+const cyEval = (fn, arg) => inPage(page, fn, arg);
 const ids = () => cyEval(() => window.threatbridge.cy.nodes().map((n) => n.id()).sort());
 const node = (ip) => `node[id = "${ip}"]`;
 const edge = (a, b) => `edge[id = "${a}->${b}"]`;

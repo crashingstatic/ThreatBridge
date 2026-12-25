@@ -5792,10 +5792,14 @@
        "$ref": "#/components/schemas/Joined"
       },
       "type": "array"
+     },
+     "made_with": {
+      "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
-     "connections"
+     "connections",
+     "made_with"
     ],
     "type": "object"
    },
@@ -6422,6 +6426,17 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "marks": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the version of the shared marks used (/api/compromised); null: the request's own"
      }
     },
     "required": [
@@ -6430,7 +6445,8 @@
      "range_from",
      "range_to",
      "filters",
-     "excludes"
+     "excludes",
+     "marks"
     ],
     "type": "object"
    },

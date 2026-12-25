@@ -69,12 +69,28 @@ def test_answers_say_what_they_were_worked_out_with(client):
     asked = {"window": "90m", "hops": 3, "range_from": "2024-05-01T12:00:00Z", "range_to": iso(T + 6000),
              "filters": ["SMB || TLS", "NOT DNS"]}
     said = {**defaults, **asked, "range_from": iso(T)}
+    none = client.get("/api/compromised").json["version"]
     for path, body in (("/api/paths", {}), ("/api/paths", {"src": E, "dst": B}), ("/api/threatline", at),
-                       ("/api/suspect", {"edges": EDGES}), ("/api/export", {"edges": EDGES})):
-        assert client.post(path, json=body, headers=WRITE).json["made_with"] == defaults, path
-        assert client.post(path, json=dict(body, **asked), headers=WRITE).json["made_with"] == said, path
+                       ("/api/suspect", {"edges": EDGES}), ("/api/joining", {"edges": EDGES}), ("/api/export", {"edges": EDGES})):
+        assert client.post(path, json=body, headers=WRITE).json["made_with"] == dict(defaults, marks=none), path
+        assert client.post(path, json=dict(body, **asked), headers=WRITE).json["made_with"] == dict(said, marks=none), path
+        # With which of the shared marks: the version /api/compromised had then. Null with an opened map's own.
+        marked = client.post("/api/compromised", headers=WRITE, json={"ip": A}).json["version"]
+        assert marked != none
+        assert client.post(path, json=body, headers=WRITE).json["made_with"] == dict(defaults, marks=marked), path
+        own = dict(body, marks={"hosts": [{"ip": A}], "flows": []})
+        assert client.post(path, json=own, headers=WRITE).json["made_with"] == dict(defaults, marks=None), path
+        assert client.delete("/api/compromised", headers=WRITE, json={"ip": A}).json["version"] == none
     r = client.get("/api/paths", query_string=dict(filter=["SMB"], window="1h")).json
-    assert r["made_with"] == dict(defaults, filters=["SMB"], window="1h")
+    assert r["made_with"] == dict(defaults, filters=["SMB"], window="1h", marks=none)
+
+
+def test_a_request_reads_the_shared_marks_once(client, monkeypatch):
+    """The marks may change while it runs: its filters and its search must go by the same ones."""
+    reads, read = [], CompromisedStore.list
+    monkeypatch.setattr(CompromisedStore, "list", lambda self: reads.append(1) or read(self))
+    assert client.get("/api/paths", query_string={"filter": "SMB"}).status_code == 200
+    assert len(reads) == 1
 
 
 # ---- the shared marks ---------------------------------------------------------------------
@@ -90,7 +106,7 @@ def test_hosts_marked_through_flows_count_and_take_the_earliest_time(tmp_path):
     view = store.mark_flow(key(STORY[1]))
     assert {h["ip"]: h["count"] for h in view["hosts"]} == {E: 1, A: 3, X: 1}
     # In by: the latest that is known, so no earlier way in is missed. The time shown is the earliest.
-    assert comp.reached(*store.marks()) == {E: Mark(T), A: Mark(T + 30 * M), X: Mark(T + 5 * M)}
+    assert comp.reached(*store.marks()[0]) == {E: Mark(T), A: Mark(T + 30 * M), X: Mark(T + 5 * M)}
     # Unmarking a flow drops only it; unmarking a host drops its own mark and its flows.
     view = store.unmark_flow(key(STORY[1]))
     assert {h["ip"]: h["count"] for h in view["hosts"]} == {E: 1, A: 2}
@@ -100,18 +116,18 @@ def test_hosts_marked_through_flows_count_and_take_the_earliest_time(tmp_path):
     # but they may have come at any time.
     store.mark(B, "")
     store.mark_flow(key(STORY[2]))
-    assert comp.reached(*store.marks()) == {X: Mark(T + 10 * M), B: Mark()}
+    assert comp.reached(*store.marks()[0]) == {X: Mark(T + 10 * M), B: Mark()}
     store.unmark_flow(key(STORY[2]))
-    assert comp.reached(*store.marks()) == {B: Mark()}
+    assert comp.reached(*store.marks()[0]) == {B: Mark()}
 
 
 def test_active_from_goes_back_to_an_earlier_marked_flow(tmp_path):
     store = CompromisedStore(str(tmp_path / "c.json"))
     assert store.mark(A, "2024-05-01T12:30:00Z", "", "2024-05-01T12:20:00Z")["marked"] == [
         {"ip": A, "time": "2024-05-01T12:30:00.000Z", "since": "2024-05-01T12:20:00.000Z", "note": ""}]
-    assert comp.reached(*store.marks()) == {A: Mark(T + 30 * M, T + 20 * M)}
+    assert comp.reached(*store.marks()[0]) == {A: Mark(T + 30 * M, T + 20 * M)}
     store.mark_flow(key(STORY[1]))                  # A -> X at 12:05: they were on A then
-    assert comp.reached(*store.marks()) == {A: Mark(T + 30 * M, T + 5 * M), X: Mark(T + 5 * M)}
+    assert comp.reached(*store.marks()[0]) == {A: Mark(T + 30 * M, T + 5 * M), X: Mark(T + 5 * M)}
     # Marking a host again keeps the time it had, unless given one; "" takes it away.
     store.mark(A, "2024-05-01T12:30:00Z")
     assert store.list()["marked"][0]["since"] == "2024-05-01T12:20:00.000Z"
@@ -595,7 +611,7 @@ def test_connections_between_marked_hosts(client, tmp_path):
     # The shared marks count when none are sent, those made by marking a flow too.
     client.post("/api/compromised/flows", json=key(STORY[0]), headers=WRITE)
     r = client.post("/api/joining", json={"edges": EDGES, "window": "1h"}, headers=WRITE).get_json()
-    assert r == {"connections": [{"source": STORY[0].src, "target": STORY[0].dst}]}
+    assert r["connections"] == [{"source": STORY[0].src, "target": STORY[0].dst}]
     client.post("/api/excludes", json={"entry": A}, headers=WRITE)
     assert joining(E, B) == []
 

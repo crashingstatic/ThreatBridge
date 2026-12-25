@@ -4,13 +4,13 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_case.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, clickMap, exclude, finish, launch, unexclude } from "./ui_helpers.mjs";
+import { accepting, clickMap, exclude, finish, launch, unexclude, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 const { browser, page, errors, at, answer, settled } = await launch({ base: BASE });
 
-const cyEval = (fn, arg) => page.evaluate(fn, arg);
+const cyEval = (fn, arg) => inPage(page, fn, arg);
 const classes = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).classes(), id);
 const menuClick = async (text) => {
   const item = page.locator("#menu li", { hasText: text });

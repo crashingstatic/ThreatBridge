@@ -521,6 +521,7 @@ class MadeWith(Shape):
     range_to: Optional[Time]
     filters: list[str]
     excludes: list[str] = Field(description="the shared exclude list then")
+    marks: Optional[str] = Field(description="the version of the shared marks used (/api/compromised); null: the request's own")
 
 
 class ThreatLine(Shape):
@@ -617,6 +618,7 @@ class Joined(Shape):
 
 class Joining(Shape):
     connections: list[Joined] = Field(description="those on an attack path, out of the ones sent")
+    made_with: MadeWith
 
 
 IN_BY = "when the attacker was in by"

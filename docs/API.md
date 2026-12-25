@@ -14,6 +14,8 @@ what a schema can't say.
 
 ## Changes
 
+- **Which marks a result was worked out with (D31).** `made_with` has `marks`, the `version` `/api/compromised` gave the shared
+  marks then, or null for the marks the request sent. `/api/joining` has `made_with` too. Additions, so `api_version` stays 2.
 - **Why there is nobody (D48).** `/api/neighbors` has `nothing`: null, or, when `peers` is empty, whether the address is in the
   evidence, how many peers the filters and the exclude list hide, how many tried and never got through, how many there are the
   other way, and when it had any this way. `/api/paths` has `absent`, the hosts asked about (or marked) that are not in the

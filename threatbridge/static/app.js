@@ -2113,6 +2113,12 @@
     } catch (_) { /* the next check will tell */ }
   }
 
+  // An answer worked out with other shared marks than the page knows: someone changed them since its last check.
+  // The next one takes them as changed, even if they were changed back by then.
+  function usedMarks(r) {
+    if (shared && !localMap && r.made_with.marks !== shared.version) shared = Object.assign({}, shared, { version: null });
+  }
+
   // ---- an opened map's own marks, until shared (D19) ------------------------------------------
   function showLocal() {
     $("local-marks").hidden = !localMap;
@@ -2168,6 +2174,7 @@
       if (asked !== hidingAsked) return;
       applyHiding(r.edges);
       hiddenWith = r.made_with;
+      usedMarks(r);
       if (marked > 1) await refreshJoining(sent, () => asked === hidingAsked); else applyJoining([]);
     } catch (err) {
       if (asked === hidingAsked) throw err;            // else a newer request took its place
@@ -2182,7 +2189,9 @@
     const slow = setTimeout(() => { if (wanted()) applyJoining([]); }, 1000);
     try {
       const r = await askLatest("joining", "/api/joining", windowParams(), sent);
-      if (wanted()) applyJoining(r.connections);
+      if (!wanted()) return;
+      applyJoining(r.connections);
+      usedMarks(r);
     } catch (err) {
       if (wanted()) {
         applyJoining([]);
@@ -2456,6 +2465,7 @@
   function showPaths(r, quiet) {
     shownPaths = r.pairs;
     pathsWith = r.made_with;
+    usedMarks(r);
     pathsMissing = null;
     const paths = r.pairs.flatMap((pair) => pair.paths);
     drawPaths(paths, "attack");
