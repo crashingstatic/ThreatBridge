@@ -617,7 +617,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | SEC-1, SEC-2 Local mode: Host check, login token (D23) | `test_local.py`; the browser suites log in with the token | |
 | SEC-3, SEC-4 Locked and pinned dependencies (D24) | `test_supply_chain.py` | |
 | SEC-5 Signed releases (D24) | actionlint (CI lint job) | Not yet run on a real tag |
-| EVA-1 Measured on injected chains, with floors | `test_detection.py` (`measure.py` on the synthetic case) | |
+| EVA-1 Measured on injected chains, with floors; the attackers not found yet; paths where nobody attacked | `test_detection.py` (`measure.py` on the synthetic cases) | |
 | EVA-2 Measured on public data | `test_lanl.py` (the loader on files written in LANL's format) | DATA-01 |
 | D3 Edge left-click / right-click | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | XB-01 (other browsers) |
 | D14 Protocols, and the highlight | `test_sources.py` (payload signatures, ports, FTP data connections, both readers), `test_case.py`, `test_backends.py`, `test_query.py` (Zeek's `network.protocol`); `ui_case.mjs`, `ui_actions.mjs`, `ui_smoke.mjs` (drop-down, highlight, saved maps) | VIS-01 step 5; REAL-01 steps 4, 5; REAL-02 steps 2, 4; SO-02 step 8 |

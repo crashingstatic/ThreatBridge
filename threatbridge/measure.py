@@ -13,35 +13,58 @@ victim and that time), and an alert on the chain's last hop (that connection and
 - Threat line (INT-1): through the alerted connection. Which of the chain's hosts are on it,
   and how many hosts it holds.
 
-Each against the hosts active over the chain's span, with the time each took. The synthetic
-case (office()) runs in CI with floors (tests/test_detection.py); public data with ground truth
-runs through scripts/lanl.py (docs/RESULTS.md).
+- Every host marked (ATK-1): all the chain's hosts, each at the time the attacker reached it.
+  Which of the attacker's own steps lie on a path between the two hosts they join.
 
-    python -m threatbridge.measure          # the synthetic case's table
+Each against the hosts active over the chain's span, with the time each took.
+
+The first chains (chains()) move forward every 10 to 40 minutes, which is the very rule the
+search follows, so they can only show that something broke. The other attackers (ATTACKERS)
+don't keep to it: they wait for days, use sessions that were already open, are called back by
+their victims, or are seen by sensors whose clocks differ. And an office with no attack at all
+(no_attack()) shows what the search finds where there is nothing to find.
+
+The synthetic cases run in CI (tests/test_detection.py); public data with ground truth runs
+through threatbridge/lanl.py (docs/RESULTS.md).
+
+    python -m threatbridge.measure          # the synthetic cases' tables
 """
 import random
 import time
 from collections import namedtuple
 from datetime import timedelta
+from types import SimpleNamespace
 
 from . import analysis
 from .backends import TIME_SLACK, CaseBackend
 from .config import Config
+from .graph import build_graph
 from .model import Flow
 
 T0 = 1_714_564_800.0                      # 2024-05-01T12:00:00Z
 DC, DNS, PROXY, FILES = "10.0.0.1", "10.0.0.53", "10.0.0.80", "10.0.0.20"
+MANAGEMENT = "10.0.0.30"                   # hears from every machine, and connects to every machine
 APPS = [f"10.0.1.{i}" for i in range(1, 11)]
 ADMINS = [f"10.2.0.{i}" for i in range(1, 6)]
 
 # A chain: where it starts, (victim, time), the indicator an analyst would have; the victim's
 # outbound contact (src, dst, dport, start), if known; and its hops inward [(src, dst, dport,
-# start)], the last of them alerted on.
-Chain = namedtuple("Chain", "name entry contact hops")
+# start)], the last of them alerted on. Where the connections alone don't tell: `route`, the hosts
+# in the order the attacker reached them; `reached`, when each after the first was, as recorded;
+# and `lasts`, how many seconds each hop stayed open.
+Chain = namedtuple("Chain", "name entry contact hops route reached lasts", defaults=(None, None, None))
 
 
-def _flow(src, dst, dport, t, rng, proto="tcp", source="synthetic"):
-    return Flow(src, dst, rng.randrange(40000, 65000), dport, proto, t, t + rng.uniform(0.01, 30),
+def _route(chain):
+    return chain.route or [chain.hops[0][0]] + [d for _, d, _, _ in chain.hops]
+
+
+def _reached(chain):
+    return chain.reached or [t for _, _, _, t in chain.hops]
+
+
+def _flow(src, dst, dport, t, rng, proto="tcp", source="synthetic", lasts=None):
+    return Flow(src, dst, rng.randrange(40000, 65000), dport, proto, t, t + (lasts or rng.uniform(0.01, 30)),
                 rng.randrange(4, 400), rng.randrange(200, 400_000), source)
 
 
@@ -76,6 +99,15 @@ def office(seed=1, workstations=300, hours=24, n=30_000):
     return flows, ws
 
 
+def managed(ws, seed=7, hours=24, n=1500):
+    """The traffic of a management server (software updates, backups, a vulnerability scanner):
+    machines check in with it, and it connects to them and to the servers."""
+    rng = random.Random(seed)
+    return [f for _ in range(n // 2) for f in (
+        _flow(rng.choice(ws), MANAGEMENT, 443, T0 + rng.random() * hours * 3600, rng),
+        _flow(MANAGEMENT, rng.choice(ws + APPS + [DC, FILES]), 445, T0 + rng.random() * hours * 3600, rng))]
+
+
 def chains(flows, ws, seed=2, count=3):
     """Attack chains through busy hosts and through quiet ones (after Apruzzese et al.): an
     outbound contact from a workstation, then three hops inward 10 to 40 minutes apart, during
@@ -102,11 +134,55 @@ def chains(flows, ws, seed=2, count=3):
     return out
 
 
+def _moved(chain, times):
+    return [(s, d, p, t) for (s, d, p, _), t in zip(chain.hops, times)]
+
+
+def waits_for_days(chain, rng):
+    """The same hops, one to three days apart."""
+    t, times = chain.entry[1], []
+    for _ in chain.hops:
+        t += rng.uniform(1.05, 3) * 86400
+        times.append(t)
+    return chain._replace(hops=_moved(chain, times))
+
+
+def uses_open_sessions(chain, rng):
+    """The same moves, over sessions that were open before the victim was: each began one to
+    three hours before its use, and lasts for hours after it."""
+    used = _reached(chain)
+    opened = [chain.entry[1] - rng.uniform(0.5, 3) * 3600 for _ in used]
+    return chain._replace(hops=_moved(chain, opened), reached=used,
+                          lasts=[u - o + rng.uniform(1, 4) * 3600 for u, o in zip(used, opened)])
+
+
+def is_called_back(chain, rng):
+    """The same moves, but the first host taken over connects back to the victim (a reverse
+    shell), so its connection points the other way."""
+    (a, b, _, t), *rest = chain.hops
+    return chain._replace(hops=[(b, a, 4444, t + rng.uniform(1, 20)), *rest], route=_route(chain))
+
+
+def crosses_sensors(chain, rng, off=-30):
+    """The same hops 5 to 20 seconds apart, as a script makes them, the middle one recorded by a
+    sensor whose clock is 30 seconds behind."""
+    t, times = chain.entry[1], []
+    for i in range(len(chain.hops)):
+        t += rng.uniform(5, 20)
+        times.append(t + (off if i == 1 else 0))
+    return chain._replace(hops=_moved(chain, times))
+
+
+ATTACKERS = {"waits 1 to 3 days": (waits_for_days, 14), "uses open sessions": (uses_open_sessions, 1),
+             "is called back": (is_called_back, 1), "crosses sensors 30 s apart": (crosses_sensors, 1)}
+
+
 def inject(flows, found_chains, seed=3):
     """The flows of the chains' hops, added to `flows`."""
     rng = random.Random(seed)
-    return flows + [_flow(s, d, p, t, rng, source="attack") for c in found_chains
-                    for s, d, p, t in ([c.contact] if c.contact else []) + c.hops]
+    return flows + [_flow(s, d, p, t, rng, source="attack", lasts=lasts) for c in found_chains
+                    for (s, d, p, t), lasts in ([(c.contact, None)] if c.contact else [])
+                    + list(zip(c.hops, c.lasts or [None] * len(c.hops)))]
 
 
 def _active(g, lo, hi):
@@ -127,13 +203,14 @@ def _within(t, runs, tolerance):
 def measure(backend, chain, window=timedelta(hours=24), max_hops=6, max_hosts=300, max_paths=500,
             tolerance=TIME_SLACK, cache=None):
     """One chain looked for (module docstring): {"suspects": {...}, "paths": {...}, "line": {...},
-    "active": hosts active over its span, "seen": its hops with a flow of their host pair near
+    "marked": {...}, "active": hosts active over its span, "seen": its hops with a flow of their host pair near
     their time}. A true hop is found when the result holds its host pair at its time, within
     `tolerance` seconds (public data's logs and flows differ in time). With `cache` (a dict),
     chains from the same entry share one search for suspects; its time is counted once."""
     g, w = backend.graph, window.total_seconds()
     victim, t0 = chain.entry
-    a, b, _, t_last = chain.hops[-1]
+    a, b, _, alerted = chain.hops[-1]
+    route, t_last = _route(chain), _reached(chain)[-1]
     every = ([chain.contact] if chain.contact else []) + chain.hops
     hosts = {h for s, d, _, _ in every for h in (s, d)}
     seen = sum(1 for s, d, _, t in every
@@ -158,17 +235,25 @@ def measure(backend, chain, window=timedelta(hours=24), max_hops=6, max_hosts=30
     paths = [p for x, y, ps, _ in pairs if (x, y) == (victim, b) for p in ps]
     cut = any(c for x, y, _, c in pairs if (x, y) == (victim, b))
     on_paths = {(h.src, h.dst) for p in paths for h in p}
-    route = [chain.hops[0][0]] + [d for _, d, _, _ in chain.hops]
+    steps = [{x, y} for x, y in zip(route, route[1:])]
     out["paths"] = {
         "found": sum(1 for s, d, _, _ in chain.hops if (s, d) in on_paths), "of": len(chain.hops),
-        "chain": any([p[0].src] + [h.dst for h in p] == route for p in paths), "paths": len(paths), "truncated": cut,
+        "chain": any([{h.src, h.dst} for h in p] == steps for p in paths), "paths": len(paths), "truncated": cut,
         "hosts": len({h for p in paths for hop in p for h in (hop.src, hop.dst)}), "seconds": time.perf_counter() - clock}
 
     clock = time.perf_counter()
-    up, down = analysis.threat_line(g, a, b, t_last - tolerance, t_last + tolerance, w, max_hops, max_hosts=max_hosts)
+    up, down = analysis.threat_line(g, a, b, alerted - tolerance, alerted + tolerance, w, max_hops, max_hosts=max_hosts)
     line = set(up.allowed) | set(down.allowed)
     out["line"] = {"found": len(hosts & line), "of": len(hosts), "hosts": len(line),
                    "truncated": up.truncated or down.truncated, "seconds": time.perf_counter() - clock}
+
+    clock = time.perf_counter()
+    marks = {victim: t0, **dict(zip(route[1:], _reached(chain)))}
+    pairs = analysis.attack_paths(g, marks, w, max_hops, data_start=None, slack=max(TIME_SLACK, tolerance),
+                                  max_paths=max_paths)
+    joined = {(x, y): any({h.src, h.dst} == {x, y} for p in ps for h in p) for x, y, ps, _ in pairs}
+    out["marked"] = {"found": sum(joined.get(step, False) for step in zip(route, route[1:])), "of": len(route) - 1,
+                     "seconds": time.perf_counter() - clock}
     return out
 
 
@@ -177,6 +262,54 @@ def synthetic(seed=1):
     flows, ws = office(seed)
     found = chains(flows, ws, seed + 1)
     return CaseBackend(Config(backend="case"), flows=inject(flows, found, seed + 2)), found
+
+
+def attacks(seed=1):
+    """Each attacker of ATTACKERS against the same chains, in an office like the synthetic one, for
+    as many days as it takes: yields (attacker, the case as measure() takes it, [Chain])."""
+    for k, (name, (as_done, days)) in enumerate(ATTACKERS.items()):
+        flows, ws = office(seed, hours=24 * days, n=30_000 * days)
+        rng = random.Random(seed + k)
+        found = [as_done(c, rng) for c in chains(*office(seed), seed + 1)]
+        yield name, _case(inject(flows, found, seed + 2)), found
+
+
+def _case(flows):
+    return SimpleNamespace(graph=build_graph((f.src, f.dst, f.start) for f in flows))
+
+
+def no_attack(seed=1, pairs=300, max_hops=6, window=timedelta(hours=24), managed_too=False):
+    """An office nobody attacked: a workstation and a server marked compromised half an hour to
+    two hours apart, `pairs` times. How many are joined by an attack path all the same, the most
+    paths a pair got, and how many hosts marking the workstation alone points at (the median)."""
+    flows, ws = office(seed)
+    g = _case(flows + (managed(ws) if managed_too else [])).graph
+    rng, joined, most, pointed, w = random.Random(seed + 4), 0, 0, [], window.total_seconds()
+    for _ in range(pairs):
+        a, b, t = rng.choice(ws), rng.choice([DC, FILES, *APPS]), T0 + rng.uniform(1, 6) * 3600
+        found = analysis.attack_paths(g, {a: t, b: t + rng.uniform(0.5, 2) * 3600}, w, max_hops, slack=TIME_SLACK, max_paths=500)
+        paths = [p for x, y, ps, _ in found if (x, y) == (a, b) for p in ps]
+        joined, most = joined + bool(paths), max(most, len(paths))
+        if len(pointed) < 20:
+            pointed.append(len({h for pair in analysis.suspects(g, {a: t}, w, max_hops, slack=TIME_SLACK) for h in pair}))
+    return {"joined": joined, "of": pairs, "most": most, "suspect_hosts": sorted(pointed)[len(pointed) // 2]}
+
+
+def share(results, method):
+    """(found, of) over [(chain name, measure())]."""
+    return sum(r[method]["found"] for _, r in results), sum(r[method]["of"] for _, r in results)
+
+
+def summary(by_attacker):
+    """A Markdown table of {attacker: [(chain name, measure())]}, one row each."""
+    rows = ["| Attacker | Suspect hops | Path hops | Chains listed | Steps, every host marked | Most suspect hosts | "
+            "Most paths | Most line hosts |", "|---|---|---|---|---|---|---|---|"]
+    for name, results in by_attacker.items():
+        hops = ["{}/{}".format(*share(results, m)) for m in ("suspects", "paths", "marked")]
+        rows.append(f"| {name} | {hops[0]} | {hops[1]} | {sum(r['paths']['chain'] for _, r in results)}/{len(results)} | "
+                    f"{hops[2]} | {max(r['suspects']['hosts'] for _, r in results)} | "
+                    f"{max(r['paths']['paths'] for _, r in results)} | {max(r['line']['hosts'] for _, r in results)} |")
+    return "\n".join(rows)
 
 
 def table(results):
@@ -194,6 +327,21 @@ def table(results):
     return "\n".join(rows)
 
 
-if __name__ == "__main__":
+def main():
     case, found = synthetic()
-    print(table([(c.name, measure(case, c)) for c in found]))
+    results = [(c.name, measure(case, c)) for c in found]
+    print(table(results) + "\n")
+    rows = {"moves every 10 to 40 minutes": results}
+    for name, case, found in attacks():
+        rows[name] = [(c.name, measure(case, c)) for c in found]
+        if name.startswith("waits"):
+            rows[name + ", 4-day Window"] = [(c.name, measure(case, c, window=timedelta(days=4))) for c in found]
+    print(summary(rows) + "\n")
+    print("| No attack | Pairs joined by a path | Most paths | Suspect hosts, one workstation marked |\n|---|---|---|---|")
+    for name, managed_too in (("office", False), ("office with a management server", True)):
+        r = no_attack(managed_too=managed_too)
+        print(f"| {name} | {r['joined']}/{r['of']} | {r['most']} | {r['suspect_hosts']} |")
+
+
+if __name__ == "__main__":
+    main()

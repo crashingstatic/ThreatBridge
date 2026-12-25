@@ -178,7 +178,7 @@ Status last updated 2026-11-24. **Done**, **Partial**, **Missing**, **Unverified
 
 | ID | Requirement | Status | Notes |
 |---|---|---|---|
-| EVA-1 | SHOULD measure, on every CI run, how many of an injected attack chain's hops each analysis finds and how many hosts it points at, and fail below set floors | Done | D35. Synthetic case only. |
+| EVA-1 | SHOULD measure, on every CI run, how many of an injected attack chain's hops each analysis finds and how many hosts it points at, and fail below set floors | Done | D35. Synthetic cases only. Also attackers who wait for days, use open sessions, are called back or cross sensors with different clocks, none of whose chains is listed yet (FIX_PLAN.md, items 23 to 26), and how many hosts are joined by a path where nobody attacked. |
 | EVA-2 | SHOULD measure the same on public data with labelled lateral movement | Done | D35. LANL 2015 loader; not yet run on the full data (needs the owner's download). OpTC: not loaded (D35). |
 
 ## Future work

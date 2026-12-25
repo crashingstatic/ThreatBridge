@@ -1,6 +1,7 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Nothing here has been fixed yet.** Work starts once the owner has answered the questions below.
+**Batch 1 is done; batch 2 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
 the visual design at commit `0951d2d`; line numbers are for that commit. This is the only list of
@@ -28,51 +29,52 @@ was made for the review. None of it comes from a real intrusion.
 The search itself is sound: about 353,000 random cases agreed with an independent version written
 from the documents (*reported*). The rule it follows is what misses attacks.
 
-## Questions for the owner
+## The owner's answers (2026-12-25)
 
-Each has a recommendation, not a decision. The items in brackets wait for the answer.
+The items in brackets follow from the answer.
 
-1. **When may an attacker leave a marked host?** Today: within one Window of its earliest mark.
-   *Recommended:* at any later time. The Window then applies only to hops through unmarked hosts. (23)
-2. **What does a mark's time mean?** Today one time is both the latest the attacker arrived and the
-   earliest they left. *Recommended:* two optional times, "in by" and "active from". A mark made
-   from an alert sets only "in by", and connections that left earlier stay visible. (23)
-3. **How should suspect connections look?** Answers 1, 2, 4 and 5 all make more connections suspect,
-   and already 40 of 40 drawn were suspect with a 7-day Window. *Recommended:* red only for
-   connections on a path between marked hosts, a quieter style for the rest. (31)
-4. **May an attacker use a session that was already open?** Today: no. *Recommended:* yes, at any
-   time between its start and end. (24)
-5. **Should connections back to the attacker's machine be followed?** In a reverse shell the victim
-   calls out, so the direction rule never follows it. *Recommended:* yes, one step only, into marked
-   hosts. (25)
-6. **May the case store more, so existing cases are built again once?** *Recommended:* yes, for three
-   things together: refused and denied connections (left out unless a filter asks for them), bytes
-   per direction, and every protocol seen on a connection. (8, 9, 10)
-7. **Which DNS answers may hide an address behind an excluded name?** *Recommended:* only the name
-   that was asked for counts, and only answers from listed resolvers. With no resolvers listed, all
-   answers count, and the panel shows every address hidden and which server gave it. (17)
-8. **Where do marks, excludes and saved maps live?** Today: in the folder the server was started
-   from, whatever the case. *Recommended:* beside each case's database. (48)
-9. **What should a click do?** Today a click on a host expands it, and a click on a connection can
-   add up to 300 hosts. *Recommended:* click selects, double-click expands, and a click on a
-   connection never adds hosts. (32)
-10. **May the map get a new look?** *Recommended:* yes: rings around the host in place of the tree
-    (changes D29), a strip under the map with connections in time order, names beside addresses, and
-    colour used for meaning only. (33, 34, 35)
-11. **May a busy server's ordinary clients be drawn as one group with a count?** An attacker among
-    them would be inside the group. *Recommended:* yes, but last, and never for a host that is
-    marked, on a path, a beacon, rarely seen or carrying an account. (36)
-12. **Do several analysts share one server?** *Recommended if so:* record the certificate's name with
-    every change, keep a log of changes, and put a TLS proxy in front. If teams only use laptops,
-    53 and 54 can wait. (53, 54)
+1. **When may an attacker leave a marked host?** At any later time. The Window applies only to hops
+   through unmarked hosts. (23)
+2. **What does a mark's time mean?** Two optional times, "in by" and "active from". A mark made from an
+   alert sets only "in by", and connections that left earlier stay visible. (23)
+3. **How should suspect connections look?** Two strengths: red only for connections on a path between
+   marked hosts, a quieter dashed style for the rest. With one host marked, nothing is red. (31)
+4. **May an attacker use a session that was already open?** Yes, at any time between its start and end. (24)
+5. **Should connections back to the attacker's machine be followed?** Yes, one step only, into marked
+   hosts, drawn as a different kind of step. (25)
+6. **May existing cases be built again once?** Yes, for refused and denied connections, bytes per
+   direction, and every protocol seen. Failed connections stay off the map and out of paths; the map
+   says how many there were, and a filter shows them. (8, 9, 10)
+7. **What may an excluded name hide?** Every address it resolves to, inside or outside, as today. An
+   excluded update server (WSUS) must stay off the map. *Risk accepted by the owner:* a forged DNS
+   answer, or an attacker's own domain pointing at an excluded name, can hide a host. The panel lists
+   every address a name hides, so it can be seen. (17)
+8. **Where do marks, excludes and saved maps live?** Beside each case's database. (48)
+9. **What should a click do?** Click selects, double-click expands, and a click on a connection never
+   adds hosts. (32)
+10. **May the map get a new look?** Yes: rings around the host in place of the tree (changes D29), names
+    beside addresses, colour for meaning only, and a strip under the map with connections in time order.
+    The strip is open when a map opens, about five rows high; its size is remembered. (33, 34, 35)
+11. **May a busy server's ordinary clients be drawn as one group with a count?** Yes, last, and never for
+    a host that is marked, on a path, a beacon, rarely seen or carrying an account. (36)
+12. **Do several analysts share one server?** Sometimes, few and trusted. Build the certificate's name on
+    every change and a log of changes. No proxy and no way to revoke one person yet, so the documents
+    must say that the server may be reachable only from a trusted network. (53, 54)
 
-**Settled this way unless the owner objects:**
+**Defaults the owner changed:**
+
+- **Searches have no time limit.** Cancel must stop the search on the server, not only in the browser.
+  The 10 s limit and the 20-mark limit are dropped. The existing rule still holds: a task projected to
+  take more than 5 minutes asks first (D37). (27, 28)
+- **Clock differences are measured.** Where two sources saw the same connections, the difference is worked
+  out from them, corrected, and stated in the report. Where they share none, a setting applies, 5 s by
+  default. (26)
+- **Bad evidence.** Bad packets and lines are skipped, counted and listed. If a whole file or folder can't
+  be read, start-up names it and asks before going on; an unattended start needs a flag. (14, 15, 16)
+
+**Settled as proposed:**
 
 - TCP flags decide direction before packet times do (changes D7). (7)
-- An unreadable file, line or packet never stops a case. It is listed as not read. (14, 15, 16)
-- Clock tolerance between sources: a setting, 5 s by default. This is a guess to be measured. (26)
-- A search gets 10 s, then answers "stopped early". Attack paths stop being automatic above 20
-  marked hosts. (28)
 - Limits: 5,000 excludes, mark times from 1970 to 2100, two packet downloads at once. (56, 63, 65)
 - Partial Security Onion answers are shown with a warning, not refused. (59)
 - `proto 6` means `proto tcp`. Marks get a note field in the map. (64, 67)
@@ -82,7 +84,7 @@ Each has a recommendation, not a decision. The items in brackets wait for the an
 
 | Batch | Items | Why here |
 |---|---|---|
-| 1. Safety net | 1 to 4 | The next batches rewrite code the tests don't protect. No questions to answer first. |
+| 1. Safety net | 1 to 4 | The next batches rewrite code the tests don't protect. |
 | 2. Evidence is read right | 5 to 22 | A wrong or missing connection spoils everything after it. |
 | 3. The attack is followed | 23 to 31 | The tool's main promise. Item 4 shows whether it got better, and how much noise it costs. |
 | 4. The map and the report | 32 to 47 | What the analyst sees. Items 32, 33, 37 and 40 are small and could go first. |
@@ -103,7 +105,9 @@ Three things to watch:
 
 ## Batch 1. Safety net
 
-### 1. Tests for the 24 planted bugs (high, medium)
+### 1. Tests for the 24 planted bugs (high, medium) — done, 2026-12-25
+Each bug, planted alone, now fails a test.
+
 Ten server bugs together in one copy: 1,761 tests passed. Fourteen map bugs in two copies: all four
 browser suites passed. Each line below needs a test that fails with its bug planted.
 
@@ -117,16 +121,24 @@ browser suites passed. Each line below needs a test that fails with its bug plan
 - **Report and lists:** a changed evidence file is shown as changed; the time range is shown;
   "first N only" appears in the report, the export and contacts.
 
-### 2. The browser tests accept questions nobody expected (medium, small)
+### 2. The browser tests accept questions nobody expected (medium, small) — done, 2026-12-25
+A question no test expected fails the suite. Thirty-five were being answered unseen; each is now named.
+
 `tests/ui_helpers.mjs:35` answers yes to every dialog. With "Expanding X deletes every shared mark. Go on?"
 added to every expansion, all suites passed. **Fix:** fail on any question the test didn't queue.
 
-### 3. Evidence that our own library didn't write (medium, medium)
+### 3. Evidence that our own library didn't write (medium, medium) — done, 2026-12-25
+`tests/rawbytes.py`, `tests/test_raw_evidence.py`. What is still read wrong is an expected failure that names
+its item here, and the test says so once it is fixed.
+
 Captures in `tests/` are written with dpkt and read with dpkt, so both share its blind spots.
 **Fix:** packets built from raw bytes for items 5, 6, 11, 13 and 15, and a seeded test that mutates
 packets and log lines and checks that nothing stops a case.
 
-### 4. A measurement that can fail (high, medium)
+### 4. A measurement that can fail (high, medium) — done, 2026-12-25
+Four attackers who break the search's rule: none of their chains is listed. Without any attack, 35 of 300 pairs
+are joined by a path. Numbers in `docs/RESULTS.md`; items 23 to 26 have expected failures waiting for them.
+
 `measure.py`, `tests/test_detection.py`. The injected attacks move every 10 to 40 minutes, always
 forward, so 100% is guaranteed. With 1 to 3 days between hops, 0 of 6 chains were listed. In an
 office with no attack at all, 26 of 300 pairs of hosts were still joined by a path.
@@ -189,10 +201,11 @@ captures, PPPoE, LLC/SNAP, and MPLS with IP options are dropped with "0 undecoda
 **14. Files are skipped or doubled without a word (high, medium).** `sources/__init__.py:58`, `:80`.
 Unreadable folders, linked folders, `.pcap.gz`, UTF-16 logs and IPv6 leases are skipped or misread.
 `conn.log` beside `conn.log.gz` counts twice.
-- *Fix:* every path given is read, or listed with the reason.
+- *Fix:* every path given is read, or named with the reason, and start-up asks before going on without it.
 
 **15. One bad packet, line or file stops the whole case (high, medium).** Found so far:
-- *Captures:* any IPv6 IPsec packet (`sources/pcap.py:386`); a SYN using the newer congestion flag, read in
+- *Captures:* any IPv6 IPsec packet (`sources/pcap.py:386`); an IPv6 fragment with options after its fragment
+  header (in dpkt; found by item 3's random test); a SYN using the newer congestion flag, read in
   parallel (`sources/pcap.py:453`, one struct letter); a bad pcapng time (`backends.py:501`).
 - *NetFlow:* an empty file, not named in the error (`sources/netflow.py:75`).
 - *Logs:* 14 kinds of bad line or file, among them a cut `.gz`, `NaN`, a huge number, millisecond times
@@ -209,9 +222,11 @@ Unreadable folders, linked folders, `.pcap.gz`, UTF-16 logs and IPv6 leases are 
 `static/app.js:1149`. One forged answer ties an excluded name to the attacker's address, and they leave the
 map. In Zeek logs an honest resolver is enough: every CNAME, MX or TXT value counts as a name.
 `README.md:107` says this can't happen. The panel shows four addresses, then "+N more".
-- *Test:* the forged answer, and an attacker's domain with a CNAME to an excluded name; neither hides it.
-- *Fix:* question 7; list every address hidden. One unknown record type must not discard the whole
-  answer (`sources/pcap.py:325`).
+- *Not changed:* what a name hides (answer 7).
+- *Test:* a name hiding six addresses lists all six; an answer holding one unknown record type still gives its
+  addresses.
+- *Fix:* list every address hidden; correct `README.md:107`; skip an unknown record instead of the whole answer
+  (`sources/pcap.py:325`).
 
 **18. A DHCP host name can hide the attacker's lease (high, small).** `sources/dhcp.py:73`, `:166`. A special
 line break, a quote or a comma in the name the client sends breaks the log line.
@@ -247,29 +262,32 @@ the same second. An unset time zone says nothing.
 - On the map, a server reached at 22:14 kept 14:39 the next day as its time, from another query. Expanding
   it forward left out 4.7 GB read from the file server, and said "top 3 of 3".
 - *Test:* each of the three; and a property: adding a correct mark never hides a connection.
-- *Fix:* questions 1 and 2. Keep every mark's time. Expand forward from the host's earliest contact on the map.
+- *Fix:* answers 1 and 2. Keep every mark's time. Expand forward from the host's earliest contact on the map.
 
 **24. Sessions that were already open (high, large).** `graph.py`, `analysis.py`. A remote desktop session opened
 at 09:00, the host taken over at 10:00, the next hop at 11:00: both connections hidden, no path.
-- *Fix:* question 4: a connection can be used from its start to its end.
+- *Fix:* answer 4: a connection can be used from its start to its end.
 
 **25. Calls back to the attacker (high, medium).** `analysis.py`. In a reverse shell the victim connects to the
 attacker's host, so the map never leads to the victim.
-- *Fix:* question 5.
+- *Fix:* answer 5.
 
 **26. Clock differences between sources (medium, medium).** Sensors 30 s apart lose the chain.
-- *Fix:* one tolerance for every comparison; the report states it. Per-source corrections could follow.
+- *Test:* two captures sharing connections, 30 s apart: the chain is found and the report says 30 s. Two that
+  share none: the setting applies.
+- *Fix:* measure and correct per source; else one tolerance for every comparison.
 
 **27. "No path" when the search gave up (high, small).** `analysis.py:340`, `static/app.js:1677`, `:1731`. A real
 six-hop chain among 60,000 connections: the map said "No time-consistent path between the marked hosts".
-- *Fix:* return the pair marked as cut short, and say "The search stopped early".
+- *Fix:* the search runs to its end or until Cancel; if anything else cuts it short, say "The search stopped early".
 
 **28. A few marks can take the service down (high, medium).** `analysis.py`, `gunicorn.conf.py:8`. On 60,000
 connections, two marks took 5 s and four took 31 s. Cancel stops only the browser. After four cancelled
 searches, a server with one worker didn't answer for 40 s. The 120 s timeout doesn't stop a request, though
 D31 says so.
-- *Test:* the limit with a fake clock; the same request twice searches once; two quick marks ask once.
-- *Fix:* a time limit inside the search, one cached answer per state, and fewer requests from the map.
+- *Test:* after Cancel the server's search ends within a second; the same request twice searches once; two quick
+  marks ask once; other requests are answered while a search runs.
+- *Fix:* a search that checks whether it is still wanted, one cached answer per state, and fewer requests from the map.
 
 **29. The beacon list hides the beacon (high, medium).** `backends.py:711`, `static/app.js:1765`.
 - Excluded hosts are removed after the list is cut. Excluding one busy server gave an empty list while a
@@ -284,7 +302,7 @@ start of the data is rounded past it: 12 of 40 captures.
 
 **31. Suspect stops meaning anything (medium, medium).** `static/app.js`. With one host marked and a 7-day Window,
 40 of 40 drawn connections were suspect.
-- *Fix:* question 3, after 23 to 25 and with item 4's numbers.
+- *Fix:* answer 3, after 23 to 25 and with item 4's numbers.
 
 ---
 
@@ -295,7 +313,7 @@ A working prototype of 32 to 36 exists outside the repository (about 190 lines, 
 **32. One click can ruin the map (high, medium).** `static/app.js:1220`. A click on one connection took the map from
 29 hosts to 317 and labels from 13 px to 0.5 px. Escape, Ctrl+Z, the background and *Tidy* don't undo it.
 - *Test:* a click on any connection changes neither the hosts nor their places.
-- *Fix:* question 9: highlight the threat line among hosts drawn, count the rest, offer to add them.
+- *Fix:* answer 9: highlight the threat line among hosts drawn, count the rest, offer to add them.
 
 **33. The default map can't be read (high, medium).** `static/app.js:432`. Fifty peers make one row with 1.8 px labels;
 200 peers, 0.5 px. The owner asked for even spacing, and GRA-5 is marked *Done*.
@@ -318,7 +336,7 @@ actions and memory; with the prototype's strip, 10 (*reported*).
 - *Test:* compute contrast and colour-blind difference for every pair that carries meaning.
 
 **36. Groups for ordinary clients (medium, large).** 200 peers become 18 shapes with 13 px labels. Saved maps, marks
-and the report must understand groups. Question 11; last in this batch.
+and the report must understand groups. Answer 11; last in this batch.
 
 **37. Expanding a host can shrink a connection (high, small).** `static/app.js:606`, `:1827`. A connection drawn with 10
 flows dropped to 1, and a mark then hid the attack.
@@ -370,7 +388,7 @@ third order beside most and rarest.
 
 **48. One client's data carries over to the next (high, medium).** `config.py:79`. Client B's case, started from the same
 folder, gets client A's excludes, marks and saved maps.
-- *Fix:* question 8. Old files in the start folder are named at start-up and not loaded.
+- *Fix:* answer 8. Old files in the start folder are named at start-up and not loaded.
 
 **49. An unreadable request wipes every mark (high, small).** `app.py:108`, `:476`. `PUT /api/compromised` with an empty, cut
 or non-JSON body deletes all marks and answers 200.
@@ -387,10 +405,10 @@ analyst's map". Other maps never check, and a filter change brings it back on th
 old marks and says nothing.
 
 **53. Twelve idle connections block the service (high, medium).** `gunicorn.conf.py:6`. No certificate is needed: the TLS
-handshake waits in a request thread. *Fix:* question 12.
+handshake waits in a request thread. *Fix:* not now (answer 12); the documents say so.
 
 **54. No identity, history or way to revoke access (high, large; *read*).** Any certificate holder can change everything, and
-nothing records who did. Certificates last 825 days. *Fix:* question 12; undo can come later from the log.
+nothing records who did. Certificates last 825 days. *Fix:* answer 12: names and a log. Undo and revoking can come later.
 
 **55. Saving isn't safe on a full or failing disk (medium, small).** `jsonstore.py:60`, `sessions.py:94`. A failed save leaves a
 temporary file and later marks fail; nothing is flushed to disk before the rename (*read*). Two first saves of

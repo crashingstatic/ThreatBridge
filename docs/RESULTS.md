@@ -25,10 +25,48 @@ last hop.
   line doesn't follow back, so it is missing by design.
 - **Active hosts**: hosts with a flow from a Window before the chain's first contact to a
   Window after its last hop.
+- **Steps, every host marked**: all the chain's hosts marked, each at the time the attacker
+  reached it. How many of the attacker's steps lie on a path between the two hosts they join.
+- **Pairs joined by a path**: a workstation and a server marked compromised half an hour to two
+  hours apart, 300 times, in an office nobody attacked. Every path found is a false one.
 
 ## Synthetic case (CI)
 
 `python -m threatbridge.measure`; CI holds floors on it (`tests/test_detection.py`).
+
+### 0.1.0, 2026-12-25: attackers who don't move by the search's rule
+
+The chains measured first (below) move forward every 10 to 40 minutes, which is what the search
+assumes, so they could only be found. These are the same chains with one thing changed:
+
+- *Waits 1 to 3 days* between hops, over 14 days of the same office.
+- *Uses open sessions*: every hop goes over a connection that was open before the victim was
+  taken over.
+- *Is called back*: the first host taken over connects back to the victim (a reverse shell).
+- *Crosses sensors 30 s apart*: hops 5 to 20 seconds apart, the middle one recorded by a sensor
+  whose clock is 30 seconds behind.
+
+| Attacker | Suspect hops | Path hops | Chains listed | Steps, every host marked | Most suspect hosts | Most paths | Most line hosts |
+|---|---|---|---|---|---|---|---|
+| moves every 10 to 40 minutes | 24/24 | 18/18 | 6/6 | 18/18 | 239 | 3 | 10 |
+| waits 1 to 3 days | 7/24 | 2/18 | 0/6 | 5/18 | 343 | 42 | 215 |
+| waits 1 to 3 days, 4-day Window | 24/24 | 18/18 | 6/6 | 18/18 | 515 | 500 | 301 |
+| uses open sessions | 6/24 | 0/18 | 0/6 | 1/18 | 235 | 1 | 5 |
+| is called back | 6/24 | 0/18 | 0/6 | 12/18 | 235 | 1 | 5 |
+| crosses sensors 30 s apart | 12/24 | 0/18 | 0/6 | 12/18 | 237 | 0 | 5 |
+
+| No attack | Pairs joined by a path | Most paths | Suspect hosts, one workstation marked |
+|---|---|---|---|
+| office | 35/300 | 3 | 213 |
+| office with a management server | 47/300 | 5 | 496 |
+
+What it says: **no chain of these four attackers is listed.** Even with every host marked at its
+true time, 6 to 17 of the 18 steps are missed. (Of the suspect hops, 6 are only the victims'
+first contacts, which were given.) A wider Window finds the one who waits, but
+then 515 of about 525 hosts are suspect and a pair has 500 paths or more. And a path proves
+little by itself: about one pair in nine is joined by one where nobody attacked, more with a
+management server. [FIX_PLAN.md](FIX_PLAN.md) items 23 to 26 are to find these attackers; this
+table will show what that costs.
 
 ### 0.1.0, 2026-11-24, Linux x86_64, 4 CPUs, Python 3.13 (cloud container)
 
