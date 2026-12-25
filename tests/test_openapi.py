@@ -130,7 +130,8 @@ def test_the_limits_are_those_applied(tmp_path):
         "filter_depth": filters.MAX_DEPTH, "edges": app_mod.MAX_EDGES, "within": app_mod.MAX_WITHIN,
         "export_flows": app_mod.MAX_EXPORT, "marks": compromised.MAX_MARKS, "note": compromised.MAX_NOTE,
         "saved_maps": sessions.MAX_SESSIONS, "map_bytes": sessions.MAX_BYTES, "map_name": sessions.MAX_NAME,
-        "contacts": app_mod.MAX_CONTACTS, "flagged": app_mod.MAX_FLAGGED, "machines": app_mod.MAX_MACHINES}
+        "contacts": app_mod.MAX_CONTACTS, "flagged": app_mod.MAX_FLAGGED, "machines": app_mod.MAX_MACHINES,
+        "unread": app_mod.MAX_UNREAD}
     elastic = Config(backend="elastic", live_dns=False, compromised_file=str(tmp_path / "c.json"))
     config = create_app(elastic).test_client().get("/api/config").get_json()
     assert config["limits"]["connection_flows"] == ES_MAX_RESULTS

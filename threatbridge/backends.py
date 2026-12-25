@@ -40,11 +40,12 @@ from .communityid import community_id
 from . import analysis, filters, hashing, protocols, sources
 from .compromised import flow_key, marked_hosts, reached
 from .graph import build_graph, count_between
-from .model import STATES
+from .model import STATES, Stopped
 from .progress import Progress, _duration, counted
 from .query import (Clause, ValidationError, bytes_each_way, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
                     es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
-from .sources import dhcp, logons
+from .sources import dhcp, logons, netflow
+from .sources.unread import named
 from .store import FlowStore, NotAStore
 
 log = logging.getLogger(__name__)
@@ -64,8 +65,7 @@ CHECK_AFTER = 10.0
 BUILD_FACTOR = 1.7
 
 
-class Stopped(sources.SourceError):
-    """The analyst chose not to wait for a long task."""
+MAX_UNREAD = 200      # files, and reasons, the API lists of what wasn't read
 
 
 class BackendError(RuntimeError):
@@ -486,11 +486,13 @@ class CaseBackend:
 
     GRAPHS_KEPT = 4   # filtered graphs kept for reuse (D17)
 
-    def __init__(self, cfg, flows=None, dns=None, progress=None, leases=None, events=None, confirm=None):
+    def __init__(self, cfg, flows=None, dns=None, progress=None, leases=None, events=None, confirm=None, go_on=None):
         """`confirm(seconds)`, if given, is asked whether to go on when building the case is
-        projected to take more than LONG_TASK seconds more; without it, a warning says so."""
+        projected to take more than LONG_TASK seconds more; without it, a warning says so.
+        `go_on(text)`, if given, is asked whether to go on without the evidence `text` lists, which
+        can't be read; without it, that is an error unless cfg.skip_unreadable."""
         self.cfg, self.flags = cfg, filters.flag_limits(cfg)
-        self.confirm = confirm
+        self.confirm, self.go_on = confirm, go_on
         self._tmp = None
         self._graphs, self._graphs_lock = OrderedDict(), threading.Lock()
         self._hashing, self._hashing_lock = None, threading.Lock()
@@ -510,6 +512,7 @@ class CaseBackend:
                 self.graph = build_graph((f.src, f.dst, f.start) for f in flows if not f.state)
             else:
                 self._load(cfg.case_paths, cfg.read_workers or os.cpu_count() or 1)
+        self.unread = self.store.unread()
         self.leases = {}
         for h in self.store.leases():               # who held each address when (D27)
             self.leases.setdefault(h[0], []).append(h)
@@ -534,7 +537,8 @@ class CaseBackend:
         return lambda flows_between: logons.match(claims, names, flows_between, tolerance)
 
     def _load(self, paths, workers):
-        found = sources.find(paths)
+        unread = sources.Unread()
+        found = sources.find(paths, unread)
         files = sources.manifest(found)
         evidence = list(files)
         if self.cfg.hosts_file:                    # a changed hosts file rebuilds the case too
@@ -546,21 +550,43 @@ class CaseBackend:
         # The settings that change what is stored rebuild the case too.
         evidence += [(f"setting TB_DHCP_TIMEZONE={self.cfg.dhcp_timezone}", 0, 0),
                      (f"setting TB_LOGON_TOLERANCE={self.cfg.logon_tolerance}", 0, 0)]
-        if self.store.matches(evidence):
+        if self.store.matches(evidence) and not netflow.now_readable(self.store.unread()):
+            before = self.store.unread()
+            self._ask([i for i in unread.to_ask() if i not in before])
+            now = unread.items + [i for i in before if i.reading]
+            if now != before:
+                self.store.set_unread(now)
             log.info("reusing %s: the evidence files are unchanged", self.store.path)
             self.dns = self.store.dns()
         else:
+            self._ask(unread.to_ask())
+            looked = len(unread.items)
             self.dns, observations, claims = {}, [], []
             tz = dhcp.timezone_named(self.cfg.dhcp_timezone)
             total = sum(size for _, size, _ in files)
             with self.progress.stage(f"Reading {len(files)} evidence file(s)", total) as stage:
-                flows = sources.read(found, self.dns, workers, self._projected(stage, total), observations, tz, claims)
+                flows = sources.read(found, self.dns, workers, self._projected(stage, total), observations, tz, claims,
+                                     unread)
+            failed = [i for i in unread.items[looked:] if i.whole]
+            if {i.file for i in failed}.issuperset(found["pcap"] + found["nfcapd"] + found["zeek"]):
+                raise sources.SourceError(f"no captures, NetFlow or connection logs can be read:\n{named(failed)}")
+            self._ask(unread.to_ask(looked))
             held = dhcp.holdings(dhcp.named(observations))
-            self._write(flows, evidence, held, self._labeller(claims, held))
+            self._write(flows, evidence, held, self._labeller(claims, held), unread.items)
             del flows
         n = self.store.stats()[0]
         with self.progress.stage("Building the graph", n) as stage:
             self.graph = build_graph(counted(self.store.pairs(), stage))
+
+    def _ask(self, items):
+        """Ask whether to go on without the evidence in `items` (unread.NotRead); Stopped if not."""
+        if not items or self.cfg.skip_unreadable:
+            return
+        if self.go_on is None:
+            raise sources.SourceError(f"evidence that can't be read:\n{named(items)}\n"
+                                      "--skip-unreadable (TB_SKIP_UNREADABLE=1) goes on without it")
+        if not self.go_on(named(items)):
+            raise Stopped("evidence can't be read")
 
     def _projected(self, stage, total, clock=time.monotonic):
         """`stage`, telling it what is read, and once CHECK_AFTER seconds have gone by, asking
@@ -586,9 +612,9 @@ class CaseBackend:
             log.warning("building the case will take about %s more", _duration(left))
         return check
 
-    def _write(self, flows, evidence, leases=(), labeller=None):
+    def _write(self, flows, evidence, leases=(), labeller=None, unread=()):
         try:
-            self.store.write(flows, self.dns, evidence, self.progress, leases, labeller)
+            self.store.write(flows, self.dns, evidence, self.progress, leases, labeller, unread)
         except NotAStore as e:
             raise sources.SourceError(str(e))
         except sqlite3.Error as e:
@@ -624,6 +650,10 @@ class CaseBackend:
             "dns_names": len(self.dns),
             "leases": sum(map(len, self.leases.values())),
             "logons": self.store.logon_count(),
+            "unread": {"files": sum(i.whole for i in self.unread),
+                       "in_part": len({i.file for i in self.unread if not i.whole}), "total": len(self.unread),
+                       "list": [{"file": i.file, "reason": i.reason, "count": i.count, "whole": i.whole}
+                                for i in self.unread[:MAX_UNREAD]]},
         }
 
     # ---- filters (D17): what a query may use ------------------------------------------------

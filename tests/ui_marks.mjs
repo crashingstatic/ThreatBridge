@@ -300,6 +300,9 @@ try {
   assert.ok(files.slice(1).every((r) => /^[0-9a-f]{64}$/.test(r[3])), JSON.stringify(files));
   assert.deepEqual(files.slice(1).map((r) => [r[0].split("/").pop(), r[4]]).sort(),
                    [["Security.jsonl", "unchanged"], ["chain.pcap", "changed"], ["dhcpd.leases", "unchanged"]]);
+  assert.deepEqual(read.tables["Not read"].map((r) => [r[0].split("/").pop(), r[1]]), [["File", "What"],
+    ["notes.txt", "not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log file"],
+    ["chain.pcap", "1 damaged part(s), 100 bytes, skipped"]]);
   assert.ok(read.text.includes("The first 4 only."), "a cut list of flows says so");
   assert.deepEqual(read.tables.Settings.filter((r) => r[0].startsWith("Range")),
                    [["Range from", "2024-05-01T00:00:00Z"], ["Range to", "—"]]);

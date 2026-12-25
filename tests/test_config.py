@@ -76,7 +76,7 @@ def test_main(monkeypatch, capsys, no_settings):
         return FakeApp()
 
     class FakeCase:                       # what main() builds for --case, and whether it may ask
-        def __init__(self, cfg, confirm=None):
+        def __init__(self, cfg, confirm=None, go_on=None):
             seen["confirm"] = confirm
     monkeypatch.setattr(app_mod, "create_app", fake_create_app)
     monkeypatch.setattr(app_mod, "CaseBackend", FakeCase)
@@ -95,7 +95,7 @@ def test_main(monkeypatch, capsys, no_settings):
     assert seen["backend"] is None
 
     class Declined(FakeCase):             # the analyst said no to a long build
-        def __init__(self, cfg, confirm=None):
+        def __init__(self, cfg, confirm=None, go_on=None):
             raise app_mod.Stopped("building the case would have taken about 20 min more")
     monkeypatch.setattr(app_mod, "CaseBackend", Declined)
     monkeypatch.setattr(sys, "argv", ["threatbridge", "--case", "/c"])

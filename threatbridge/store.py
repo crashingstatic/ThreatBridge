@@ -12,8 +12,9 @@ from . import beacons
 from .filters import in_network
 from .model import STATES, Flow
 from .progress import QUIET, counted
+from .sources.unread import NotRead
 
-VERSION = "12"  # changes when flows are read or scored differently, so older stores are rebuilt
+VERSION = "13"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
 CREATE TABLE flow (src TEXT, dst TEXT, sport INTEGER, dport INTEGER, proto TEXT,
                    start_ts REAL, end_ts REAL, packets INTEGER, bytes INTEGER, source TEXT,
@@ -26,14 +27,16 @@ CREATE TABLE lease (ip TEXT, mac TEXT, name TEXT, from_ts REAL, until_ts REAL, s
 CREATE TABLE logon (src TEXT, dst TEXT, start_ts REAL, sport INTEGER, dport INTEGER, proto TEXT, account TEXT,
                     event INTEGER, logon_type INTEGER, at REAL, host TEXT, source TEXT);
 CREATE TABLE evidence (path TEXT, size INTEGER, mtime_ns INTEGER);
+CREATE TABLE unread (file TEXT, reason TEXT, count INTEGER, whole INTEGER, ask INTEGER, reading INTEGER);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 _INDEXES = """
 CREATE INDEX flow_pair ON flow (src, dst, start_ts, state);
 CREATE INDEX flow_stopped ON flow (state) WHERE state <> '';
 """
+_INSERT_UNREAD = "INSERT INTO unread VALUES (?,?,?,?,?,?)"
 _BEACON_INDEX = "CREATE INDEX beacon_group ON beacon (src, dst, dport, proto);"
-_TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "meta"}
+_TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "unread", "meta"}
 _FAR = 1e18  # seconds
 _DROP = "".join(f"DROP TABLE IF EXISTS {t};" for t in sorted(_TABLES))
 _COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service, " \
@@ -104,9 +107,10 @@ class FlowStore:
 
     # ---- building ---------------------------------------------------------------------
 
-    def write(self, flows, dns, evidence, progress=None, leases=(), logons=None):
+    def write(self, flows, dns, evidence, progress=None, leases=(), logons=None, unread=()):
         """Replace the contents with `flows`, the passive DNS map, the DHCP holdings
-        (dhcp.holdings) and the evidence manifest [(path, size, mtime_ns)]. `logons`, if given,
+        (dhcp.holdings), the evidence manifest [(path, size, mtime_ns)] and what of the evidence
+        wasn't read (`unread`: unread.NotRead). `logons`, if given,
         is called with flows_between once the flows are in, and gives the logon labels
         (logons.match). `progress` (see progress.py) shows how far it has got."""
         progress = progress or QUIET
@@ -137,6 +141,7 @@ class FlowStore:
                            ((ip, mac, name, start, until, json.dumps(sources))
                             for ip, mac, name, start, until, sources in leases))
             db.executemany("INSERT INTO evidence VALUES (?,?,?)", evidence)
+            db.executemany(_INSERT_UNREAD, unread)
         with progress.stage("Indexing the flows"):
             db.executescript(_INDEXES)
         with db, progress.stage("Scoring beacons", len(flows)) as stage:
@@ -154,6 +159,11 @@ class FlowStore:
                 db.execute("CREATE INDEX logon_flow ON logon (src, dst, start_ts)")
         with db:   # last: a build that stopped before here is never reused
             db.execute("INSERT INTO meta VALUES ('version', ?)", (VERSION,))
+
+    def set_unread(self, items):
+        with self._db() as db:
+            db.execute("DELETE FROM unread")
+            db.executemany(_INSERT_UNREAD, items)
 
     def matches(self, evidence):
         """True if the store was built from exactly these files, unchanged."""
@@ -211,6 +221,11 @@ class FlowStore:
     def evidence(self):
         """The evidence manifest the case was built from: [(path, size, mtime_ns)], by path."""
         return self._db().execute("SELECT path, size, mtime_ns FROM evidence ORDER BY path").fetchall()
+
+    def unread(self):
+        """What of the evidence wasn't read: [unread.NotRead], in the order it was found."""
+        return [NotRead(file, reason, count, bool(whole), bool(ask), bool(reading)) for file, reason, count, whole, ask, reading
+                in self._db().execute("SELECT * FROM unread ORDER BY rowid")]
 
     def leases(self):
         """The DHCP holdings: [(ip, mac, name, from, until or None, [sources])], by address and time."""

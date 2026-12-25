@@ -16,6 +16,9 @@ class Config:
     case_db: str = None
     # Evidence files read at once, in worker processes. 0: one per CPU.
     read_workers: int = 0
+    # Go on without evidence files and folders that can't be read. False: ask at start-up, and
+    # stop where nobody can answer.
+    skip_unreadable: bool = False
 
     # Elasticsearch (Security Onion 2.4 stores Zeek conn logs here)
     es_url: str = "https://localhost:9200"

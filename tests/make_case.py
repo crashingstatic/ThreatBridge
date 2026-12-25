@@ -19,6 +19,8 @@ over WinRM from 10.0.0.5, then CORP\\admin to DC01 over remote desktop from 10.0
 
 10.7.0.1 -> 10.7.0.2, ports 1001 to 1003: refused.
 
+Not read: 100 bytes of junk at the end of the capture, and notes.txt.
+
 And on hosts of their own: a beacon, 10.8.0.5 -> 198.51.100.9 (443) about every minute (10%
 jitter, 30 times, from 13:23:20), and a long connection, 10.8.0.6 -> 198.51.100.10 (22), kept
 alive for two hours from 13:40.
@@ -110,6 +112,10 @@ def main(outdir):
         packets += [(T - 1200 + k, udp("10.0.0.9", "10.0.0.53", 40000, 53, b"q")),
                     (T - 1199.99 + k, udp("10.0.0.53", "10.0.0.9", 53, 40000, dns_answer(name, [(name, "A", ip)])))]
     write_pcap(os.path.join(outdir, "chain.pcap"), sorted(packets, key=lambda p: p[0]))
+    with open(os.path.join(outdir, "chain.pcap"), "ab") as fh:
+        fh.write(b"\xff" * 100)                    # damage: skipped, and told (D39)
+    with open(os.path.join(outdir, "notes.txt"), "w") as fh:
+        fh.write("Not evidence.\n")
     with open(os.path.join(outdir, "dhcpd.leases"), "w") as fh:
         fh.write(LEASES)
     with open(os.path.join(outdir, "Security.jsonl"), "w") as fh:

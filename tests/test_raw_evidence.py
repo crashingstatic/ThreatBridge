@@ -1,6 +1,5 @@
 """Evidence written without the reader's own library (tests/rawbytes.py), and evidence damaged at
-random. What is known to be read wrong is an expected failure naming its item in
-docs/FIX_PLAN.md; strict, so fixing it makes the test say so."""
+random."""
 import json
 import logging
 import os
@@ -25,10 +24,6 @@ from threatbridge.sources.pcap import _decode_file
 A, B, SERVER, OUTSIDE = "10.0.0.5", "10.0.0.77", "10.0.0.9", "203.0.113.7"
 
 
-def item(number, what):
-    return pytest.mark.xfail(strict=True, reason=f"docs/FIX_PLAN.md item {number}: {what}")
-
-
 def flows(*paths, workers=1):
     return sources.read(sources.find([str(p) for p in paths]), None, workers)
 
@@ -38,7 +33,7 @@ def ends(found):
 
 
 def config(tmp_path, *paths):
-    return Config(backend="case", case_paths=[str(p) for p in paths], live_dns=False, read_workers=1,
+    return Config(backend="case", case_paths=[str(p) for p in paths], live_dns=False, read_workers=1, skip_unreadable=True,
                   exclude_file=str(tmp_path / "x.json"), compromised_file=str(tmp_path / "c.json"),
                   sessions_dir=str(tmp_path / "s"))
 
@@ -80,7 +75,6 @@ def cooked2(ethertype, payload):                   # LINKTYPE_LINUX_SLL2
     return struct.pack("!HHIHBB", ethertype, 0, 3, 1, 0, 6) + b"\x02\0\0\0\0\x01\0\0" + payload
 
 
-dropped = item(13, "dropped, and counted as decoded")
 WRAPPED = [
     ("IPv4", 1, ethernet(P4)), ("IPv6", 1, ethernet(P6)),
     ("VLAN", 1, ethernet(P4, tag(5))), ("two VLAN tags", 1, ethernet(P4, tag(5, 0x88a8), tag(6))),
@@ -92,11 +86,10 @@ WRAPPED = [
     ("LLC/SNAP", 1, ethernet(b"\xaa\xaa\3\0\0\0\x08\0" + P4, ethertype=8 + len(P4))),
     ("MPLS, IP options", 1, ethernet(P4)[:12] + b"\x88\x47\0\1\1\x40" + OPTIONS),
 ]
-UNREAD = {"cooked VLAN", "cooked v2 VLAN", "PPPoE", "PPPoE, IPv6", "LLC/SNAP", "MPLS, IP options"}
 
 
 @pytest.mark.parametrize("linktype,frame", [
-    pytest.param(link, frame, id=name, marks=[dropped] if name in UNREAD else []) for name, link, frame in WRAPPED])
+    pytest.param(link, frame, id=name) for name, link, frame in WRAPPED])
 def test_a_packet_is_read_however_it_is_wrapped(tmp_path, linktype, frame):
     pcap(tmp_path / "a.pcap", [(T, frame)], linktype)
     assert [(f.sport, f.dport) for f in flows(tmp_path / "a.pcap")] == [(50000, 445)]
@@ -171,7 +164,6 @@ def many(n=1000):
     return [p for i in range(n) for p in frames(session(f"10.0.1.{i % 200 + 1}", SERVER, 40000 + i, 445, T + i))]
 
 
-@item(11, "everything after the damage is lost")
 def test_one_damaged_record_costs_one_record(tmp_path):
     path = tmp_path / "a.pcap"
     starts = pcap(path, many())
@@ -181,7 +173,6 @@ def test_one_damaged_record_costs_one_record(tmp_path):
     assert len(flows(path)) >= 999
 
 
-@item(11, "the second capture is lost")
 def test_captures_joined_end_to_end(tmp_path):
     pcap(tmp_path / "a.pcap", many(20))
     pcap(tmp_path / "b.pcap", frames(session(A, SERVER, 50000, 80, T + 100)))
@@ -189,7 +180,6 @@ def test_captures_joined_end_to_end(tmp_path):
     assert len(flows(tmp_path / "both.pcap")) == 21
 
 
-@item(11, "nothing says the capture was cut")
 def test_a_capture_cut_in_a_packet_says_so(tmp_path, caplog):
     path = tmp_path / "a.pcap"
     pcap(path, many(5))
@@ -212,14 +202,13 @@ FRAGMENT = ethernet(ip6("2001:db8::5", "2001:db8::9", 44, b"\x3c\0\0\1\0\0\0\7" 
     "2001:db8::5", "2001:db8::9", 50000, 445, SYN)))
 
 
-@item(15, "the packet stops the case")
 @pytest.mark.parametrize("packet", [pytest.param(ESP, id="IPsec"), pytest.param(FRAGMENT, id="fragment, then options")])
 def test_an_ipv6_extension_header_stops_nothing(tmp_path, packet):
     pcap(tmp_path / "a.pcap", GOOD + [(T + 1, packet)])
     assert (A, 50000, SERVER, 80) in ends(flows(tmp_path / "a.pcap"))
 
 
-@pytest.mark.parametrize("workers", [1, pytest.param(2, marks=item(15, "the flag doesn't fit the packed record"))])
+@pytest.mark.parametrize("workers", [1, 2])
 def test_a_syn_with_the_newer_congestion_flag(tmp_path, workers):
     pcap(tmp_path / "a.pcap", GOOD)
     pcap(tmp_path / "b.pcap", ACCURATE_ECN)
@@ -227,14 +216,12 @@ def test_a_syn_with_the_newer_congestion_flag(tmp_path, workers):
         (A, 50000, SERVER, 80), (B, 50001, SERVER, 445)]
 
 
-@item(15, "the case's end is no date")
 def test_a_packet_from_the_far_future_stops_nothing(tmp_path):
     pcapng(tmp_path / "a.pcapng", [(round(t * 1e6), f) for t, f in GOOD] + [(0xffffffff << 32, GOOD[0][1])])
     case = CaseBackend(config(tmp_path, tmp_path / "a.pcapng"))
     assert case.summary()["flows"] >= 1
 
 
-@item(15, "a deeply nested line stops the case")
 @pytest.mark.parametrize("name", ["conn.log", "Security.jsonl", "dhcp.log"])
 def test_a_deeply_nested_line_stops_nothing(tmp_path, name):
     (tmp_path / "case").mkdir()
@@ -246,7 +233,6 @@ def test_a_deeply_nested_line_stops_nothing(tmp_path, name):
 
 
 @pytest.mark.skipif(not (shutil.which("nfcapd") and shutil.which("nfdump")), reason="nfdump/nfcapd not installed")
-@item(15, "an interval without flows stops the case")
 def test_an_empty_netflow_file_stops_nothing(tmp_path):
     for name in ("case", "nf"):
         (tmp_path / name).mkdir()
@@ -256,9 +242,7 @@ def test_an_empty_netflow_file_stops_nothing(tmp_path):
 
 
 # ---- evidence damaged at random --------------------------------------------------------------------
-# Nothing may stop a case. What is known to is listed here as (function, exception), under item 15 of
-# docs/FIX_PLAN.md; the seed is fixed, so the tests see all of it, and fail both on something new and
-# on something fixed but still listed.
+# Nothing may stop a case. `seen`: what did, as (function, exception).
 
 BYTES = (0, 1, 2, 6, 17, 41, 43, 44, 50, 51, 58, 60, 0x40, 0x45, 0x60, 0x86, 0xc0, 0xff)
 
@@ -292,12 +276,6 @@ def stopped_by(read):
         return where[-1] if where else "?", type(e).__name__
 
 
-def agrees(seen, known):
-    new = {stop: example for stop, example in seen.items() if stop not in known}
-    assert not new, "stops a case"
-    assert not known - set(seen), "listed, but no longer stops a case"
-
-
 DNS_ANSWER = bytes.fromhex("000781800001000200000000") + b"\3www\7example\0\0\1\0\1" + (
     b"\xc0\x0c\0\5\0\1\0\0\0\x3c\0\x06\3cdn\xc0\x10" + b"\xc0\x29\0\1\0\1\0\0\0\x3c\0\4\x0a\0\0\x4d")
 DHCP_ACK = (b"\2\1\6\0" + bytes(12) + b"\x0a\0\0\5" + bytes(8) + b"\0\x11\x22\x33\x44\x55" + bytes(202)
@@ -311,18 +289,22 @@ SEEDS = [(link, frame) for _, link, frame in WRAPPED] + [(1, ethernet(p)) for p 
     ip6("2001:db8::5", "2001:db8::9", 44, b"\x06\0\0\1\0\0\0\7" + tcp_segment("2001:db8::5", "2001:db8::9", 50000, 445, SYN)))]
 
 
+def good_in(found):
+    """Whether the connection of GOOD was read, all of it."""
+    assert [f for f in found if (f.sport, f.dport) == (50000, 80) and f.packets >= len(GOOD)]
+
+
 def test_damaged_packets_stop_nothing(tmp_path):
     rng, path, seen = random.Random(25), tmp_path / "a.pcap", {}
     for _ in range(4000):
         link, frame = rng.choice(SEEDS)
         frame = damaged(rng, frame)
-        pcap(path, [(T, frame)], link)
-        for read in (lambda: flows(path), lambda: _decode_file(str(path), True, True)):
+        pcap(path, (GOOD if link == 1 else []) + [(T + 1, frame)], link)
+        for read in (lambda: link != 1 or good_in(flows(path)), lambda: _decode_file(str(path), str(tmp_path), True, True)):
             stop = stopped_by(read)
             if stop:
                 seen.setdefault(stop, (link, frame.hex()))
-    agrees(seen, {("<lambda>", "AttributeError"),              # in dpkt: IPv6 fragments with options (above)
-                  ("_decode_file", "error")})                  # the newer congestion flag (above)
+    assert not seen
 
 
 ZEEK = """#separator \\x09
@@ -381,17 +363,8 @@ def gzipped(data):
             + struct.pack("<II", zlib.crc32(data), len(data)))
 
 
-@pytest.mark.parametrize("name,known", [
-    ("conn.log", {("_int", "OverflowError"), ("_utc", "OverflowError"), ("_utc", "ValueError"), ("head", "error"),
-                  ("read", "TypeError"), ("write", "OverflowError")}),
-    ("conn.json.log", {("_int", "OverflowError"), ("head", "error"), ("read", "TypeError")}),
-    ("dns.log", {("records", "ValueError")}),
-    ("dhcp.log", {("head", "error")}),
-    ("dhcpd.leases", {("_isc_time", "ValueError"), ("head", "error")}),
-    ("DhcpSrvLog-Wed.log", {("head", "error")}),
-    ("Security.jsonl", {("head", "error"), ("records", "SourceError")}),
-])
-def test_damaged_logs_stop_nothing(tmp_path, name, known):
+@pytest.mark.parametrize("name", LOGS)
+def test_damaged_logs_stop_nothing(tmp_path, name):
     rng, seen = random.Random(25), {}
     (tmp_path / "case").mkdir()
     pcap(tmp_path / "case" / "a.pcap", GOOD)
@@ -407,4 +380,4 @@ def test_damaged_logs_stop_nothing(tmp_path, name, known):
             path.unlink()
             if stop:
                 seen.setdefault(stop, data[:3000])
-    agrees(seen, known)
+    assert not seen

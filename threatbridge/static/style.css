@@ -47,7 +47,7 @@ main { display: flex; flex: 1; min-height: 300px; }
 .nowrap { white-space: nowrap; }
 .hint { color: var(--muted); }
 .hint code { color: var(--text); }
-#excludes, #compromised-section, #paths, #routes, #sessions { margin-top: 18px; }
+#excludes, #compromised-section, #paths, #routes, #not-read, #sessions { margin-top: 18px; }
 .file-buttons { display: flex; gap: 6px; margin-top: 6px; }
 .entries .session { cursor: pointer; }
 .entries .session:hover { color: #fff; }

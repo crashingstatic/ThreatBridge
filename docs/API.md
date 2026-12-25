@@ -14,6 +14,9 @@ what a schema can't say.
 
 ## Changes
 
+- **What wasn't read (D39).** `case` in `GET /api/config` has `unread`: how many files weren't read,
+  how many were read in part, and the list, each with its reason; `limits.unread` is how many it
+  lists. Additions, so `api_version` stays 1.
 - **Refused and denied connections, bytes each way, every protocol.** A flow has `bytes_sent` and
   `bytes_received` beside `bytes`, and `state`; hops and exported flows have the bytes too. The
   filter fields `bytes_sent` and `bytes_received` and the words `refused` and `denied` are new, and

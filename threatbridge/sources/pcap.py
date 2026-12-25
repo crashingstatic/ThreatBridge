@@ -3,14 +3,22 @@ import logging
 import os
 import socket
 import struct
+import tempfile
+from collections import deque
+from contextlib import contextmanager
+from heapq import heappop, heappush
+from itertools import islice
 
 import dpkt
 
 from .. import protocols
-from ..model import SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
+from ..model import icmp_flags, idle_timeout, oriented, proto_name, refused, settle
 from ..progress import counted
 from . import dhcp as dhcp_logs
-from . import pcapng
+from . import packets, pcapfile, pcapng
+from .files import File
+from .unread import PASSED, Failed, NoRoom, Unread, Unreadable, attempt, size_of, why
+from .values import LAST_TIME
 from .workers import in_order
 
 log = logging.getLogger(__name__)
@@ -18,29 +26,6 @@ log = logging.getLogger(__name__)
 SWEEP_EVERY = 60.0  # capture seconds between sweeps for idle connections
 RESET_DELAY = 5.0   # seconds after a RST in which packets still belong to the connection (Zeek's)
 _SYN, _ACK, _FIN, _RST = dpkt.tcp.TH_SYN, dpkt.tcp.TH_ACK, dpkt.tcp.TH_FIN, dpkt.tcp.TH_RST
-
-
-def _raw_ip(buf):
-    version = buf[0] >> 4
-    if version == 4:
-        return dpkt.ip.IP(buf)
-    if version == 6:
-        return dpkt.ip6.IP6(buf)
-    return None
-
-
-# Link types tcpdump writes: Ethernet, Linux "any" (SLL and SLL2), raw IP, BSD loopback.
-_DECODERS = {
-    0: lambda buf: dpkt.loopback.Loopback(buf).data,
-    1: lambda buf: dpkt.ethernet.Ethernet(buf).data,
-    101: _raw_ip,
-    108: lambda buf: dpkt.loopback.Loopback(buf).data,
-    113: lambda buf: dpkt.sll.SLL(buf).data,
-    276: lambda buf: dpkt.sll2.SLL2(buf).data,
-}
-# Whether a frame was sent to many hosts, by link type: the group bit of an Ethernet address,
-# or the packet type Linux gives broadcasts (1) and multicasts (2).
-_TO_GROUP = {1: lambda buf: buf[0] & 1, 113: lambda buf: buf[1] in (1, 2), 276: lambda buf: buf[10] in (1, 2)}
 
 
 class _Conn:
@@ -144,15 +129,17 @@ class FlowTracker:
         self.open = {}
         self.flows = []
         self.refused = 0
-        self.now = 0.0
+        self.now = self.before = 0.0         # the time reached, and the last packet's
         self.next_sweep = 0.0
         self.expected = {}   # (host, port) -> (who connects to it, until when): FTP data
 
     def add(self, ts, src, dst, proto, sport, dport, nbytes, flags, source, code=0, note=None):
         """One packet: its connection (a new one after the idle timeout, or a SYN after a FIN
         or a RST) takes its protocol code (or FTP message), flags, size and time."""
-        if ts > self.now:
-            self.now = ts
+        # One packet stamped far ahead, by a clock that is wrong or a damaged file, ends nothing.
+        reached, self.before = min(ts, self.before), ts
+        if reached > self.now:
+            self.now = reached
         if self.now >= self.next_sweep:
             self._sweep()
             self.next_sweep = self.now + SWEEP_EVERY
@@ -244,61 +231,35 @@ class FlowTracker:
         return self.flows
 
 
-def _open(fh, path):
-    try:
-        return dpkt.pcap.Reader(fh)
-    except (ValueError, dpkt.Error) as e:
-        raise SourceError(f"{path}: not a readable pcap file ({e})")
-
-
 class _Counts:
-    """What reading one capture came to. pcapng only: `untimed` packets have no timestamp,
-    `damaged` is the byte offset where a damaged file stops being read, and `unsupported`
-    counts the packets of each link type with no decoder."""
-    __slots__ = ("packets", "skipped", "cut_off", "untimed", "damaged", "unsupported")
+    """What reading one capture came to. `left`: what was left out, {reason: how many, or None};
+    `quiet`: the frames that carry no connection, {kind: how many}."""
+    __slots__ = ("packets", "left", "quiet")
 
     def __init__(self):
-        self.packets = self.skipped = self.untimed = 0
-        self.cut_off = False
-        self.damaged = None
-        self.unsupported = {}
+        self.packets, self.left, self.quiet = 0, {}, {}
+
+    def skip(self, reason):
+        self.left[reason] = self.left.get(reason, 0) + 1
 
 
-def _packets(reader, counts):
-    """(timestamp, frame) for each packet. A capture cut off inside a record (tcpdump killed
-    mid-write) ends at the last whole packet."""
-    packets = iter(reader)
-    while True:
-        try:
-            ts, buf = next(packets)
-        except StopIteration:
-            return
-        except (dpkt.Error, struct.error):
-            counts.cut_off = True
-            return
-        yield float(ts), buf  # nanosecond captures come back as Decimal
-
-
-def _frames(fh, path, counts):
+def _frames(file, counts):
     """(timestamp, link type, frame) for each packet of an open pcap or pcapng file."""
-    if fh.read(4) == pcapng.MAGIC:
-        fh.seek(0)
-        yield from pcapng.read(fh, counts, path)
-        return
-    fh.seek(0)
-    reader = _open(fh, path)
-    linktype = reader.datalink()
-    if linktype not in _DECODERS:
-        raise SourceError(f"{path}: unsupported link type {linktype}")
-    for ts, buf in _packets(reader, counts):
-        yield ts, linktype, buf
+    reader = pcapng if file.fh.peek(4)[:4] == pcapng.MAGIC else pcapfile
+    for ts, linktype, frame in reader.read(file, counts.left):
+        if 0 <= ts < LAST_TIME:
+            yield ts, linktype, frame
+        else:
+            counts.skip("packet(s) with an impossible time")
+    if file.problem:
+        counts.left[file.problem] = None
 
 
 def _first_timestamp(path):
-    with open(path, "rb") as fh:
-        for ts, _, _ in _frames(fh, path, _Counts()):
-            return ts
-    return float("inf")
+    """When a capture starts: the earlier of its first two packets, as one time can be wrong."""
+    with File(path) as file:
+        frames = _frames(file, _Counts())
+        return min((ts for ts, _, _ in islice(frames, 2)), default=float("inf"))
 
 
 def _name(n):
@@ -350,81 +311,112 @@ def record_dns(payload, ts, dns):
 REPORT_EVERY = 4096   # packets between progress reports
 
 
-def _decoded(path, dns, counts, report=None, notes=None, dhcp=None):
-    """The IP packets of one capture as (ts, IP version, IP protocol, src, dst, sport, dport,
-    IP-layer bytes, TCP flags, protocol code), with the addresses as packed bytes. DNS answers
-    over UDP go into `dns` unless it is None. A data connection an FTP control message
-    announces goes into `notes` as {packet's index: (host, port)}. `report` is called with the
-    bytes read since its last call."""
-    with open(path, "rb") as fh:
-        offset, index = 0, 0
-        for ts, linktype, buf in _frames(fh, path, counts):
+class _DnsStreams:
+    """DNS over TCP: each message follows its length, and may be spread over several segments.
+    Only what servers send (from port 53) is followed."""
+    MOST = 10_000                                  # streams followed at once
+
+    def __init__(self, dns):
+        self.dns, self.streams = dns, {}           # stream -> [next sequence number, bytes waiting]
+
+    def add(self, stream, sequence, flags, payload, ts):
+        if flags & _SYN:
+            sequence += 1
+        elif not payload:
+            if flags & (_FIN | _RST):
+                self.streams.pop(stream, None)
+            return
+        state = self.streams.get(stream)
+        if state is None or flags & _SYN:
+            if len(self.streams) >= self.MOST:
+                self.streams.clear()
+            state = self.streams[stream] = [sequence & 0xffffffff, b""]
+        if sequence & 0xffffffff != state[0]:
+            if (state[0] - sequence) & 0xffffffff < 1 << 31:         # sent again
+                return
+            state[:] = [sequence, b""]             # a segment is missing: start over from here
+        state[0] = (sequence + len(payload)) & 0xffffffff
+        waiting = state[1] + payload
+        while len(waiting) > 2:
+            end = 2 + int.from_bytes(waiting[:2], "big")
+            if len(waiting) < end:
+                break
+            record_dns(waiting[2:end], ts, self.dns)
+            waiting = waiting[end:]
+        state[1] = waiting
+
+
+def _decoded(path, dns, counts, report=None, dhcp=None):
+    """The IP packets of one capture as (ts, IP version, IP protocol, src, dst, sport, dport, IP-layer
+    bytes, TCP flags, protocol code, note), with the addresses as packed bytes. DNS answers go into
+    `dns` unless it is None. The note is None, or the (host, port) of a data connection an FTP
+    control message announces. `report` is called with the bytes read since its last call."""
+    streams = None if dns is None else _DnsStreams(dns)
+    unsupported = 0
+    with File(path) as file:
+        place = 0
+        for ts, linktype, buf in _frames(file, counts):
             counts.packets += 1
             if report and not counts.packets % REPORT_EVERY:
-                report(fh.tell() - offset)
-                offset = fh.tell()
-            decode = _DECODERS.get(linktype)
-            if decode is None:                   # a pcapng interface of a kind not decoded
-                counts.unsupported[linktype] = counts.unsupported.get(linktype, 0) + 1
+                report(file.place() - place)
+                place = file.place()
+            where = packets.LINKS.get(linktype)
+            if where is None:
+                counts.skip(f"packet(s) of link type {linktype}, which isn't supported")
+                unsupported += 1
                 continue
             try:
-                ip = decode(buf)
-            except (dpkt.Error, IndexError, struct.error):
-                counts.skipped += 1
+                found = _packet(path, ts, buf, packets.internet(buf, where(buf)), dns, streams, dhcp)
+            except packets.NotIP as e:
+                if e.kind in packets.QUIET:
+                    counts.quiet[e.kind] = counts.quiet.get(e.kind, 0) + 1
+                else:
+                    counts.skip(f"frame(s) that aren't IP: {packets.kind_name(e.kind)}")
                 continue
-            sized = _ip_size(ip)
-            if sized is None:
+            except Exception:                    # cut short or damaged; no packet stops the case
+                counts.skip("packet(s) that can't be decoded")
                 continue
-            version, nbytes = sized
-            t = ip.data
-            code = 0
-            if isinstance(t, dpkt.tcp.TCP):
-                sport, dport, flags = t.sport, t.dport, t.flags
-                code = protocols.from_payload(True, sport, dport, t.data)
-                if not code:
-                    signal = protocols.ftp_signal(t.data)
-                    if signal:
-                        code = signal[0]
-                        if signal[2] is not None and notes is not None:
-                            notes[index] = signal[1:]
-            elif isinstance(t, dpkt.udp.UDP):
-                sport, dport, flags = t.sport, t.dport, 0
-                code = protocols.from_payload(False, sport, dport, t.data)
-                if dhcp is not None and {sport, dport} == {67, 68}:
-                    dhcp_logs.record_message(t.data, ts, dhcp, path)
-                if sport == 53 and dns is not None:
-                    record_dns(t.data, ts, dns)
-            elif ip.p in (dpkt.ip.IP_PROTO_TCP, dpkt.ip.IP_PROTO_UDP):
-                # Header cut short by the snap length: the ports are its first 4 bytes.
-                if len(t) < 4:
-                    counts.skipped += 1
-                    continue
-                sport, dport = struct.unpack("!HH", t[:4])
-                flags = t[13] if ip.p == dpkt.ip.IP_PROTO_TCP and len(t) > 13 else 0
-            elif isinstance(t, (dpkt.icmp.ICMP, dpkt.icmp6.ICMP6)):
-                sport, dport, flags = 0, 0, icmp_flags(ip.p, t.type)
-            else:
-                sport = dport = flags = 0
+            if found is None:
+                continue
             # Sent to many hosts at once: its sender started it, as a SYN says for TCP.
-            if ip.p != dpkt.ip.IP_PROTO_TCP and linktype in _TO_GROUP and _TO_GROUP[linktype](buf):
-                flags = _SYN
-            yield ts, version, ip.p, ip.src, ip.dst, sport, dport, nbytes, flags, code
-            index += 1
+            if found[1] != packets.TCP and linktype in packets.TO_GROUP and packets.TO_GROUP[linktype](buf):
+                found = (*found[:7], _SYN, *found[8:])
+            yield ts, *found
         if report:
-            report(fh.tell() - offset)
-    if counts.packets and sum(counts.unsupported.values()) == counts.packets:
-        raise SourceError(f"{path}: unsupported link type {', '.join(map(str, sorted(counts.unsupported)))}")
+            report(file.place() - place)
+    if unsupported and unsupported == counts.packets:
+        raise Unreadable(f"unsupported link type {linktype}")
 
 
-def _ip_size(ip):
-    """(IP version, IP-layer bytes) of a decoded frame; None for one that isn't IP (ARP, ...)
-    or is a later fragment, which has no ports (only the first fragment is counted)."""
-    if isinstance(ip, dpkt.ip.IP):
-        return None if ip.offset else (4, ip.len or len(ip))
-    if isinstance(ip, dpkt.ip6.IP6):
-        frag = getattr(ip, "extension_hdrs", {}).get(dpkt.ip.IP_PROTO_FRAGMENT)
-        return None if frag is not None and frag.frag_off else (6, ip.plen + 40)
-    return None
+def _packet(path, ts, buf, ip, dns, streams, dhcp):
+    """What _decoded gives for one IP packet (packets.Packet) after its time; None for None."""
+    if ip is None:
+        return None
+    sport = dport = flags = code = 0
+    note = None
+    if ip.protocol == packets.TCP:
+        sport, dport = packets.ports(buf, ip)
+        flags, payload, sequence = packets.tcp(buf, ip)
+        code = protocols.from_payload(True, sport, dport, payload)
+        if not code:
+            signal = protocols.ftp_signal(payload)
+            if signal:
+                code = signal[0]
+                if signal[2] is not None:
+                    note = signal[1:]
+        if sport == 53 and streams is not None and sequence is not None:
+            streams.add((ip.src, ip.dst, dport), sequence, flags, payload, ts)
+    elif ip.protocol == packets.UDP:
+        sport, dport = packets.ports(buf, ip)
+        payload = buf[ip.start + 8:ip.end]
+        code = protocols.from_payload(False, sport, dport, payload)
+        if dhcp is not None and {sport, dport} == {67, 68}:
+            dhcp_logs.record_message(payload, ts, dhcp, path)
+        if sport == 53 and dns is not None:
+            record_dns(payload, ts, dns)
+    elif ip.protocol in (packets.ICMP, packets.ICMPV6) and ip.end > ip.start:
+        flags = icmp_flags(ip.protocol, buf[ip.start])
+    return ip.version, ip.protocol, ip.src, ip.dst, sport, dport, ip.size, flags, code, note
 
 
 class _Hosts:
@@ -442,41 +434,96 @@ class _Hosts:
         return name
 
 
-def _track(tracker, packets, path, hosts, notes):
-    for i, (ts, version, p, src, dst, sport, dport, nbytes, flags, code) in enumerate(packets):
-        tracker.add(ts, hosts(version, src), hosts(version, dst), proto_name(p), sport, dport,
-                    nbytes, flags, path, code, notes.get(i) if notes else None)
+def _logged(path, counts, unread):
+    unread.parts(path, counts.left)
+    for kind, n in sorted(counts.quiet.items(), key=str):
+        log.info("%s: %d frame(s) of %s", path, n, packets.kind_name(kind))
+    log.info("%s: %d packets", path, counts.packets)
 
 
-def _logged(path, counts):
-    if counts.cut_off:
-        log.warning("%s: capture is cut off after its last whole packet", path)
-    if counts.damaged is not None:
-        log.warning("%s: capture is damaged at byte %d; the packets before it are read", path, counts.damaged)
-    if counts.untimed:
-        log.warning("%s: %d packet(s) without a timestamp (pcapng simple packet blocks) left out", path,
-                    counts.untimed)
-    for linktype, n in sorted(counts.unsupported.items()):
-        log.warning("%s: %d packet(s) of unsupported link type %d left out", path, n, linktype)
-    log.info("%s: %d packets, %d undecodable", path, counts.packets, counts.skipped)
-
-
-# A decoded packet as worker processes pass it back (see _decoded): addresses in 16 bytes,
-# an IPv4 address in the first 4; the last byte is the payload's protocol code, or what an
-# FTP control message says (its announcement, if any, is kept apart: _decode_file's notes).
+# A decoded packet as worker processes write it to a file (see _decoded): addresses in 16 bytes, an
+# IPv4 address in the first 4; the last byte is the payload's protocol code, or what an FTP
+# control message says (its announcement, if any, is kept apart: _decode_file's notes).
 _PACKED = struct.Struct("<dBB16s16sHHIBB")
 
 
-def _decode_file(path, want_dns, want_dhcp=False):
-    """In a worker process: one capture's packets, packed, with its DNS answers, its DHCP
-    observations, the FTP data connections announced in it, and counts."""
-    dns = {} if want_dns else None
-    dhcp = [] if want_dhcp else None
-    counts, notes = _Counts(), {}
+def _decode_file(path, folder, want_dns, want_dhcp=False):
+    """In a worker process: one capture's packets, written packed to a file in `folder`. Returns its
+    path, how many there are, the DNS answers, the DHCP observations, the FTP data connections
+    announced ({packet's index: (host, port)}) and the counts."""
+    dns, dhcp = {} if want_dns else None, [] if want_dhcp else None
+    counts, notes, n = _Counts(), {}, 0
     packed = bytearray()
-    for packet in _decoded(path, dns, counts, notes=notes, dhcp=dhcp):
-        packed += _PACKED.pack(*packet)
-    return packed, dns, counts, notes, dhcp
+    with _room():
+        fd, out = tempfile.mkstemp(dir=folder)
+    with open(fd, "wb", buffering=0) as fh:
+        for n, (*packet, note) in enumerate(_decoded(path, dns, counts, dhcp=dhcp), 1):
+            if note:
+                notes[n - 1] = note
+            packed += _PACKED.pack(*packet)
+            if not n % REPORT_EVERY:
+                _write(fh, packed)
+        _write(fh, packed)
+    return out, n, dns, dhcp, notes, counts
+
+
+@contextmanager
+def _room():
+    """Tells a full or missing temporary folder from trouble with the evidence."""
+    try:
+        yield
+    except OSError as e:
+        raise NoRoom(f"can't write temporary files in {tempfile.gettempdir()} ({e.strerror}); TMPDIR says where they go")
+
+
+def _write(fh, data):
+    with _room():
+        while data:
+            del data[:fh.write(data)]
+
+
+def _unpacked(path, n, notes):
+    """The packets a worker process wrote."""
+    with open(path, "rb") as fh:
+        for start in range(0, n, REPORT_EVERY):
+            for i, packet in enumerate(_PACKED.iter_unpack(fh.read(REPORT_EVERY * _PACKED.size)), start):
+                yield *packet, notes.get(i)
+    os.unlink(path)
+
+
+def _steady(found):
+    """(when to take it, packet) for each packet of a file: its time, but never before the last one,
+    nor far ahead of the next one, as one packet's time can be wrong."""
+    held, now = next(found, None), float("-inf")
+    for packet in found:
+        now = max(now, min(held[0], packet[0]))
+        yield now, held
+        held = packet
+    if held is not None:
+        yield max(now, held[0]), held
+
+
+def _together(starts, read):
+    """(file, packet) for the packets of several captures in time order. `starts`: {file: when it
+    starts}, earliest first; read(file) gives its packets, and is called when they are due."""
+    due, waiting = [], deque(starts)               # due: (time, file's number, file, packet, the rest)
+    while due or waiting:
+        while waiting and (not due or starts[waiting[0]] <= due[0][0]):
+            path = waiting.popleft()
+            rest = _steady(read(path))
+            for at, packet in rest:
+                heappush(due, (at, len(starts) - len(waiting), path, packet, rest))
+                break
+        if not due:
+            return
+        _, number, path, packet, rest = heappop(due)
+        until = min(due[0][0] if due else float("inf"), starts[waiting[0]] if waiting else float("inf"))
+        yield path, packet
+        for at, packet in rest:
+            if at > until:                         # another file's turn
+                heappush(due, (at, number, path, packet, rest))
+                break
+            yield path, packet
 
 
 def _merge_dns(dns, more):
@@ -491,43 +538,97 @@ def _merge_dns(dns, more):
                 known[ip] = [first, last]
 
 
-def read_pcaps(paths, dns=None, workers=1, stage=None, dhcp=None):
-    """Flows from tcpdump captures. Files are read in capture order, so a connection that
-    spans rotated files (tcpdump -C / -G) comes out as one flow. If `dns` is a dict, DNS
-    answers seen over UDP are added to it (see record_dns).
+def _starts(paths, stage, unread):
+    """{path: when the capture starts}, the earliest first, without those that can't be read."""
+    starts = {}
+    for path in paths:
+        start = attempt(_first_timestamp, path)
+        if isinstance(start, float):
+            starts[path] = start
+        else:
+            unread.failed(path, start)
+            stage(size_of(path))
+    return dict(sorted(starts.items(), key=lambda s: s[1]))
+
+
+def read_pcaps(paths, dns=None, workers=1, stage=None, dhcp=None, unread=None):
+    """Flows from tcpdump and Wireshark captures. The packets of all files are taken in time order,
+    so a connection that spans rotated files (tcpdump -C / -G), or that several sensors saw,
+    comes out as one flow. If `dns` is a dict, DNS answers are added to it (see record_dns).
 
     With several files and workers, that many worker processes decode files at once; the
-    connections are still followed packet by packet in capture order, so the flows are the
-    same. `stage` (see progress.py) is told the bytes read. If `dhcp` is a list, the DHCP
-    messages seen add observations to it (dhcp.py)."""
+    connections are still followed packet by packet in time order, so the flows are the same.
+    `stage` (see progress.py) is told the bytes read. If `dhcp` is a list, the DHCP messages seen
+    add observations to it (dhcp.py). `unread` gets what isn't read (unread.py)."""
     stage = stage or (lambda amount=0, note=None: None)
+    unread = Unread(strict=True) if unread is None else unread
+    starts = _starts(paths, stage, unread)
     tracker, hosts = FlowTracker(), _Hosts()
-    files = sorted(paths, key=_first_timestamp)
-    packets = 0
-    if workers <= 1 or len(files) <= 1:        # decoded and followed as they are read, unpacked
-        for i, path in enumerate(files, 1):
-            counts, notes = _Counts(), {}
-            note = f"file {i} of {len(files)}"
-            _track(tracker, _decoded(path, dns, counts,
-                                     lambda n: stage(n, f"{note}, {packets + counts.packets:,} packets"),
-                                     notes, dhcp),
-                   path, hosts, notes)
-            packets += counts.packets
-            _logged(path, counts)
-        return tracker.finish()
-    decoded = in_order(_decode_file, files, workers, dns is not None, dhcp is not None)
-    for i, (path, (packed, file_dns, counts, notes, file_dhcp)) in enumerate(decoded, 1):
+    known = {} if dns is not None else None
+    with tempfile.TemporaryDirectory(prefix="threatbridge-") as folder:
+        if workers <= 1 or len(starts) <= 1:
+            read = _live(starts, known, stage, dhcp, unread)
+        else:
+            read = _from_workers(starts, folder, workers, known, stage, dhcp, unread)
+        for path, (ts, version, p, src, dst, sport, dport, nbytes, flags, code, note) in (
+                _together(starts, read) if len(starts) > 1 else ((path, packet) for path in starts for packet in read(path))):
+            tracker.add(ts, hosts(version, src), hosts(version, dst), proto_name(p), sport, dport, nbytes, flags, path,
+                        code, note)
+    for name, seen in sorted((known or {}).items()):     # the same order however the files were read
+        _merge_dns(dns, {name: dict(sorted(seen.items(), key=lambda s: (s[1][0], s[0])))})
+    return tracker.finish()
+
+
+def _live(starts, dns, stage, dhcp, unread):
+    """What gives one file's packets (see _together), decoded as they are taken."""
+    total, number = [0], {path: i for i, path in enumerate(starts, 1)}
+
+    def read(path):
+        counts, seen = _Counts(), 0
+
+        def report(amount):
+            nonlocal seen
+            total[0], seen = total[0] + counts.packets - seen, counts.packets
+            stage(amount, f"file {number[path]} of {len(starts)}, {total[0]:,} packets")
+        try:
+            yield from _decoded(path, dns, counts, report, dhcp)
+        except PASSED:
+            raise
+        except Exception as e:                     # one file never stops the case (D39)
+            if isinstance(e, Unreadable) or not counts.packets:
+                unread.failed(path, e)
+                return
+            counts.left[f"the rest {why(e)}"] = None
+        _logged(path, counts, unread)
+    return read
+
+
+def _from_workers(starts, folder, workers, dns, stage, dhcp, unread):
+    """What gives one file's packets (see _together), decoded whole by a worker process before."""
+    done = in_order(_decode_or_fail, starts, workers, folder, dns is not None, dhcp is not None)
+    total, number = [0], {path: i for i, path in enumerate(starts, 1)}
+
+    def read(path):
+        _, result = next(done)
+        size = size_of(path)
+        if isinstance(result, Failed):
+            unread.failed(path, result)
+            stage(size)
+            return
+        out, n, file_dns, file_dhcp, notes, counts = result
         if dns is not None:
             _merge_dns(dns, file_dns)
         if dhcp is not None:
             dhcp.extend(file_dhcp)
-        size, n = os.path.getsize(path), len(packed) // _PACKED.size
-        note = f"file {i} of {len(files)}, {packets + counts.packets:,} packets"
-        progress = (lambda k: stage(size * k / n, note)) if n else (lambda k: None)
-        _track(tracker, counted(_PACKED.iter_unpack(packed), progress, REPORT_EVERY), path, hosts,
-               notes)
+        total[0] += counts.packets
+        note = f"file {number[path]} of {len(starts)}, {total[0]:,} packets"
+        yield from counted(_unpacked(out, n, notes), (lambda k: stage(size * k / n, note)) if n else (lambda k: None),
+                           REPORT_EVERY)
         if not n:
             stage(size, note)
-        packets += counts.packets
-        _logged(path, counts)
-    return tracker.finish()
+        _logged(path, counts, unread)
+    return read
+
+
+def _decode_or_fail(path, *args):
+    return attempt(_decode_file, path, *args)

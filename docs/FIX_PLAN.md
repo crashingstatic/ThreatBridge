@@ -186,26 +186,26 @@ from a download.
 
 ### Evidence that goes missing
 
-**11. A damaged capture loses the rest, silently (high, medium).** `sources/pcap.py:256`. One damaged record
+**11. A damaged capture loses the rest, silently (high, medium) — done, 2026-12-25.** `sources/pcap.py:256`. One damaged record
 header: 11 of 1,000 connections survived and the log said "0 undecodable". Two captures joined with `cat`
 lose the second; a file cut mid-packet gives no warning. A damaged nfcapd file can lose records while nfdump
 reports success.
 - *Fix:* look for the next plausible record and continue; count what was skipped. (Shown by item 16.)
 
-**12. Overlapping captures aren't merged by time (high, medium).** `sources/pcap.py:480`. Eight connections
+**12. Overlapping captures aren't merged by time (high, medium) — done, 2026-12-25.** `sources/pcap.py:480`. Eight connections
 seen by two sensors became two.
 - *Fix:* read the files together in time order.
 
-**13. Traffic we could read is dropped (high, medium).** `sources/pcap.py:364`. VLAN tags in Linux "any"
+**13. Traffic we could read is dropped (high, medium) — done, 2026-12-25.** `sources/pcap.py:364`. VLAN tags in Linux "any"
 captures, PPPoE, LLC/SNAP, and MPLS with IP options are dropped with "0 undecodable". DNS over TCP isn't read.
 - *Fix:* decode them; count the rest by kind.
 
-**14. Files are skipped or doubled without a word (high, medium).** `sources/__init__.py:58`, `:80`.
+**14. Files are skipped or doubled without a word (high, medium) — done, 2026-12-25.** `sources/__init__.py:58`, `:80`.
 Unreadable folders, linked folders, `.pcap.gz`, UTF-16 logs and IPv6 leases are skipped or misread.
 `conn.log` beside `conn.log.gz` counts twice.
 - *Fix:* every path given is read, or named with the reason, and start-up asks before going on without it.
 
-**15. One bad packet, line or file stops the whole case (high, medium).** Found so far:
+**15. One bad packet, line or file stops the whole case (high, medium) — done, 2026-12-25.** Found so far:
 - *Captures:* any IPv6 IPsec packet (`sources/pcap.py:386`); an IPv6 fragment with options after its fragment
   header (in dpkt; found by item 3's random test); a SYN using the newer congestion flag, read in
   parallel (`sources/pcap.py:453`, one struct letter); a bad pcapng time (`backends.py:501`).
@@ -214,7 +214,7 @@ Unreadable folders, linked folders, `.pcap.gz`, UTF-16 logs and IPv6 leases are 
   and a broken link. A named pipe hangs.
 - *Fix:* catch per packet, per line and per file; count it; go on. Item 3's random test guards it.
 
-**16. Show what wasn't read (high, medium).** The base for 11 to 15.
+**16. Show what wasn't read (high, medium) — done, 2026-12-25.** The base for 11 to 15.
 - *Test:* each case above appears in `/api/config`, the map's case summary and the report.
 - *Fix:* one list per case: file, how much was skipped, why.
 

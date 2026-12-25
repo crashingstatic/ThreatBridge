@@ -545,7 +545,8 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | ING-1 PCAP ingest | `test_sources.py`, `test_case.py`; the case in `ui_case.mjs`, `ui_actions.mjs` | REAL-01 (a real capture) |
 | ING-2 NetFlow ingest | `test_sources.py` (record pairing; a real nfcapd file through nfdump), `test_integration.py` (pcap and NetFlow in one case) | REAL-02 (a real exporter, against Zeek) |
 | ING-12 Zeek logs | `test_zeek.py` (TSV and JSON, dotted and nested keys, gzip, refused and ICMP connections, services, unset fields, dns answers, other Zeek logs skipped, worker processes, a case from Zeek logs) | REAL-03 |
-| ING-3 Directories of pcaps, rotated captures | `test_sources.py` | |
+| ING-3 Directories of pcaps, rotated captures | `test_sources.py`; overlapping captures, linked folders and copies in `test_unread.py` | |
+| ING-13 What wasn't read (D39) | `test_unread.py` (damaged, joined, cut and compressed captures; bad lines; nfdump's complaints; what is in a folder; the question at start-up, reopened cases), `test_raw_evidence.py` (packets and logs damaged at random); the status line and the list in `ui_case.mjs`, the report in `ui_marks.mjs` | |
 | ING-4 Addresses, ports, times, protocol | `test_sources.py`, `test_case.py`, `test_backends.py` (Elasticsearch fields, configurable); flow lines in `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 (field names on a live install) |
 | ING-5 FTP data connections, as Zeek names them | `test_sources.py` (control messages; active, passive and EPSV transfers; a non-FTP greeting, the wrong side, too late, used once; read in worker processes) | REAL-01 step 5, REAL-02 step 4 (a real FTP session against Zeek) |
 | ING-6 pcapng | `test_pcapng.py` (files written byte by byte; files written by Wireshark's `editcap` and `mergecap`) | |

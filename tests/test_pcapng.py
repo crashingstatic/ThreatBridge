@@ -71,7 +71,7 @@ def test_sections_in_both_byte_orders_each_number_their_interfaces(tmp_path):
 
 
 def test_blocks_that_carry_no_timed_packet(tmp_path, caplog):
-    caplog.set_level(logging.INFO, logger="threatbridge.sources.pcap")
+    caplog.set_level(logging.INFO, logger="threatbridge.sources")
     p = handshake()
     blocks = [("block", 4, b"\0" * 4),                           # name resolution
               ("epb", 0, *p[0]), ("opb", 0, *p[1]),              # an obsolete packet block counts
@@ -85,8 +85,9 @@ def test_blocks_that_carry_no_timed_packet(tmp_path, caplog):
     [f] = read(path)
     assert (f.src, f.dst, f.packets) == (C, S, 5)
     logs = [r.getMessage() for r in caplog.records]
-    assert f"{path}: 1 packet(s) without a timestamp (pcapng simple packet blocks) left out" in logs
-    assert f"{path}: 5 packets, 1 undecodable" in logs
+    assert f"{path}: 1 packet(s) without a timestamp (pcapng simple packet blocks)" in logs
+    assert f"{path}: 1 packet(s) of an interface the file doesn't describe" in logs
+    assert f"{path}: 5 packets" in logs
 
 
 def test_a_cut_off_pcapng_keeps_what_came_before(tmp_path, caplog):
@@ -95,10 +96,10 @@ def test_a_cut_off_pcapng_keeps_what_came_before(tmp_path, caplog):
     path.write_bytes(data[:-10])                                 # the last block cut short
     [f] = read(path)
     assert f.packets == 5
-    assert f"{path}: capture is cut off after its last whole packet" in caplog.text
+    assert f"{path}: the capture is cut off after its last whole packet" in caplog.text
 
 
-def test_a_damaged_pcapng_keeps_what_came_before(tmp_path, caplog):
+def test_a_damaged_pcapng_costs_only_the_damaged_block(tmp_path, caplog):
     good = pcapng_section("<", [(ETHERNET, None, None)], [("epb", 0, ts, p) for ts, p in handshake()])
     rest = pcapng_section("<", [(ETHERNET, None, None)],
                           [("epb", 0, ts, p) for ts, p in handshake(cport=50001, t=T + 10)])
@@ -107,9 +108,8 @@ def test_a_damaged_pcapng_keeps_what_came_before(tmp_path, caplog):
         path = tmp_path / "damaged.pcapng"
         path.write_bytes(good + damage + rest)
         caplog.clear()
-        [f] = read(path)
-        assert f.sport == 50000
-        assert f"{path}: capture is damaged at byte {len(good)}; the packets before it are read" in caplog.text
+        assert [(f.sport, f.packets) for f in read(path)] == [(50000, 6), (50001, 6)]
+        assert f"{path}: 1 damaged part(s), {len(damage)} bytes, skipped" in caplog.text
 
 
 @pytest.mark.parametrize("data, why", [
@@ -132,7 +132,7 @@ def test_interfaces_of_a_link_type_not_decoded(tmp_path, caplog):
                                     wifi + [("epb", 1, ts, p) for ts, p in handshake(t=T + 2)]))
     [f] = read(path)
     assert f.packets == 6
-    assert f"{path}: 3 packet(s) of unsupported link type 105 left out" in caplog.text
+    assert f"{path}: 3 packet(s) of link type 105, which isn't supported" in caplog.text
     only = tmp_path / "wifi.pcapng"
     only.write_bytes(pcapng_section("<", [(WIFI, None, None)], wifi))
     with pytest.raises(SourceError, match="wifi.pcapng: unsupported link type 105"):

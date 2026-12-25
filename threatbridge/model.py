@@ -23,6 +23,10 @@ class SourceError(Exception):
     """An evidence file can't be read."""
 
 
+class Stopped(SourceError):
+    """The analyst chose not to wait for a long task, or not to go on without some evidence."""
+
+
 @dataclass(slots=True, frozen=True)
 class Flow:
     """One connection, oriented initiator -> responder like a Zeek conn record.

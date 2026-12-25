@@ -20,12 +20,12 @@ the nearest in time. Labels only: nothing is scored or ranked.
 """
 import ipaddress
 import json
-import logging
-from datetime import datetime
+import os
+import struct
 
-from ..model import SourceError
-
-log = logging.getLogger(__name__)
+from .files import File, lines, text as as_text
+from .unread import Unreadable
+from .values import epoch
 
 MAGIC = b"ElfFile\0"
 EVENTS = (4624, 4648, 4768, 4769)
@@ -40,7 +40,7 @@ def kind(head):
     """"evtx" or "jsonl" for the first bytes of a Security event log, else None."""
     if head.startswith(MAGIC):
         return "evtx"
-    text = head.decode("utf-8", errors="replace").lstrip()
+    text = as_text(head).lstrip()
     if text.startswith("{") and '"Event"' in text[:2000] and '"System"' in text[:4000]:
         return "jsonl"
     return None
@@ -75,38 +75,42 @@ def _account(data, user="TargetUserName", domain="TargetDomainName"):
 
 
 def _time(system):
-    created = system.get("TimeCreated") or {}
-    attrs = created.get("#attributes", created) if isinstance(created, dict) else {}
-    value = attrs.get("SystemTime")
-    if not value:
-        return None
+    created = system.get("TimeCreated")
+    attrs = created.get("#attributes", created) if isinstance(created, dict) else None
+    return epoch(attrs.get("SystemTime")) if isinstance(attrs, dict) else None
+
+
+def _whole(value):
+    """An event's whole number, or None."""
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
-    except ValueError:
+        return int(_value(value))
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
-def claims_of(record, source=""):
+INCOMPLETE = "logon event(s) without a time or a host name"
+
+
+def claims_of(record, source="", left=None):
     """The claims one event record ({"Event": {...}}) makes: [(src, dst, time, account, event,
-    logon type, ports, source)], each end an address or ("name", host name)."""
+    logon type, ports, source)], each end an address or ("name", host name). One of the four events
+    that lacks its time or host is counted in `left` ({reason: count})."""
     event = record.get("Event", record)
-    system, data = event.get("System") or {}, event.get("EventData") or {}
-    if not isinstance(system, dict) or not isinstance(data, dict):
+    system = event.get("System") if isinstance(event, dict) else None
+    if not isinstance(system, dict):
         return []
-    try:
-        number = int(_value(system.get("EventID")))
-    except (TypeError, ValueError):
+    number = _whole(system.get("EventID"))
+    if number not in EVENTS:
         return []
-    t = _time(system)
+    data, t = event.get("EventData"), _time(system)
     computer = str(_value(system.get("Computer")) or "").strip()
-    if number not in EVENTS or t is None or not computer:
+    if t is None or not computer or not isinstance(data, dict):
+        if left is not None:
+            left[INCOMPLETE] = left.get(INCOMPLETE, 0) + 1
         return []
     here = ("name", computer)
     if number == 4624:
-        try:
-            logon_type = int(_value(data.get("LogonType")))
-        except (TypeError, ValueError):
-            return []
+        logon_type = _whole(data.get("LogonType"))
         src, account = _address(data.get("IpAddress")), _account(data)
         if logon_type not in NETWORK_LOGONS or not src or not account:
             return []
@@ -131,46 +135,77 @@ def claims_of(record, source=""):
     return out
 
 
-def records(path):
-    """The event records of a .evtx file or a JSON-lines file, as dicts."""
-    with open(path, "rb") as fh:
-        head = fh.read(4096)
+UNREADABLE = "event(s) that can't be read"
+
+
+def records(path, left):
+    """The event records of a .evtx file or a JSON-lines file, as dicts. What can't be read is counted
+    in `left` ({reason: count or None})."""
+    with File(path) as f:
+        head = f.read(4096)
+        compressed = f.compressed
     found = kind(head)
     if found == "evtx":
-        try:
-            from evtx import PyEvtxParser
-        except ImportError:                          # pragma: no cover (a dependency)
-            raise SourceError(f"{path}: reading .evtx needs the evtx package")
-        try:
-            for rec in PyEvtxParser(str(path), skip_errors=True).records_json():
-                try:
-                    yield json.loads(rec["data"])
-                except (ValueError, KeyError, TypeError):
-                    continue
-        except (RuntimeError, OSError) as e:
-            raise SourceError(f"{path}: not a readable .evtx file ({e})")
+        yield from _evtx(path, head, compressed, left)
     elif found == "jsonl":
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if line.startswith("{"):
-                    try:
-                        yield json.loads(line)
-                    except ValueError:
-                        continue
+        for line in lines(path, left):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except (ValueError, RecursionError):
+                rec = None
+            if isinstance(rec, dict):
+                yield rec
+            else:
+                left[UNREADABLE] = left.get(UNREADABLE, 0) + 1
     else:
-        raise SourceError(f"{path}: not a Windows event log ThreatBridge reads")
+        raise Unreadable("not a Windows event log ThreatBridge reads")
 
 
-def read_file(path):
-    """Every claim the events of one file make."""
+def _evtx(path, head, compressed, left):
+    if compressed:
+        raise Unreadable("a compressed .evtx file: unpack it first")
+    try:
+        from evtx import PyEvtxParser
+    except ImportError:                          # pragma: no cover (a dependency)
+        raise Unreadable("reading .evtx needs the evtx package")
+    if len(head) >= 44 and os.path.getsize(path) < 4096 + 65536 * struct.unpack_from("<H", head, 42)[0]:
+        left["the file is cut off"] = None           # the library doesn't say so
+    try:
+        found = PyEvtxParser(str(path)).records_json()
+    except (RuntimeError, OSError) as e:
+        raise Unreadable(f"not a readable .evtx file ({e})")
+    while True:
+        try:
+            rec = json.loads(next(found)["data"])
+        except StopIteration:
+            return
+        except (RuntimeError, ValueError, KeyError, TypeError, RecursionError):
+            left[UNREADABLE] = left.get(UNREADABLE, 0) + 1
+            continue
+        if isinstance(rec, dict):
+            yield rec
+
+
+def read_file(path, left):
+    """Every claim the events of one file make. What is left out is told in `left` ({reason: count or
+    None})."""
     out, n = [], 0
-    for rec in records(path):
+    for rec in records(path, left):
         n += 1
-        out.extend(claims_of(rec, path))
-    if not n:      # the evtx library skips what it can't read: a damaged file reads as empty
-        log.warning("%s: no event records could be read", path)
+        out.extend(claims_of(rec, path, left))
+    if not n and not _empty(path):
+        raise Unreadable("no event in it can be read")
     return out
+
+
+def _empty(path):
+    """Whether a .evtx file says that it holds no events, as after its log was cleared."""
+    with open(path, "rb") as fh:
+        head = fh.read(32)
+    return head.startswith(MAGIC) and len(head) == 32 and struct.unpack_from("<Q", head, 24)[0] == 1
 
 
 def _short(name):

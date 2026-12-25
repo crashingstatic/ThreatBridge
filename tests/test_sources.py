@@ -93,8 +93,7 @@ def test_directory_walk_and_errors(tmp_path):
     with pytest.raises(SourceError, match="not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log"):
         load([str(d / "notes.txt")])
     (d / "x.pcapng").write_bytes(bytes.fromhex("0a0d0d0a") + bytes(28))   # pcapng's magic, then nothing
-    with pytest.raises(SourceError, match=r"x\.pcapng: not a readable pcapng file \(damaged at byte 0 "
-                                          r"\(unknown byte order\)\)"):
+    with pytest.raises(SourceError, match=r"x\.pcapng: not a readable pcapng file \(unknown byte order\)"):
         load([str(d)])
     (tmp_path / "empty").mkdir()
     with pytest.raises(SourceError, match="no pcap, pcapng, nfcapd or Zeek conn log"):
@@ -124,7 +123,7 @@ def test_a_duplicate_does_not_stop_the_walk(tmp_path):
 
 def test_files_that_are_not_evidence(tmp_path):
     (tmp_path / "empty").write_bytes(b"")
-    with pytest.raises(SourceError, match="not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log file"):
+    with pytest.raises(SourceError, match="/empty: empty"):
         sources.find([str(tmp_path / "empty")])
     live = tmp_path / "nfcapd.current.4242"
     live.write_bytes(bytes.fromhex("0ca5") + b"\0" * 30)
@@ -823,6 +822,9 @@ def test_the_workers_run_ahead_but_hand_results_back_in_order():
         list(workers.in_order(divmod, [1, 0, 2], 2, 0))
 
 
+LOGGERS = ("threatbridge.sources.pcap", "threatbridge.sources.unread")
+
+
 def test_progress_reports_as_it_goes_and_logs_each_file(tmp_path, monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="threatbridge.sources")
     d = tmp_path / "caps"
@@ -835,8 +837,9 @@ def test_progress_reports_as_it_goes_and_logs_each_file(tmp_path, monkeypatch, c
     odd = d / "odd.pcap"                                           # two undecodable, one too short for ports
     write_pcap(odd, [(T + 9100, b"\x01\x02"), (T + 9101, b"\x03"), (T + 9102, frame(udp(C, R, 53000, 53, b"q"))[:14 + 20 + 2])])
     files = [str(big), str(small), str(odd)]
-    expect_logs = [f"{big}: 8292 packets, 0 undecodable", f"{small}: capture is cut off after its last whole packet",
-                   f"{small}: 2 packets, 1 undecodable", f"{odd}: 3 packets, 3 undecodable"]
+    expect_logs = [f"{big}: 8292 packets", f"{small}: 1 packet(s) that can't be decoded",
+                   f"{small}: the capture is cut off after its last whole packet", f"{small}: 2 packets",
+                   f"{odd}: 3 packet(s) that can't be decoded", f"{odd}: 3 packets"]
     for parallel in (False, True):
         seen = []
         caplog.clear()
@@ -852,7 +855,7 @@ def test_progress_reports_as_it_goes_and_logs_each_file(tmp_path, monkeypatch, c
             assert notes == ["file 1 of 3, 4,096 packets", "file 1 of 3, 8,192 packets",
                              "file 1 of 3, 8,292 packets", "file 2 of 3, 8,294 packets", "file 3 of 3, 8,297 packets"]
         assert sum(n for n, _ in seen) == pytest.approx(sum(os.path.getsize(f) for f in files))
-        assert [r.getMessage() for r in caplog.records if r.name == "threatbridge.sources.pcap"] == expect_logs
+        assert [r.getMessage() for r in caplog.records if r.name in LOGGERS] == expect_logs
 
 
 def test_nfcapd_progress_and_logs_through_read(tmp_path, monkeypatch, caplog):
@@ -1183,7 +1186,8 @@ def test_ftp_announcements_are_capped_and_expire():
         assert tracker.expected[(FTP_S, 5002)] == (OTHER, T + 5 + protocols.FTP_DATA_WAIT)
     finally:
         pcap.MAX_EXPECTED = monkey
-    tracker.add(T + 2 + protocols.FTP_DATA_WAIT, C, S, "udp", 1, 2, 10, 0, "x")    # sweeps
+    for _ in range(2):       # one packet's time can be wrong: it takes two to say it is this late
+        tracker.add(T + 2 + protocols.FTP_DATA_WAIT, C, S, "udp", 1, 2, 10, 0, "x")
     assert set(tracker.expected) == {(FTP_S, 5002)}          # only what is past its time
 
 

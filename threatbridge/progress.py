@@ -136,6 +136,15 @@ def ask_to_wait(seconds, stream=None, read=input, interactive=None, what="Buildi
     return answer.strip().lower() in ("y", "yes")
 
 
+def ask_to_skip(items, stream=None, read=input):
+    """Whether to go on without evidence that can't be read (`items`: lines of text), asked on a
+    terminal."""
+    stream = stream or sys.stderr
+    stream.write(f"\nNot read:\n{items}\n")
+    stream.flush()
+    return read("Go on without this evidence? [y/N] ").strip().lower() in ("y", "yes")
+
+
 def _duration(seconds):
     seconds = round(seconds)
     if seconds < 60:

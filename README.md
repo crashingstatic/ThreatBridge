@@ -46,6 +46,7 @@ uv sync --no-default-groups                           # the locked packages (uv:
 uv run python -m threatbridge --case /cases/incident-42/   # files or directories, in any mix
 # --db /work/incident-42.db keeps the parsed flows and reuses them while the evidence is unchanged
 # a build that will take more than 5 minutes asks first, with the time left; --yes doesn't ask
+# a file or folder that can't be read asks first too; --skip-unreadable goes on without it
 # open the address it prints when ready: http://127.0.0.1:5055/?token=...
 ```
 
@@ -62,22 +63,25 @@ Local mode serves plain HTTP, so it guards itself (D23):
   name they use in `TB_ALLOWED_HOSTS`; they still need the token.
 
 - **Inputs.** Packet captures in pcap (tcpdump) or pcapng (Wireshark) format, nfcapd files, Zeek logs, DHCP logs, and Windows Security event logs.
-  - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON, plain or gzip-compressed as Zeek archives them. Other Zeek logs are skipped. Refused connections (`REJ`) stay off the map, as from captures. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
-  - DHCP logs say which machine (MAC address, host name) held which address when: Windows DHCP server audit logs (`DhcpSrvLog-*.log`, written in the server's local time: set `TB_DHCP_TIMEZONE`), ISC dhcpd leases files, and Zeek's `dhcp.log` (tab-separated or JSON). DHCP messages in the captures count too. They are recognised by their content, whatever their names.
+  - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON. Other Zeek logs are skipped. Refused connections (`REJ`) stay off the map, as from captures. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
+  - DHCP logs say which machine (MAC address, host name) held which address when: Windows DHCP server audit logs (`DhcpSrvLog-*.log`, written in the server's local time: set `TB_DHCP_TIMEZONE`), ISC dhcpd leases files (`dhcpd.leases`, and `dhcpd6.leases` for clients whose identifier holds their MAC address), and Zeek's `dhcp.log` (tab-separated or JSON). DHCP messages in the captures count too. They are recognised by their content, whatever their names.
   - Windows Security event logs say which account made a connection: `.evtx` files (export one with `wevtutil epl Security Security.evtx`), or JSON lines of the same records as `evtx_dump` writes them. Read: network logons (4624, types 3, 8 and 10), logons with explicit credentials (4648), and Kerberos tickets (4768, 4769); not failed logons. The computer names in them are turned into addresses through the DHCP logs, the capture's DNS answers, and `TB_HOSTS_FILE`. Each event labels the flow between its two ends within `TB_LOGON_TOLERANCE` (2 minutes) of it, on the port the event implies if there is one (SMB, RDP, WinRM, Kerberos, ...).
-  - Supported link types: Ethernet, Linux `any` (SLL/SLL2), raw IP and loopback, with µs or ns timestamps.
-  - pcapng: every interface is read, each with its own link type and timestamp resolution. Packets of an interface with another link type (Wi-Fi, say) are left out with a warning. Simple packet blocks carry no timestamp, so they are left out with a warning too. A damaged file is read up to the damage.
-  - Directories are searched recursively; other files are skipped. A file named more than once (directly, through its directory, or through a symlink) is read once.
-  - A capture cut off mid-packet (tcpdump killed) is read up to its last whole packet.
+  - Supported link types: Ethernet, Linux `any` (SLL/SLL2), raw IP and loopback, with µs or ns timestamps. VLAN tags, MPLS labels, PPPoE sessions and LLC/SNAP are looked through. Tunnels (GRE, VXLAN, IP in IP) are not: the map shows their ends.
+  - pcapng: every interface is read, each with its own link type and timestamp resolution. Simple packet blocks carry no timestamp, so they are left out.
+  - Any of them may be gzip-compressed, except nfcapd and `.evtx` files. Logs may be UTF-8 or UTF-16.
+  - Directories are searched recursively, links to directories included. A file named more than once (directly, through its directory, or through a symlink), or copied (`conn.log` beside `conn.log.gz`), is read once.
   - Packets cut by the snap length (`tcpdump -s`) still count, as long as the ports were captured. IPv4 and IPv6 fragments after the first are skipped.
-  - nfcapd files are read with the `nfdump` binary (tested with 1.7.3 and 1.7.6). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is skipped.
+  - nfcapd files are read with the `nfdump` binary (tested with 1.7.3 and 1.7.6). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is not read.
   - Most NetFlow records are one-way, and the two halves of a connection are joined. A two-way record (an IPFIX biflow, RFC 5103, or a Cisco NSEL record) counts both directions; it is taken as a whole connection, from the side the exporter put first.
+- **What can't be read is told, and stops nothing.** The status line counts it; the side panel (*Not read*), the report and `/api/config` list it: the file, why, and how many.
+  - *Whole files and folders* (no permission, empty, an archive to unpack first, damaged from the start, `nfdump` missing): start-up names them and asks whether to go on. Where nobody can answer (a service), it stops, unless `--skip-unreadable` or `TB_SKIP_UNREADABLE=1` is set. A stray file that isn't evidence is listed without a question.
+  - *Parts of a file* (a damaged packet or log line, a capture or `.gz` cut off, an impossible time, a frame or link type that isn't read): skipped and counted. After damage in a capture, reading goes on at the next packets that make sense.
 - **One edge per connection,** from initiator to responder, like a Zeek conn record.
   - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. For 5 seconds after a RST, as in Zeek, whatever isn't a new SYN still belongs to it: data that was on its way, and further resets. UDP and ICMP end after 1 minute idle.
-  - Rotated captures (`tcpdump -C` / `-G`) are read in capture order, so a connection that spans files stays one flow.
+  - The packets of all captures are taken in time order, so a connection that spans rotated files (`tcpdump -C` / `-G`), or that several sensors saw, is one flow. (A packet two sensors both saw counts twice.)
 - **Several files are read at once,** one per CPU (`TB_READ_WORKERS`; `1` reads one at a time).
-  - Worker processes decode the packets; the connections are then followed packet by packet in capture order, so the flows are exactly those of reading one file at a time. One large file is read by one process.
-  - In testing on 4 CPUs, 8 rotated captures of TCP traffic (538 MB) were read in 4.2 s instead of 15.5 s. With every packet a connection of its own (1.2M), 12.5 s instead of 23.7 s: following the connections is then most of the work.
+  - Worker processes decode the packets; the connections are then followed packet by packet in time order, so the flows are exactly those of reading one file at a time. One large file is read by one process. Until they are used, the decoded packets wait in temporary files (52 bytes each; `TMPDIR` says where).
+  - In testing on 4 CPUs, 8 rotated captures of TCP traffic (541 MB) were read in 0.9 s instead of 2.2 s. With every packet a connection of its own (1.2M), 8.8 s instead of 11.7 s: following the connections is then most of the work.
   - While a case is built, the terminal shows the stage, the file, how far it has got and the time left, e.g. `Reading 8 evidence file(s): 41%, file 4 of 8, 612,330 packets, about 3 s left`. Without a terminal (gunicorn, Docker) the same goes to the log every 10 seconds.
 - **NetFlow records are one-way,** so the two halves of a connection are merged into one flow.
 - **Each connection's protocol** is named as Zeek names services (`dns`, `http`, `ssl` for TLS, `smb`, ...), so case files and Security Onion agree.
@@ -248,6 +252,7 @@ Deployment on a live Security Onion install has **not been tested**. These point
 | `TB_BACKEND` | `elastic` | `elastic` (Security Onion), `case` (files), `demo` |
 | `TB_CASE_PATHS` | – | `case` backend: files/directories, separated by `:` |
 | `TB_CASE_DB` | – (temporary) | `case` backend: SQLite file for the flows, reused while the evidence is unchanged |
+| `TB_SKIP_UNREADABLE` | `false` | `case` backend: go on without evidence files and folders that can't be read (`--skip-unreadable`). Unset, start-up asks; where nobody can answer, it stops |
 | `TB_READ_WORKERS` | `0` (one per CPU) | `case` backend: evidence files read at once, in worker processes; `1` reads one at a time |
 | `TB_NFDUMP` | `nfdump` | nfdump binary for nfcapd files |
 | `TB_ES_URL` / `TB_ES_USER` / `TB_ES_PASS` | `https://localhost:9200` | Elasticsearch |

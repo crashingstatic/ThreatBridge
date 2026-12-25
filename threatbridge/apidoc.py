@@ -89,6 +89,7 @@ class Limits(Shape):
     contacts: int = Field(description="inside hosts /api/contacts lists")
     flagged: int = Field(description="beacons, and host pairs with long flows, /api/flagged lists at most")
     machines: int = Field(description="hosts POST /api/machines takes at once")
+    unread: int = Field(description="entries in the case's list of evidence that wasn't read")
 
 
 class FilterField(Shape):
@@ -129,6 +130,22 @@ class FilterVocabulary(Shape):
     grammar: str = Field(description="the grammar, in EBNF")
 
 
+class NotRead(Shape):
+    """A file or folder that wasn't read, or a part of a file."""
+    file: str
+    reason: str = Field(description='why, or what was left out: "damaged part(s), 1,204 bytes, skipped"')
+    count: Optional[int] = Field(description="how many of what the reason names; null: nothing to count")
+    whole: bool = Field(description="whether nothing of it was read")
+
+
+class Unread(Shape):
+    """What of the evidence wasn't read (D39)."""
+    files: int = Field(description="files and folders not read at all")
+    in_part: int = Field(description="files read in part")
+    total: int = Field(description="entries, of which the list has the first (limits.unread)")
+    list_: list[NotRead] = Field(alias="list")
+
+
 class CaseSummary(Shape):
     """The case's evidence."""
     flows: int = Field(description="not counting refused and denied ones")
@@ -140,6 +157,7 @@ class CaseSummary(Shape):
     dns_names: int = Field(description="names in the evidence's DNS answers")
     leases: int = Field(description="DHCP holdings: who held which address when (D27)")
     logons: int = Field(description="flows labelled with the account that made them, from Windows Security events (D28)")
+    unread: Unread
 
 
 class Directions(Shape):

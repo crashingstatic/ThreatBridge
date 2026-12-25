@@ -8,6 +8,7 @@ counts, and is taken as a whole connection, oriented as the exporter saw it.
 import ipaddress
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 from collections import Counter
@@ -15,6 +16,7 @@ from typing import NamedTuple
 
 from .. import protocols
 from ..model import STATES, SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
+from .unread import Failed, Unread, attempt, size_of
 from .workers import in_order
 
 log = logging.getLogger(__name__)
@@ -91,20 +93,45 @@ def parse_line(line):
         raise SourceError(f"unexpected nfdump output ({e}); {TESTED}")
 
 
-def read_records(path):
-    """Yield parsed records from one nfcapd file."""
+MISSING = "nfdump not found: install nfdump (or set TB_NFDUMP) to read nfcapd files"
+
+
+def now_readable(unread):
+    """Whether files of a case weren't read for want of nfdump (`unread`: its unread.NotRead list),
+    and it is there now."""
+    return any(i.reason == MISSING for i in unread) and bool(shutil.which(os.environ.get("TB_NFDUMP", "nfdump")))
+
+
+# What nfdump prints when a file holds no records.
+NOTHING = "No matching flows"
+
+
+def read_records(path, left=None):
+    """Yield parsed records from one nfcapd file. Lines that can't be read and what nfdump complains
+    of go in `left` ({reason: count or None}); without it they are errors (SourceError)."""
     cmd = [os.environ.get("TB_NFDUMP", "nfdump"), "-q", "-N", "-6", "-o", FORMAT, "-r", path]
+    n = 0
     with tempfile.TemporaryFile() as err:
         try:
             # Argument list, no shell: the path is never interpreted.
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, errors="replace")
         except FileNotFoundError:
-            raise SourceError("nfdump not found: install nfdump (or set TB_NFDUMP) to read nfcapd files")
+            raise SourceError(MISSING)
         try:
             for line in proc.stdout:
                 line = line.strip()
-                if line:
-                    yield parse_line(line)
+                if not line or line == NOTHING:
+                    continue
+                try:
+                    record = parse_line(line)
+                except SourceError as e:
+                    if left is None:
+                        raise
+                    left[UNREADABLE] = left.get(UNREADABLE, 0) + 1
+                    left.setdefault("first", str(e))
+                    continue
+                n += 1
+                yield record
         except BaseException:  # parse error, or the caller stopped reading
             proc.kill()
             proc.wait()
@@ -112,10 +139,18 @@ def read_records(path):
         finally:
             proc.stdout.close()
         rc = proc.wait()
-        if rc != 0:
-            err.seek(0)
-            msg = err.read().decode(errors="replace").strip().splitlines()
-            raise SourceError(f"{path}: nfdump failed: {msg[-1] if msg else f'exit {rc}'}")
+        err.seek(0)
+        said = [x for x in err.read().decode(errors="replace").splitlines() if x.strip()]
+    if rc != 0:
+        why = f"nfdump failed: {said[-1].strip() if said else f'exit {rc}'}"
+        if left is None or not n:
+            raise SourceError(why)
+        left[f"{why}; the {n:,} record(s) before that are read"] = None
+    elif said and left is not None:                # it goes on after damage, and reports success
+        left[f"nfdump says: {said[0].strip()}"] = None
+
+
+UNREADABLE = "record(s) that nfdump printed can't be read"
 
 
 class _Conn:
@@ -194,18 +229,35 @@ def pair_records(records):
 
 
 def _file_records(path):
-    """One nfcapd file's records, each with the file it came from (run in a worker process)."""
-    return [r._replace(source=path) for r in read_records(path)]
+    """One nfcapd file's records, each with the file it came from, and what was left out of it (run
+    in a worker process); Failed if nothing could be read."""
+    left = {}
+    found = attempt(lambda p: [r._replace(source=p) for r in read_records(p, left)], path)
+    if isinstance(found, Failed):
+        return found
+    first = left.pop("first", None)
+    if first and not found:
+        return Failed(first)
+    if not found and left:
+        return Failed(next(iter(left)))
+    return found, left
 
 
-def read_nfcapd(paths, workers=1, stage=None):
+def read_nfcapd(paths, workers=1, stage=None, unread=None):
     """Connections from nfcapd files: up to `workers` files are read at once, each by its own
-    nfdump. `stage` (see progress.py) is told the bytes read."""
+    nfdump. `stage` (see progress.py) is told the bytes read; `unread` gets what isn't read
+    (unread.py)."""
     stage = stage or (lambda amount=0, note=None: None)
+    unread = Unread(strict=True) if unread is None else unread
     files = sorted(paths)
     records = []
-    for i, (path, found) in enumerate(in_order(_file_records, files, workers), 1):
-        records.extend(found)
-        log.info("%s: %d records", path, len(found))
-        stage(os.path.getsize(path), f"file {i} of {len(files)}, {len(records):,} records")
+    for i, (path, result) in enumerate(in_order(_file_records, files, workers), 1):
+        if isinstance(result, Failed):
+            unread.failed(path, result)
+        else:
+            found, left = result
+            records.extend(found)
+            log.info("%s: %d records", path, len(found))
+            unread.parts(path, left)
+        stage(size_of(path), f"file {i} of {len(files)}, {len(records):,} records")
     return pair_records(records)

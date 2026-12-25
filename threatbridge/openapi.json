@@ -2894,6 +2894,9 @@
      "logons": {
       "description": "flows labelled with the account that made them, from Windows Security events (D28)",
       "type": "integer"
+     },
+     "unread": {
+      "$ref": "#/components/schemas/Unread"
      }
     },
     "required": [
@@ -2905,7 +2908,8 @@
      "end",
      "dns_names",
      "leases",
-     "logons"
+     "logons",
+     "unread"
     ],
     "type": "object"
    },
@@ -5090,6 +5094,10 @@
      "machines": {
       "description": "hosts POST /api/machines takes at once",
       "type": "integer"
+     },
+     "unread": {
+      "description": "entries in the case's list of evidence that wasn't read",
+      "type": "integer"
      }
     },
     "required": [
@@ -5111,7 +5119,8 @@
      "map_name",
      "contacts",
      "flagged",
-     "machines"
+     "machines",
+     "unread"
     ],
     "type": "object"
    },
@@ -6140,6 +6149,41 @@
     },
     "type": "object"
    },
+   "NotRead": {
+    "additionalProperties": false,
+    "description": "A file or folder that wasn't read, or a part of a file.",
+    "properties": {
+     "file": {
+      "type": "string"
+     },
+     "reason": {
+      "description": "why, or what was left out: \"damaged part(s), 1,204 bytes, skipped\"",
+      "type": "string"
+     },
+     "count": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "how many of what the reason names; null: nothing to count"
+     },
+     "whole": {
+      "description": "whether nothing of it was read",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "file",
+     "reason",
+     "count",
+     "whole"
+    ],
+    "type": "object"
+   },
    "OtherEdge": {
     "additionalProperties": false,
     "properties": {
@@ -6857,6 +6901,37 @@
       "$ref": "#/components/schemas/Marks"
      }
     },
+    "type": "object"
+   },
+   "Unread": {
+    "additionalProperties": false,
+    "description": "What of the evidence wasn't read (D39).",
+    "properties": {
+     "files": {
+      "description": "files and folders not read at all",
+      "type": "integer"
+     },
+     "in_part": {
+      "description": "files read in part",
+      "type": "integer"
+     },
+     "total": {
+      "description": "entries, of which the list has the first (limits.unread)",
+      "type": "integer"
+     },
+     "list": {
+      "items": {
+       "$ref": "#/components/schemas/NotRead"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "files",
+     "in_part",
+     "total",
+     "list"
+    ],
     "type": "object"
    }
   }

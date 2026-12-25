@@ -1964,6 +1964,12 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
                 evidence.files.map((f) => [f.path, f.size, f.modified, dash(f.sha256), f.state]))
         : { text: "None: the flows were given directly." }] });
     }
+    if (c) {
+      sections.push({ title: "Not read", parts: c.unread.total
+        ? [table(["File", "What"], c.unread.list.map((i) => [i.file, notReadReason(i)])),
+           ...(c.unread.total > c.unread.list.length ? [{ text: `${c.unread.total - c.unread.list.length} more.` }] : [])]
+        : [none] });
+    }
     sections.push({ title: "Map", parts: [{ image }, { text: `${cy.nodes().not(".mark-hidden").length} host(s), ` +
                                                              `${cy.edges().not(".mark-hidden").length} connection(s).` }] });
     sections.push({ title: "Marked hosts", parts: [exported.hosts.length
@@ -2369,7 +2375,22 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     $("range-to").placeholder = "blank = end of data";
     const stopped = ["refused", "denied"].filter((s) => cfg.case[s]).map((s) => `${cfg.case[s].toLocaleString("en-US")} ${s}`);
     setStatus(`Case: ${cfg.case.flows} flows between ${cfg.case.hosts} hosts, ${cfg.case.start} → ${cfg.case.end}` +
-              (stopped.length ? `. Not shown: ${stopped.join(" and ")} connection(s)` : ""));
+              (stopped.length ? `. Not shown: ${stopped.join(" and ")} connection(s)` : "") +
+              (cfg.case.unread.total ? `. Not read: ${notReadText(cfg.case.unread)}` : ""));
+    showNotRead(cfg.case.unread);
+  }
+
+  // What of the evidence wasn't read (D39): in the status line, the side panel and the report.
+  const notReadText = (u) => [u.files && `${u.files.toLocaleString("en-US")} file(s)`,
+                              u.in_part && `parts of ${u.in_part.toLocaleString("en-US")} file(s)`].filter(Boolean).join(" and ");
+  const notReadReason = (i) => (i.count == null ? i.reason : `${i.count.toLocaleString("en-US")} ${i.reason}`);
+
+  function showNotRead(u) {
+    $("not-read").hidden = !u.total;
+    $("not-read-summary").textContent = notReadText(u);
+    $("not-read-list").replaceChildren(
+      ...u.list.map((i) => el("li", {}, el("span", {}, i.file, el("small", { className: "resolved", textContent: notReadReason(i) })))),
+      ...(u.total > u.list.length ? [el("li", { textContent: `${(u.total - u.list.length).toLocaleString("en-US")} more` })] : []));
   }
 
   // The map a link names (rememberInUrl): its fields, and a choice only if it is one.

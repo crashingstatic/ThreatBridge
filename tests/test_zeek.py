@@ -76,9 +76,9 @@ def conn_json(rows):
 
 
 def flows_of(path):
-    found, refused, bad = zeek.conn_flows(str(path))
+    found, refused, left = zeek.conn_flows(str(path))
     return [(f.src, f.dst, f.sport, f.dport, f.proto, f.start, round(f.end - f.start, 6), f.packets, f.bytes, f.service)
-            for f in found], refused, bad
+            for f in found], refused, left
 
 
 EXPECTED = ([
@@ -87,7 +87,7 @@ EXPECTED = ([
     ("10.0.0.5", "10.0.0.1", 0, 0, "icmp", 1714564802.0, 0.001, 2, 184, "icmp"),                # ICMP: no ports
     ("2001:db8::5", "2001:db8::9", 50001, 3389, "tcp", 1714564803.0, 0.0, 1, 80, "rdp"),        # by its port
     ("10.0.0.5", "203.0.113.7", 50002, 443, "tcp", 1714564804.0, 2.0, None, None, "gssapi,ntlm")],   # only helpers
-    1, 1)                                                                                         # REJ, a bad address
+    1, {zeek.INCOMPLETE: 1})                                                                      # REJ, a bad address
 
 
 def test_conn_log_as_tsv(tmp_path):
@@ -107,7 +107,7 @@ def test_conn_log_as_json_lines_dotted_nested_and_iso_times(tmp_path):
            "proto": "tcp", "service": "smb", "duration": 1.5, "conn_state": "SF", "orig_pkts": 10, "orig_ip_bytes": 730,
            "resp_pkts": 6, "resp_ip_bytes": 342}
     nested.write_text(json.dumps(rec) + "\n{not json\n")
-    assert flows_of(nested) == ([EXPECTED[0][0][:5] + (1714564800.255387, 1.5, 16, 1072, "smb")], 0, 0)
+    assert flows_of(nested) == ([EXPECTED[0][0][:5] + (1714564800.255387, 1.5, 16, 1072, "smb")], 0, {zeek.UNREADABLE: 1})
 
 
 def test_gzip_as_zeek_archives_its_logs(tmp_path):
@@ -115,14 +115,14 @@ def test_gzip_as_zeek_archives_its_logs(tmp_path):
     with gzip.open(p, "wt") as fh:
         fh.write(tsv("conn", CONN_ROWS, CONN_FIELDS, CONN_TYPES))
     assert flows_of(p) == EXPECTED
-    assert sources._kind(str(p)) == "zeek"
+    assert sources._looked_at(str(p))[0] == "zeek"
 
 
 def test_dns_log_answers(tmp_path):
     p = tmp_path / "dns.log"
     p.write_text(tsv("dns", DNS_ROWS, DNS_FIELDS, DNS_TYPES))
     found = {}
-    zeek.dns_answers(str(p), found)
+    zeek.dns_answers(str(p), found, {})
     t1, t2 = 1714564700.865716, 1714564900.0
     assert found == {"updates.example.com": {"10.0.0.77": [t1, t2], "10.0.0.78": [t1, t1]},      # the query, twice
                      "cdn.example.net": {"10.0.0.77": [t1, t1], "10.0.0.78": [t1, t1]}}        # the CNAME on the way
@@ -130,9 +130,9 @@ def test_dns_log_answers(tmp_path):
     j.write_text(json.dumps({"ts": t1, "uid": "Cq", "id.orig_h": "10.0.0.5", "id.orig_p": 1, "id.resp_h": "10.0.0.53",
                              "id.resp_p": 53, "proto": "udp", "query": "a.example", "rcode_name": "NOERROR",
                              "answers": ["10.0.0.80"]}) + "\n")
-    assert sources._kind(str(j)) == "zeek_dns"
+    assert sources._looked_at(str(j))[0] == "zeek_dns"
     found = {}
-    zeek.dns_answers(str(j), found)
+    zeek.dns_answers(str(j), found, {})
     assert found == {"a.example": {"10.0.0.80": [t1, t1]}}
 
 

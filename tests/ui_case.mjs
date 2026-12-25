@@ -421,7 +421,16 @@ try {
 
   // Refused connections: counted, off the map, and shown when a filter asks for them.
   await page.goto(BASE);
-  await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)$/);
+  await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)\. Not read: 1 file\(s\) and parts of 1 file\(s\)$/);
+  // What of the evidence wasn't read (D39): in the side panel, folded until it is asked for.
+  assert.equal(await page.textContent("#not-read-summary"), "1 file(s) and parts of 1 file(s)");
+  assert.ok(!(await page.isVisible("#not-read-list")));
+  await page.click("#not-read-summary");
+  assert.deepEqual(await page.$$eval("#not-read-list li", (lis) => lis.map((li) => [
+    li.querySelector("span").firstChild.textContent.split("/").pop(), li.querySelector("small").textContent])), [
+    ["notes.txt", "not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log file"],
+    ["chain.pcap", "1 damaged part(s), 100 bytes, skipped"]]);
+  await page.screenshot({ path: `${SHOTS}/not-read.png` });
   await page.fill("#ip", "10.7.0.1");
   await page.selectOption("#direction", "out");
   await clickMap(page);

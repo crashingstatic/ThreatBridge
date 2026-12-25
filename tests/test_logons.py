@@ -1,7 +1,6 @@
 """Which account made a connection (item 4, D28): Windows Security events 4624, 4648, 4768 and
 4769, from samples written by hand in the shape evtx_dump and the evtx library give."""
 import json
-import logging
 import sys
 import types
 from datetime import datetime, timedelta, timezone
@@ -14,6 +13,7 @@ from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
 from threatbridge.model import Flow, SourceError
 from threatbridge.sources import logons
+from threatbridge.sources.unread import Unreadable
 
 T = 1_714_564_800.0                       # 2024-05-01T12:00:00Z
 WS, FS, DC = "10.0.0.5", "10.0.0.9", "10.0.0.2"
@@ -149,18 +149,19 @@ def jsonl(*records):
     return "".join(json.dumps(r) + "\n" for r in records)
 
 
-def test_json_lines_and_evtx_files(tmp_path, monkeypatch, caplog):
+def test_json_lines_and_evtx_files(tmp_path, monkeypatch):
     path = tmp_path / "security.jsonl"
     path.write_text(jsonl(logon("FS01", T, "alice", WS), event(4672, "FS01", T)) + "{broken\nnot json\n")
     assert logons.kind(path.read_bytes()[:4096]) == "jsonl"
-    assert [c[3] for c in logons.read_file(path)] == ["CORP\\alice"]
+    left = {}
+    assert [c[3] for c in logons.read_file(path, left)] == ["CORP\\alice"] and left == {logons.UNREADABLE: 2}
     # .evtx through the evtx library, here a stand-in that gives records as the library does.
     evtx = tmp_path / "Security.evtx"
     evtx.write_bytes(logons.MAGIC + bytes(4088))
 
     class Parser:
-        def __init__(self, path, skip_errors=False):
-            assert path == str(evtx) and skip_errors
+        def __init__(self, path):
+            assert path == str(evtx)
 
         def records_json(self):
             yield {"event_record_id": 1, "timestamp": iso(T), "data": json.dumps(logon("FS01", T, "bob", WS))}
@@ -168,29 +169,30 @@ def test_json_lines_and_evtx_files(tmp_path, monkeypatch, caplog):
             yield {"event_record_id": 3}
 
     monkeypatch.setitem(sys.modules, "evtx", types.SimpleNamespace(PyEvtxParser=Parser))
-    assert [c[3] for c in logons.read_file(evtx)] == ["CORP\\bob"]
+    left = {}
+    assert [c[3] for c in logons.read_file(evtx, left)] == ["CORP\\bob"] and left == {logons.UNREADABLE: 2}
 
     class Broken(Parser):
-        def records_json(self):
+        def __init__(self, path):
             raise RuntimeError("bad header")
-            yield
 
     monkeypatch.setitem(sys.modules, "evtx", types.SimpleNamespace(PyEvtxParser=Broken))
-    with pytest.raises(SourceError, match="not a readable .evtx file"):
-        logons.read_file(evtx)
+    with pytest.raises(Unreadable, match="not a readable .evtx file"):
+        logons.read_file(evtx, {})
 
     class Empty(Parser):
         def records_json(self):
             return iter(())
 
     monkeypatch.setitem(sys.modules, "evtx", types.SimpleNamespace(PyEvtxParser=Empty))
-    caplog.set_level(logging.WARNING)
-    assert logons.read_file(evtx) == []
-    assert "no event records could be read" in caplog.text
+    with pytest.raises(Unreadable, match="no event in it can be read"):
+        logons.read_file(evtx, {})
+    evtx.write_bytes(logons.MAGIC + bytes(16) + b"\1" + bytes(4071))       # its next event is its first: a cleared log
+    assert logons.read_file(evtx, {}) == []
     other = tmp_path / "notes.txt"
     other.write_text('{"Event": 1}\n')
-    with pytest.raises(SourceError, match="not a Windows event log"):
-        logons.read_file(other)
+    with pytest.raises(Unreadable, match="not a Windows event log"):
+        logons.read_file(other, {})
 
 
 def test_the_real_evtx_library_reads_what_it_can():
@@ -199,7 +201,8 @@ def test_the_real_evtx_library_reads_what_it_can():
     with tempfile.NamedTemporaryFile(suffix=".evtx") as fh:
         fh.write(logons.MAGIC + bytes(8192))                 # a header and nothing readable
         fh.flush()
-        assert logons.read_file(fh.name) == []
+        with pytest.raises(Unreadable, match="no event in it can be read"):
+            logons.read_file(fh.name, {})
 
 
 # ---- a case ----------------------------------------------------------------------------------
