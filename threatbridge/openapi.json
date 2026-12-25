@@ -955,7 +955,7 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/Edge"
+         "$ref": "#/components/schemas/EdgeAlone"
         }
        }
       }
@@ -1001,7 +1001,7 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/Edge"
+         "$ref": "#/components/schemas/EdgeAlone"
         }
        }
       }
@@ -2645,11 +2645,17 @@
      "421": {
       "$ref": "#/components/responses/E421"
      },
+     "500": {
+      "$ref": "#/components/responses/E500"
+     },
      "501": {
       "$ref": "#/components/responses/E501"
      },
      "502": {
       "$ref": "#/components/responses/E502"
+     },
+     "503": {
+      "$ref": "#/components/responses/E503"
      }
     }
    }
@@ -2830,6 +2836,16 @@
    },
    "E502": {
     "description": "Elasticsearch or SOC failed or answered unexpectedly",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   },
+   "E503": {
+    "description": "limits.pcaps packet downloads are under way: try again when one is done",
     "content": {
      "application/json": {
       "schema": {
@@ -3149,11 +3165,19 @@
        }
       ],
       "end": "2024-05-01T12:10:00.000Z",
+      "incomplete": [],
       "seconds": 5,
       "start": "2024-05-01T12:00:00.000Z"
      }
     ],
     "properties": {
+     "incomplete": {
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "start": {
       "anyOf": [
        {
@@ -3198,6 +3222,7 @@
      }
     },
     "required": [
+     "incomplete",
      "start",
      "end",
      "seconds",
@@ -4186,9 +4211,130 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
      }
     },
     "required": [
+     "source",
+     "target",
+     "count",
+     "first_seen",
+     "last_seen",
+     "bytes",
+     "ports",
+     "protocols"
+    ],
+    "type": "object"
+   },
+   "EdgeAlone": {
+    "additionalProperties": false,
+    "properties": {
+     "incomplete": {
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "source": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "count": {
+      "description": "its flows; 0 for none",
+      "type": "integer"
+     },
+     "first_seen": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when the first of them started; null for no flows"
+     },
+     "last_seen": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when the last of them started"
+     },
+     "open_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the first moment of the time asked for at which one of its flows was open; later than first_seen when that flow was open already"
+     },
+     "open_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the last such moment"
+     },
+     "bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the bytes of its flows, both ways; null when none of them says"
+     },
+     "ports": {
+      "description": "the most used destination ports, up to 5",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     },
+     "protocols": {
+      "description": "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; case files are identified from the payload, then by well-known port",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "incomplete",
      "source",
      "target",
      "count",
@@ -4281,6 +4427,13 @@
      },
      "protocols": {
       "description": "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; case files are identified from the payload, then by well-known port",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
       "items": {
        "type": "string"
       },
@@ -4390,6 +4543,13 @@
    "EdgesOver": {
     "additionalProperties": false,
     "properties": {
+     "incomplete": {
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "edges": {
       "description": "one per connection sent, in that order",
       "items": {
@@ -4399,6 +4559,7 @@
      }
     },
     "required": [
+     "incomplete",
      "edges"
     ],
     "type": "object"
@@ -5328,6 +5489,10 @@
       },
       "type": "array"
      },
+     "sensor": {
+      "description": "Security Onion: the sensor that recorded it",
+      "type": "string"
+     },
      "id": {
       "description": "Security Onion: the connection log's Elasticsearch ID, for POST /api/pcap",
       "type": "string"
@@ -5498,6 +5663,7 @@
         "state": null
        }
       ],
+      "incomplete": [],
       "offset": 0,
       "src": "10.0.0.5",
       "start": "2024-05-01T12:10:00.000Z",
@@ -5505,6 +5671,13 @@
      }
     ],
     "properties": {
+     "incomplete": {
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "src": {
       "type": "string"
      },
@@ -5534,6 +5707,7 @@
      }
     },
     "required": [
+     "incomplete",
      "src",
      "dst",
      "start",
@@ -6172,6 +6346,13 @@
       },
       "type": "array"
      },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "status": {
       "const": "kept",
       "type": "string"
@@ -6331,6 +6512,10 @@
      "clocks": {
       "description": "sources in the case's list of clocks",
       "type": "integer"
+     },
+     "pcaps": {
+      "description": "packet downloads at once, whoever asked for them; a 503 for one more",
+      "type": "integer"
      }
     },
     "required": [
@@ -6357,7 +6542,8 @@
      "changes",
      "body",
      "unread",
-     "clocks"
+     "clocks",
+     "pcaps"
     ],
     "type": "object"
    },
@@ -6443,6 +6629,13 @@
      },
      "protocols": {
       "description": "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; case files are identified from the payload, then by well-known port",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
       "items": {
        "type": "string"
       },
@@ -6914,6 +7107,13 @@
       },
       "type": "array"
      },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "classes": {
       "items": {
        "type": "string"
@@ -7103,6 +7303,13 @@
      "target": {
       "description": "edge: the responder; contacts: the address, network or domain name",
       "type": "string"
+     },
+     "incomplete": {
+      "description": "what its answer lacked, if anything (neighbors.incomplete)",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
      },
      "anchor": {
       "anyOf": [
@@ -7440,6 +7647,7 @@
       "direction": "in",
       "distinct_peers": 2,
       "end": "2024-05-01T13:00:00.000Z",
+      "incomplete": [],
       "ip": "10.0.0.9",
       "nothing": null,
       "order": "top",
@@ -7469,6 +7677,13 @@
      }
     ],
     "properties": {
+     "incomplete": {
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "ip": {
       "type": "string"
      },
@@ -7523,10 +7738,10 @@
         "type": "null"
        }
       ],
-      "description": "null: Elasticsearch's estimate is unavailable"
+      "description": "Elasticsearch: an estimate where every peer isn't counted; null: it gave none"
      },
      "truncated": {
-      "description": "the scan of every peer stopped at rare_scan_cap of them, so the bottom or bytes list may be incomplete",
+      "description": "others may belong on the list. With order bottom or bytes: the scan of every peer stopped at rare_scan_cap of them. With order top: Elasticsearch did not name every peer that may have more flows than the last one listed",
       "type": "boolean"
      },
      "unknown_bytes": {
@@ -7553,6 +7768,7 @@
      }
     },
     "required": [
+     "incomplete",
      "ip",
      "direction",
      "time",
@@ -8116,6 +8332,13 @@
       },
       "type": "array"
      },
+     "sensors": {
+      "description": "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "ordinary": {
       "anyOf": [
        {
@@ -8206,6 +8429,7 @@
     "examples": [
      {
       "end": null,
+      "incomplete": [],
       "protocols": [
        {
         "flows": 4,
@@ -8222,6 +8446,13 @@
      }
     ],
     "properties": {
+     "incomplete": {
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "start": {
       "anyOf": [
        {
@@ -8255,6 +8486,7 @@
      }
     },
     "required": [
+     "incomplete",
      "start",
      "end",
      "protocols"

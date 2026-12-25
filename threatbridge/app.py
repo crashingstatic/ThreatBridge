@@ -29,7 +29,7 @@ from .query import (DIRECTIONS, ORDERS, ValidationError, clip, default_time, fmt
                     parse_es_id, parse_exclude, parse_ip, parse_network, parse_order, parse_time, parse_time_side,
                     parse_window, soc_host_query, soc_pivot_query, soc_url, time_range)
 from .sessions import Conflict, NotFound, SessionStore
-from .soc import SocClient
+from .soc import Busy, Slots, SocClient
 
 log = logging.getLogger("threatbridge")
 API_VERSION = 2   # D20: goes up only when something is removed or changes meaning
@@ -49,6 +49,7 @@ BIN_WIDTHS = (1, 5, 10, 30, 60, 300, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3
 MAX_CONTACTS = 1000  # inside hosts listed as having talked to an address (ATK-11)
 MAX_FLAGGED = 10_000   # beacons, and pairs with long flows, listed at once (ATK-12)
 MAX_MACHINES = 5000  # hosts asked about at once (ING-9)
+MAX_PCAPS = 2        # packet downloads at once: each holds a thread for as long as the sensor takes (D58)
 
 
 class _Body:
@@ -96,6 +97,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
                                           answers=getattr(backend, "dns_answers", None))
     if soc is None and cfg.backend == "elastic" and cfg.soc_client_id and cfg.soc_client_secret:
         soc = SocClient(cfg)
+    downloads = Slots(os.path.dirname(os.path.abspath(compromised.store.path)), MAX_PCAPS)       # all workers use that folder
 
     max_window = parse_window(cfg.max_window)
     flags = filters.flag_limits(cfg)       # also checks TB_LONG_CONNECTION
@@ -113,6 +115,10 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     def excludes_body(**extra):
         added = excludes.view()
         return jsonify(entries=list(added), added=added, resolved=resolver.describe(list(added)), **extra)
+
+    def found_so_far(**fields):
+        """An answer about flows, with what it lacks if Security Onion could search only part of them (D58)."""
+        return jsonify(**fields, incomplete=work.current().missing)
 
     def analyst():
         return history.analyst(request.environ)
@@ -305,7 +311,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     def _conflict(e):
         return jsonify(error=str(e), there=e.there), 409
 
-    for error, status in ((ValidationError, 400), (NotFound, 404), (NotSupported, 501)):
+    for error, status in ((ValidationError, 400), (NotFound, 404), (NotSupported, 501), (Busy, 503)):
         app.register_error_handler(error, lambda e, status=status: (jsonify(error=str(e)), status))
 
     @app.errorhandler(work.Unwanted)
@@ -350,7 +356,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
               "within": MAX_WITHIN, "export_flows": MAX_EXPORT, "marks": compromised_mod.MAX_MARKS,
               "note": compromised_mod.MAX_NOTE, "saved_maps": sessions_mod.MAX_SESSIONS,
               "map_bytes": sessions_mod.MAX_BYTES, "map_name": sessions_mod.MAX_NAME, "contacts": MAX_CONTACTS,
-              "excludes": MAX_EXCLUDES, "changes": history.MAX_CHANGES, "body": MAX_BODY, "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD, "clocks": MAX_CLOCKS}
+              "excludes": MAX_EXCLUDES, "changes": history.MAX_CHANGES, "body": MAX_BODY, "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD, "clocks": MAX_CLOCKS,
+              "pcaps": MAX_PCAPS}
 
     @app.get("/api/config")
     def api_config():
@@ -379,7 +386,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         """How many flows carry each protocol in the time range, of those that pass the filters
         (D20); most first."""
         start, end, counts = backend.protocols(*range_arg(), scope_arg())
-        return jsonify(start=start and fmt_time(start), end=end and fmt_time(end), protocols=[
+        return found_so_far(start=start and fmt_time(start), end=end and fmt_time(end), protocols=[
             {"protocol": p, "name": protocols.display_name(p), "flows": n}
             for p, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))])
 
@@ -413,7 +420,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
                if start <= end and not res["peers"] else None)
         inside = Networks(internal_nets)
         peers = [dict(p, outside=p["peer"] not in inside) for p in res["peers"]]
-        return jsonify(ip=ip, direction=direction, time=side, order=order, anchor=fmt_time(anchor),
+        return found_so_far(ip=ip, direction=direction, time=side, order=order, anchor=fmt_time(anchor),
                        start=fmt_time(start), end=fmt_time(end), **{"unknown_bytes": None, **res, "peers": peers}, nothing=why)
 
     @app.route("/api/contacts", methods=["GET", "POST"])
@@ -509,8 +516,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
                if start <= end else {"total": 0, "flows": []})
         for f in res["flows"]:     # Security Onion's flows may carry the one Zeek recorded
             f.setdefault("community_id", community_id(src, dst, f.get("proto"), f.get("sport"), f.get("dport")))
-        return jsonify(src=src, dst=dst, start=fmt_time(start), end=fmt_time(end), offset=offset,
-                       **res)
+        return found_so_far(src=src, dst=dst, start=fmt_time(start), end=fmt_time(end), offset=offset, **res)
 
     @app.route("/api/edge", methods=["GET", "POST"])
     def api_edge():
@@ -520,8 +526,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         src, dst = parse_ip(a.get("src")), parse_ip(a.get("dst"))
         start, end = clip(*from_to_args("start of the first flow"), range_arg())
         if start > end:
-            return jsonify(source=src, target=dst, **NO_FLOWS)
-        return jsonify(**backend.edge(src, dst, start, end, scope_arg()))
+            return found_so_far(source=src, target=dst, **NO_FLOWS)
+        return found_so_far(**backend.edge(src, dst, start, end, scope_arg()))
 
     @app.post("/api/edges")
     def api_edges():
@@ -532,14 +538,14 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             start, end = clip(lo, hi, range_arg())
             one = backend.edge(src, dst, start, end, scope_arg()) if start <= end else NO_FLOWS
             found.append({**one, "source": src, "target": dst, "from": fmt_time(lo), "to": fmt_time(hi)})
-        return jsonify(edges=found)
+        return found_so_far(edges=found)
 
     @app.post("/api/activity")
     def api_activity():
         """When each drawn connection was active: how many of its flows were open in each stretch of time (D47)."""
         edges, most = edges_arg(), max(2, min(int_arg("bins", 120), MAX_BINS))
         if not edges:
-            return jsonify(start=None, end=None, seconds=None, connections=[])
+            return found_so_far(start=None, end=None, seconds=None, connections=[])
         withins = [within_arg(e) for e in json_body()["edges"]]
         if sum(len(w or ()) for w in withins) > MAX_WITHIN:
             raise ValidationError(f"within is at most {MAX_WITHIN} times in all")
@@ -551,10 +557,10 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         origin = lo // width * width
         count = int((hi - origin) // width) + 1
         found = backend.activity(edges, origin, width, count, scope_arg())
-        return jsonify(start=fmt_time(datetime.fromtimestamp(origin, timezone.utc)),
-                       end=fmt_time(datetime.fromtimestamp(origin + count * width, timezone.utc)), seconds=width,
-                       connections=[{"source": e[0], "target": e[1], "active": [[i, n] for i, n in sorted(active.items())]}
-                                    for e, active in zip(edges, found)])
+        return found_so_far(start=fmt_time(datetime.fromtimestamp(origin, timezone.utc)),
+                            end=fmt_time(datetime.fromtimestamp(origin + count * width, timezone.utc)), seconds=width,
+                            connections=[{"source": e[0], "target": e[1], "active": [[i, n] for i, n in sorted(active.items())]}
+                                         for e, active in zip(edges, found)])
 
     @app.get("/api/filter")
     def api_filter():
@@ -701,10 +707,17 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         if not (isinstance(body.get("time"), str) and body["time"].strip()):
             raise ValidationError("time (the flow's start) is required")
         when = fmt_time(parse_time(body["time"]))
-        chunks = soc.pcap(doc_id, when)
-        changes.add(analyst(), "pcap", f"{doc_id}, a flow of {when}")
-        return Response(chunks, mimetype="application/vnd.tcpdump.pcap", headers={
+        slot = downloads.take()
+        try:
+            chunks = soc.pcap(doc_id, when)
+            changes.add(analyst(), "pcap", f"{doc_id}, a flow of {when}")
+        except BaseException:
+            slot.close()
+            raise
+        resp = Response(chunks, mimetype="application/vnd.tcpdump.pcap", headers={
             "Content-Disposition": f'attachment; filename="threatbridge-{doc_id}.pcap"'})
+        resp.call_on_close(slot.close)
+        return resp
 
     @app.get("/api/pivot")
     def api_pivot():

@@ -280,8 +280,12 @@ try {
   await clickMap(page);
   await waitStatus(/WARNING/);
   assert.equal(await status(), "10.0.0.5: showing top 5, 2024-04-30T12:00:00.000Z → 2024-05-01T12:00:00.000Z" +
-                               " — WARNING: scan hit the peer cap; the list may be incomplete");
+                               " — WARNING: other hosts may have more connections than the last of these");
   assert.ok(await statusIs("warn"));
+  await page.selectOption("#order", "bottom");
+  await clickMap(page);
+  await waitStatus(/rarest 5, .* — WARNING: scan hit the peer cap; the list may be incomplete$/);
+  await page.selectOption("#order", "top");
   await page.unroute("**/api/neighbors?*");
   await page.route("**/api/neighbors?*", (route) => route.fulfill(
     { status: 502, contentType: "text/html", body: "<html><body>Bad gateway</body></html>" }));

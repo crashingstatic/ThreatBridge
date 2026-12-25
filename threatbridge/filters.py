@@ -29,7 +29,7 @@ from typing import NamedTuple
 
 from . import protocols
 from .model import STATES
-from .query import ValidationError, bytes_each_way, parse_time, parse_window, refused_records
+from .query import ValidationError, bytes_each_way, es_network, parse_time, parse_window, refused_records
 
 MAX_LENGTH = 500      # characters in one expression
 MAX_FILTERS = 20      # expressions applied at once
@@ -593,7 +593,7 @@ def to_es(core, cfg):
     if kind == "proto":
         return {"term": {cfg.f_proto: core[1]}}
     if kind == "net":
-        return {"term": {cfg.f_src if core[1] == "src" else cfg.f_dst: str(core[2])}}
+        return es_network(cfg.f_src if core[1] == "src" else cfg.f_dst, core[2])
     _, field, lo, lo_open, hi, hi_open = core
     if field in ("packets", "bytes"):       # both directions' counts, added up
         fields = cfg.f_packets if field == "packets" else cfg.f_bytes

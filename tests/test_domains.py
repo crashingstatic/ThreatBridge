@@ -4,6 +4,7 @@ import time
 import pytest
 
 from evidence import SYN, dns_answer, load, tcp, udp, write_pcap
+from elastic import Says
 from threatbridge.app import create_app
 from threatbridge.backends import BackendError, ElasticBackend
 from threatbridge.config import Config
@@ -104,7 +105,7 @@ def test_a_backend_that_cannot_answer_is_reported_not_fatal():
     assert r.expand(["10.0.0.1", "evil.test"]) == ["10.0.0.1"]
 
 
-class DnsES:
+class DnsES(Says):
     """Answers the DNS-records query with `ips` for evil.test, and any other search with one peer."""
 
     def __init__(self, ips):

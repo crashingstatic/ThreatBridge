@@ -7,6 +7,7 @@ import pytest
 
 import evidence
 from rawbytes import ACK, RST, SYN, ethernet, pcap, session, tcp, udp
+from elastic import Says
 from threatbridge import filters, sources
 from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend, ElasticBackend, Scope
@@ -137,6 +138,7 @@ def test_a_refused_connection_in_a_zeek_log(tmp_path):
 
 def test_security_onion_shows_refused_connections_when_asked(monkeypatch):
     backend, sent = ElasticBackend(Config()), []
+    backend.session = Says()
     hit = {"fields": {"@timestamp": ["2024-05-01T12:00:00Z"], "connection.state": ["REJ"]}}
     monkeypatch.setattr(backend, "_post", lambda body: sent.append(body) or {"hits": {"hits": [hit], "total": {"value": 1}}})
     t = parse_time("2024-05-01T12:00:00Z")

@@ -84,10 +84,11 @@ class DomainResolver:
             return
         try:
             found, error = self.answers(stale), None
-        except RuntimeError as e:   # e.g. BackendError: Elasticsearch unreachable
-            found, error = {}, str(e)
+        except RuntimeError as e:   # e.g. BackendError: Elasticsearch unreachable. NotAll has some of them.
+            found, error = getattr(e, "found", {}), str(e)
         for e in stale:
-            ips = self._capture_cache.get(e, (None, []))[1] if error else sorted(found.get(e, {}), key=ip_key)
+            ips = set(found.get(e, {})) | set(self._capture_cache.get(e, (None, []))[1] if error else ())
+            ips = sorted(ips, key=ip_key)
             self._capture_cache[e] = (now, ips, error)
 
     def describe(self, entries):

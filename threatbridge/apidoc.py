@@ -97,6 +97,7 @@ class Limits(Shape):
     body: int = Field(description="bytes in a request; a 413 if there are more")
     unread: int = Field(description="entries in the case's list of evidence that wasn't read")
     clocks: int = Field(description="sources in the case's list of clocks")
+    pcaps: int = Field(description="packet downloads at once, whoever asked for them; a 503 for one more")
 
 
 class FilterField(Shape):
@@ -244,9 +245,15 @@ class ProtocolCount(Shape):
     flows: int
 
 
-class ProtocolCounts(Shape):
+class Answer(Shape):
+    incomplete: list[str] = Field(description=(
+        "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); "
+        "always empty with the other backends"))
+
+
+class ProtocolCounts(Answer):
     model_config = example({"start": None, "end": None, "protocols": [
-        {"protocol": "smb", "name": "SMB", "flows": 4}, {"protocol": "ssl", "name": "TLS", "flows": 1}]})
+        {"protocol": "smb", "name": "SMB", "flows": 4}, {"protocol": "ssl", "name": "TLS", "flows": 1}], "incomplete": []})
     start: Optional[Time] = Field(description="the start of the range counted; null: open")
     end: Optional[Time] = Field(description="its end; null: open")
     protocols: list[ProtocolCount] = Field(description="most flows first")
@@ -262,6 +269,7 @@ OPEN_FROM = ("case backend: the first moment of the time asked for at which one 
              "first_seen when that flow was open already")
 OPEN_TO = "case backend: the last such moment"
 BYTES = "the bytes of its flows, both ways; null when none of them says"
+SENSORS = "Security Onion: the sensors that recorded them, at most 10. Each counts what it saw: a flow that two saw counts twice"
 
 
 class Peer(Shape):
@@ -274,6 +282,7 @@ class Peer(Shape):
     bytes: Optional[int] = Field(description=BYTES)
     ports: Ports
     protocols: Protocols
+    sensors: list[str] = Field(None, description=SENSORS)
     ordinary: Optional[bool] = Field(description=(
         "with direction in and order top, whether this client does what the host's other clients here do (D53), so that a map may "
         "draw them as one: not if it has under a quarter of the usual (median) connections, over ten times the usual bytes, a port "
@@ -347,7 +356,7 @@ class Nothing(Shape):
     other_way: int = Field(description="its peers in that time in the other direction, with the filters and the exclude list")
 
 
-class Neighbors(Shape):
+class Neighbors(Answer):
     model_config = example({
         "ip": "10.0.0.9", "direction": "in", "time": "before", "order": "top", "anchor": "2024-05-01T13:00:00.000Z",
         "start": "2024-04-30T13:00:00.000Z", "end": "2024-05-01T13:00:00.000Z",
@@ -355,7 +364,7 @@ class Neighbors(Shape):
                    "last_seen": "2024-05-01T12:10:00.000Z", "open_from": "2024-05-01T12:10:00.000Z",
                    "open_to": "2024-05-01T12:10:00.001Z", "bytes": 120, "ports": [445], "protocols": ["smb"],
                    "ordinary": True, "outside": False}],
-        "distinct_peers": 2, "truncated": False, "unknown_bytes": None, "nothing": None})
+        "distinct_peers": 2, "truncated": False, "unknown_bytes": None, "nothing": None, "incomplete": []})
     ip: str
     direction: Direction
     time: TimeSide = Field(description="whether the window is before or after the anchor")
@@ -364,9 +373,10 @@ class Neighbors(Shape):
     start: Time = Field(description="the window's start; after end when the window and the time range don't overlap")
     end: Time
     peers: list[Peer]
-    distinct_peers: Optional[int] = Field(description="null: Elasticsearch's estimate is unavailable")
+    distinct_peers: Optional[int] = Field(description="Elasticsearch: an estimate where every peer isn't counted; null: it gave none")
     truncated: bool = Field(description=(
-        "the scan of every peer stopped at rare_scan_cap of them, so the bottom or bytes list may be incomplete"))
+        "others may belong on the list. With order bottom or bytes: the scan of every peer stopped at rare_scan_cap of them. With "
+        "order top: Elasticsearch did not name every peer that may have more flows than the last one listed"))
     unknown_bytes: Optional[int] = Field(description=(
         "with order bytes, how many of the distinct peers have no byte counts in the evidence: they come last; else null"))
     nothing: Optional[Nothing] = Field(description=(
@@ -406,17 +416,18 @@ class Flow(Shape):
                     "listed only with a filter that says refused or denied")
     community_id: Optional[str] = Field(description=COMMUNITY_ID)
     accounts: list[AccountLabel] = Field(None, description="case backend: the accounts that made it (D28)")
+    sensor: str = Field(None, description="Security Onion: the sensor that recorded it")
     id: str = Field(None, description="Security Onion: the connection log's Elasticsearch ID, for POST /api/pcap")
     soc_pcap: str = Field(None, description="Security Onion: SOC's link that has the sensor extract the flow's packets")
 
 
-class Flows(Shape):
+class Flows(Answer):
     model_config = example({
         "src": "10.0.0.5", "dst": "10.0.0.9", "start": "2024-05-01T12:10:00.000Z",
         "end": "2024-05-01T12:10:00.000Z", "offset": 0, "total": 1,
         "flows": [{"start": "2024-05-01T12:10:00.000Z", "duration": 0.001, "sport": 50001, "dport": 445,
                    "proto": "tcp", "packets": 2, "bytes": 80, "bytes_sent": 40, "bytes_received": 40, "protocols": ["smb"], "state": None,
-                   "community_id": "1:8MBOhLc7pAkGPTFKiKHeNLwIK0Q="}]})
+                   "community_id": "1:8MBOhLc7pAkGPTFKiKHeNLwIK0Q="}], "incomplete": []})
     src: str
     dst: str
     start: Time
@@ -438,6 +449,11 @@ class Edge(Shape):
     bytes: Optional[int] = Field(description=BYTES)
     ports: Ports
     protocols: Protocols
+    sensors: list[str] = Field(None, description=SENSORS)
+
+
+class EdgeAlone(Edge, Answer):
+    pass
 
 
 class EdgeOver(Edge):
@@ -445,7 +461,7 @@ class EdgeOver(Edge):
     to: Time
 
 
-class EdgesOver(Shape):
+class EdgesOver(Answer):
     edges: list[EdgeOver] = Field(description="one per connection sent, in that order")
 
 
@@ -457,9 +473,9 @@ class ActiveEdge(Shape):
         "in it), stretches counted from 0; those without any are left out"))
 
 
-class Activity(Shape):
+class Activity(Answer):
     model_config = example({"start": "2024-05-01T12:00:00.000Z", "end": "2024-05-01T12:10:00.000Z", "seconds": 5,
-                            "connections": [{"source": "203.0.113.66", "target": "10.0.0.5", "active": [[0, 1], [61, 2]]}]})
+                            "connections": [{"source": "203.0.113.66", "target": "10.0.0.5", "active": [[0, 1], [61, 2]]}], "incomplete": []})
     start: Optional[Time] = Field(description="when stretch 0 starts; null for no connections")
     end: Optional[Time] = Field(description="when the last stretch ends")
     seconds: Optional[int] = Field(description="how long each stretch is")
@@ -974,6 +990,7 @@ class MapEdge(Shape):
     bytes: float = None
     ports: list[int] = None
     protocols: list[str] = None
+    sensors: list[str] = Field(None, description=SENSORS)
     classes: list[str] = None
     first_seen: str = None
     last_seen: str = None
@@ -1019,6 +1036,7 @@ class MapQuery(Shape):
     id: str = None
     source: str = None
     target: str = Field(None, description="edge: the responder; contacts: the address, network or domain name")
+    incomplete: list[str] = Field(None, description="what its answer lacked, if anything (neighbors.incomplete)")
     anchor: Optional[str] = None
     last: Optional[str] = None
     data: NodeData = None
@@ -1297,7 +1315,7 @@ ENDPOINTS = {
             "intervals [from, to] from POST /api/suspect (up to limits.within), to list only a kept "
             "connection's marked and suspect flows (case backend)")))}),
     "api_edge": Endpoint(
-        "One connection, as it would be drawn", Edge, EdgeQuery, errors=(400, 500, 502), description=(
+        "One connection, as it would be drawn", EdgeAlone, EdgeQuery, errors=(400, 500, 502), description=(
             "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and "
             "pass the filters. With none, count is 0 and the times null.")),
     "api_edges": Endpoint(
@@ -1316,7 +1334,7 @@ ENDPOINTS = {
             "to or from a. The time clause is left out with TB_PIVOT_TIME_CLAUSE=false.")),
     "api_pcap": Endpoint(
         "A Security Onion flow's packets, from its sensor through SOC",
-        (PCAP, {"type": "string", "contentMediaType": PCAP}), body=PcapRequest, errors=(400, 501, 502),
+        (PCAP, {"type": "string", "contentMediaType": PCAP}), body=PcapRequest, errors=(400, 500, 501, 502, 503),
         description=(
             "The PCAP file, as an attachment, extracted by the sensor that saw the flow, through SOC's "
             "Connect API. Needs a SOC API client (TB_SOC_CLIENT_ID, TB_SOC_CLIENT_SECRET; Security Onion "
@@ -1393,6 +1411,7 @@ ERRORS = {
           "downloads: Security Onion with a SOC API client)"),
     421: "local mode: the Host header names an address this server doesn't answer to (TB_ALLOWED_HOSTS)",
     502: "Elasticsearch or SOC failed or answered unexpectedly",
+    503: "limits.pcaps packet downloads are under way: try again when one is done",
 }
 
 LOCAL_ERRORS = {401, 421}   # local mode's login and Host check (D23) answer any request

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import requests
 
+from elastic import Answer, Says
 from threatbridge import backends, filters, protocols
 from threatbridge import query as q
 from threatbridge.app import create_app
@@ -15,19 +16,12 @@ from threatbridge.excludes import ExcludeStore
 
 T0 = datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc)
 T1 = T0 + timedelta(hours=1)
+PLAIN = Config(f_sensor="", f_uid="")        # what is asked of an index that doesn't say which fields it has
 
 
 # ---- fake Elasticsearch sessions ----------------------------------------------------------
 
-class FakeResp:
-    def __init__(self, body, status_code=200):
-        self._body, self.status_code = body, status_code
-
-    def json(self):
-        return self._body
-
-
-class FakeES:
+class FakeES(Says):
     """Serves composite pages over `counts`, then a details terms agg."""
 
     def __init__(self, counts):
@@ -44,17 +38,17 @@ class FakeES:
             body = {"buckets": [{"key": {"peer": p}, "doc_count": c} for p, c in page]}
             if page:
                 body["after_key"] = {"idx": start + len(page)}
-            return FakeResp({"aggregations": {"scan": body}})
+            return Answer({"aggregations": {"scan": body}})
         wanted = next(f["terms"] for f in json["query"]["bool"]["filter"]
                       if "terms" in f and "source.ip" in f["terms"])["source.ip"]
         d = dict(self.counts)
-        return FakeResp({"aggregations": {"peers": {"buckets": [
+        return Answer({"aggregations": {"peers": {"buckets": [
             {"key": p, "doc_count": d[p], "first_seen": {"value_as_string": "a"},
              "last_seen": {"value_as_string": "b"}, "ports": {"buckets": [{"key": 443}]}}
             for p in wanted]}}})
 
 
-class EmptyES:
+class EmptyES(Says):
     """Finds no peer; answers the question why (D48) with `found`."""
 
     def __init__(self, found=None):
@@ -63,26 +57,26 @@ class EmptyES:
     def post(self, url, json, timeout, params):
         self.calls.append(json)
         if "seen" not in json["aggs"]:
-            return FakeResp({"aggregations": {"peers": {"buckets": []}, "distinct": {"value": 0}, "scan": {"buckets": []}}})
-        return FakeResp({"aggregations": self.found} if self.found else {}, 200 if self.found else 503)
+            return Answer({"aggregations": {"peers": {"buckets": []}, "distinct": {"value": 0}, "scan": {"buckets": []}}})
+        return Answer({"aggregations": self.found} if self.found else {}, 200 if self.found else 503)
 
 
-class FlowsES:
+class FlowsES(Says):
     def __init__(self, hits, total):
         self.body = {"hits": {"total": {"value": total}, "hits": [{"fields": h} for h in hits]}}
 
     def post(self, url, json, timeout, params):
-        return FakeResp(self.body)
+        return Answer(self.body)
 
 
-class OddES:
+class OddES(Says):
     """A session whose answer is not what Elasticsearch normally sends."""
 
     def __init__(self, body=None, text="<html>proxy login</html>"):
         self.body, self.text = body, text
 
     def post(self, url, json, timeout, params):
-        resp = FakeResp(self.body)
+        resp = Answer(self.body)
         if self.body is None:
             def bad_json():
                 raise ValueError("Expecting value: line 1 column 1 (char 0)")
@@ -90,7 +84,7 @@ class OddES:
         return resp
 
 
-class RecordingES:
+class RecordingES(Says):
     """Records requests; answers with `body` (or raises `error`)."""
 
     def __init__(self, body=None, status=200, error=None):
@@ -100,7 +94,7 @@ class RecordingES:
         self.calls.append({"url": url, "json": json, "timeout": timeout, "params": params})
         if self.error:
             raise self.error
-        resp = FakeResp(self.body)
+        resp = Answer(self.body)
         resp.status_code = self.status
         return resp
 
@@ -143,14 +137,15 @@ def test_elastic_top_peers():
     assert res == {"peers": [
         {"peer": "10.0.0.7", "count": 9, "first_seen": "2024-05-01T12:00:00.000Z",
          "last_seen": "2024-05-01T12:30:00.000Z", "bytes": 1234, "ports": [443, 80],
-         "protocols": ["gssapi", "icmp", "krb", "ntlm", "smb", "unknown"], "ordinary": True},
+         "protocols": ["gssapi", "icmp", "krb", "ntlm", "smb", "unknown"], "sensors": [], "ordinary": True},
         {"peer": "10.0.0.8", "count": 1, "first_seen": None, "last_seen": None, "bytes": None, "ports": [],
-         "protocols": ["icmp"], "ordinary": False}],
-        "distinct_peers": 42, "truncated": False}
-    [call] = es.calls
-    assert call["url"] == "https://es.example:9200/logs-zeek-*/_search"
-    assert (call["timeout"], call["params"]) == (7, {"ignore_unavailable": "true"})
-    assert call["json"] == q.es_top_body(be.cfg, "10.0.0.5", "in", T0, T1, 2, [])
+         "protocols": ["icmp"], "sensors": [], "ordinary": False}],
+        "distinct_peers": 2, "truncated": False}
+    first, details = es.calls
+    assert {c["url"] for c in es.calls} == {"https://es.example:9200/logs-zeek-*/_search"}
+    assert (first["timeout"], first["params"]) == (7, {"ignore_unavailable": "true"})
+    assert first["json"] == q.es_top_body(PLAIN, "10.0.0.5", "in", T0, T1, 1000, [])
+    assert details["json"] == q.es_details_body(PLAIN, "10.0.0.5", "in", T0, T1, ["10.0.0.7", "10.0.0.8"], [], None, 50)
 
 
 def test_elastic_activity_asks_for_so_many_connections_at_a_time():
@@ -195,9 +190,9 @@ def test_elastic_judges_clients_by_more_ports_than_it_shows():
     r = be.neighbors("10.9.9.9", "in", T0, T1, 50, "top", [])
     assert [p["peer"] for p in r["peers"] if not p["ordinary"]] == ["10.0.1.30", "10.0.1.31"]
     assert r["peers"][20]["ports"] == [53, 88, 135, 389, 445]
-    size = lambda way: q.es_top_body(be.cfg, "10.9.9.9", way, T0, T1, 50, [])["aggs"]["peers"]["aggs"]["ports"]["terms"]["size"]   # noqa: E731,E501
-    assert (size("in"), size("out")) == (50, 5)
     assert {p["ordinary"] for p in be.neighbors("10.9.9.9", "out", T0, T1, 50, "top", [])["peers"]} == {None}
+    sizes = [c["json"]["aggs"]["peers"]["aggs"]["ports"]["terms"]["size"] for c in es.calls if "aggs" in c["json"]["aggs"]["peers"]]
+    assert sizes == [50, 5]
 
 
 def test_elastic_by_volume_sums_every_peer():
@@ -218,7 +213,7 @@ def test_elastic_by_volume_sums_every_peer():
     plain = q.es_scan_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.200.0.0/16"], 1000)
     assert first["aggs"]["scan"].pop("aggs") == sums and first == plain
     assert second["aggs"]["scan"]["composite"]["after"] == {"peer": "10.0.0.8"}
-    assert details == q.es_details_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.0.0.8", "10.0.0.5"], ["10.200.0.0/16"])
+    assert details == q.es_details_body(PLAIN, "10.9.9.9", "in", T0, T1, ["10.0.0.8", "10.0.0.5"], ["10.200.0.0/16"])
     # At the cap it says so; without byte fields every peer's bytes are unknown, and the most connections come first.
     be = ElasticBackend(Config(rare_scan_cap=2, f_bytes=[]))
     be.session = SequenceES([page([("10.0.0.7", 3, None, None), ("10.0.0.8", 9, None, None)], "10.0.0.8"),
@@ -241,7 +236,7 @@ def test_rarest_asks_about_the_right_host_and_direction():
     first, more, details = be.session.calls            # two scan pages (the second is empty)
     assert first == q.es_scan_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.200.0.0/16"], 1000)
     assert more == q.es_scan_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.200.0.0/16"], 1000, {"idx": 2})
-    assert details == q.es_details_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.0.0.8"], ["10.200.0.0/16"])
+    assert details == q.es_details_body(PLAIN, "10.9.9.9", "in", T0, T1, ["10.0.0.8"], ["10.200.0.0/16"])
 
 
 @pytest.mark.parametrize("order", ["top", "bottom", "bytes"])
@@ -376,7 +371,7 @@ def test_elastic_flows_request_and_limits():
     be = ElasticBackend(Config())
     be.session = es
     assert be.flows("10.0.0.1", "10.0.0.2", T0, T1, 9950, 50) == {"total": 0, "flows": []}   # last allowed page
-    assert es.calls[0]["json"] == q.es_flows_body(be.cfg, "10.0.0.1", "10.0.0.2", T0, T1, 9950, 50)
+    assert es.calls[0]["json"] == q.es_flows_body(PLAIN, "10.0.0.1", "10.0.0.2", T0, T1, 9950, 50)
 
 
 def test_elastic_flow_hits_with_parts_missing():

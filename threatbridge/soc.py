@@ -4,12 +4,15 @@ Needs a Security Onion Pro licence with the API feature (2.4.120 or later), Hydr
 an API client (SOC > Administration > API Clients) with events/read, jobs/read and jobs/write.
 SOC itself picks the sensor, ports and time window for the job, as its own PCAP action does.
 """
+import fcntl
+import os
 import re
 import time
 
 import requests
 
 from .backends import BackendError
+from .work import check
 
 TOKEN_MARGIN = 60   # seconds before a token's expiry to get a new one
 POLL_EVERY = 2.0    # seconds between looks at a pending job
@@ -24,13 +27,36 @@ class SocError(BackendError):
     pass
 
 
+class Busy(Exception):
+    """Too many packet downloads are under way."""
+
+
+class Slots:
+    """At most `n` downloads at once, whichever worker processes they are in: each holds one of `n` lock files,
+    which the system frees if its process dies. A download takes a thread that answers requests for as long as it lasts."""
+    def __init__(self, folder, n):
+        self.paths = [os.path.join(folder, f".pcap-{i}.lock") for i in range(n)]
+
+    def take(self):
+        """The open file that holds a slot; close it when done. Busy if all are taken."""
+        for path in self.paths:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fh = open(path, "a")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fh
+            except BlockingIOError:
+                fh.close()
+        raise Busy(f"{len(self.paths)} packet downloads are under way: try again when one is done")
+
+
 class SocClient:
     def __init__(self, cfg, session=None, clock=time.monotonic, sleep=time.sleep):
         self.url = cfg.soc_url.rstrip("/")
         self.client = (cfg.soc_client_id, cfg.soc_client_secret)
         self.timeout, self.request_timeout = cfg.pcap_timeout, cfg.es_timeout
         self.session = session or requests.Session()
-        self.session.verify = cfg.soc_ca or cfg.es_ca or cfg.es_verify
+        self.session.verify = cfg.soc_ca or ((cfg.es_ca or True) if cfg.soc_verify else False)
         self.clock, self.sleep = clock, sleep
         self._token, self._expires = None, 0.0
 
@@ -74,6 +100,7 @@ class SocClient:
                 raise SocError(f"the sensor has not finished after {self.timeout} s; the job may "
                                f"still complete in SOC: {self.job_url(job_id)}")
             self.sleep(POLL_EVERY)
+            check()                                      # the analyst may have given up
 
     def _job(self, job_id):
         """The job as SOC describes it; {} if the answer is not a JSON object."""

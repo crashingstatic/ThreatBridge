@@ -28,7 +28,7 @@ label.button input { display: none; }
 /* Room for two lines, more go over the map: what it says never moves the map (D51). */
 #status-line { flex-basis: 100%; height: 2.8em; color: var(--muted); position: relative; z-index: 3; }
 #status-line > span { background: var(--panel); }
-#hidden-note { color: var(--warn); }
+#hidden-note, #incomplete, #strip-lacks, .warn { color: var(--warn); }
 #filter { width: 34ch; }
 /* An expression that can't be applied (D17). */
 #filter.invalid { background: #ffcdd2; color: #11151c; border-color: var(--error); }

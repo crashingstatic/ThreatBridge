@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 5 are done; batch 6 (item 59) is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 6 are done; batch 7 (item 64) is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -456,19 +456,25 @@ workflow signs a tag without running the tests (*read*).
 
 Checked against the tests' stand-in for Elasticsearch, not a real one.
 
-**59. Partial answers look complete (high, medium).** `backends.py:167`. Failed shards, a timeout, a missing index or a wrong field
+**59. Partial answers look complete (high, medium) — done, 2026-12-25.** `backends.py:167`. Failed shards, a timeout, a missing index or a wrong field
 name give a short or empty map with no warning.
+- *Done (D58, ING-15):* each answer says what it lacks, the setting that names nothing too, and the map, the flow list and the report show it.
+  Not yet seen on a real Security Onion.
 
-**60. "Top" peers are approximate (high, medium).** `query.py:214`. Across shards, 50 of 50 counts were wrong and the true first peer
+**60. "Top" peers are approximate (high, medium) — done, 2026-12-25.** `query.py:214`. Across shards, 50 of 50 counts were wrong and the true first peer
 was missing; the answer said it was complete. *Fix:* ask for more per shard, then ask again for exact counts of the peers shown.
 "Rarest" is exact already.
+- *Done (D58):* 1,000 per shard, then exact counts, then every peer where that isn't certain.
 
-**61. Three smaller mismatches (medium, small).** `::/0` also covers IPv4 (`filters.py:569`); pages can repeat or skip flows with equal
+**61. Three smaller mismatches (medium, small) — done, 2026-12-25.** `::/0` also covers IPv4 (`filters.py:569`); pages can repeat or skip flows with equal
 times (`query.py:245`); two sensors count a connection twice.
+- *Done (D58):* networks of one family, flows of the same time in one order, and a connection's sensors named, with that each counts it.
 
-**62. Turning off one certificate check turns off two (medium, small; *read*).** `soc.py:33`. *Fix:* a separate `TB_SOC_VERIFY`, on by default.
+**62. Turning off one certificate check turns off two (medium, small; *read*) — done, 2026-12-25.** `soc.py:33`. *Fix:* a separate `TB_SOC_VERIFY`, on by default.
+- *Done (D58).*
 
-**63. A packet download holds a request thread for up to 90 s (low, small; *read*).** `soc.py:40`.
+**63. A packet download holds a request thread for up to 90 s (low, small; *read*) — done, 2026-12-25.** `soc.py:40`.
+- *Done (D58):* two at once over all processes, and Cancel ends the wait.
 
 ---
 

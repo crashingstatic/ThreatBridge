@@ -960,16 +960,16 @@
   // marks narrow it to its marked and suspect flows (shown()). full.whole: it counts every flow
   // open from open_from to open_to, not only those of a path or a threat line.
   function edgeData(src, dst, direction, found) {
-    const { count, bytes, ports, protocols, first_seen, last_seen } = found;
+    const { count, bytes, ports, protocols, first_seen, last_seen, sensors } = found;
     // When its flows were open; Security Onion goes by when they started.
     const full = { count, bytes, ports, protocols, first_seen, last_seen,
                    open_from: found.open_from || first_seen, open_to: found.open_to || last_seen,
-                   whole: found.whole !== false };
+                   sensors: sensors || [], whole: found.whole !== false };
     return Object.assign({ id: `${src}->${dst}`, source: src, target: dst, direction, full }, shown(full));
   }
 
   function shown(d) {
-    return { count: d.count, bytes: d.bytes, ports: d.ports, protocols: d.protocols, first_seen: d.first_seen,
+    return { count: d.count, bytes: d.bytes, ports: d.ports, protocols: d.protocols, sensors: d.sensors || [], first_seen: d.first_seen,
              last_seen: d.last_seen, open_from: d.open_from, open_to: d.open_to, logBytes: Math.log10((d.bytes || 0) + 1),
              label: `${d.count}${d.ports.length ? " · " + d.ports.join(",") : ""}` };
   }
@@ -991,7 +991,7 @@
     } else if (!was.whole || !inside(now, was.open_from, was.open_to)) {
       const least = (k) => [was[k], now[k]].sort()[0], most = (k) => [was[k], now[k]].sort()[1];
       const both = (k) => [...new Set([...was[k], ...now[k]])];
-      const full = { count: Math.max(was.count, now.count), bytes: Math.max(was.bytes || 0, now.bytes || 0) || null, ports: both("ports"), protocols: both("protocols"),
+      const full = { count: Math.max(was.count, now.count), bytes: Math.max(was.bytes || 0, now.bytes || 0) || null, ports: both("ports"), protocols: both("protocols"), sensors: both("sensors"),
                      first_seen: least("first_seen"), last_seen: most("last_seen"),
                      open_from: least("open_from"), open_to: most("open_to"), whole: false };
       e.removeData("kept");
@@ -1008,6 +1008,8 @@
     toWiden.clear();
     if (edges.empty()) return;
     const r = await askMap("/api/edges", new URLSearchParams(), null, { edges: drawn(edges) });
+    if (r.incomplete.length && queries.length) queries[queries.length - 1].incomplete = r.incomplete;
+    tellIncomplete();
     cy.batch(() => {
       for (const found of r.edges) {
         const e = cy.getElementById(`${found.source}->${found.target}`);
@@ -1145,10 +1147,21 @@
     }
   }
 
+  // What the answers lack that the map was made from (D58): said for as long as it is on screen.
+  const lacking = () => [...new Set(queries.flatMap((q) => q.incomplete || []))];
+  const incompleteText = (what, lacks) => (lacks && lacks.length ? `${what} may be incomplete: ${lacks.join("; ")}.` : "");
+  function tellIncomplete() {
+    const lacks = lacking();
+    $("incomplete").textContent = incompleteText("The map", lacks);
+    $("strip-lacks").textContent = incompleteText("The bars", (list.lacks || []).filter((text) => !lacks.includes(text)));
+  }
+
   // Put a query's answer on the map.
   const answered = new WeakMap();        // what the queries drawn were answered, for the report (D31)
   function draw(q, r) {
     answered.set(q, r);
+    if (r && r.incomplete && r.incomplete.length) q.incomplete = r.incomplete; else delete q.incomplete;
+    tellIncomplete();
     if (q.op === "routes") { showRoutes(r); return; }
     cy.batch(() => {
       switch (q.op) {
@@ -1204,7 +1217,8 @@
     return `${r.order === "bottom" ? "rarest" : "top"} ${r.peers.length}${r.order === "bytes" ? " by volume" : ""}` +
       (r.distinct_peers != null ? ` of ${r.distinct_peers} distinct peer(s)` : "") + `, ${r.start} → ${r.end}` +
       (r.unknown_bytes ? `, volume not known of ${r.unknown_bytes}` : "") +
-      (r.truncated ? " — WARNING: scan hit the peer cap; the list may be incomplete" : "");
+      (!r.truncated ? "" : r.order === "top" ? " — WARNING: other hosts may have more connections than the last of these"
+        : " — WARNING: scan hit the peer cap; the list may be incomplete");
   }
 
   // Why a search for a host's peers found nobody (D48). `when`: the time searched, as text.
@@ -1450,6 +1464,7 @@
       ["Source", e.data("source")], ["Destination", e.data("target")],
       ["Connections", e.data("count")], ["Bytes", bytesText(e.data("bytes"))], ["Top dst ports", (e.data("ports") || []).join(", ")],
       ["Protocols", e.data("protocols").map(protocolName).join(", ")],
+      ...(e.data("sensors").length ? [["Sensors", e.data("sensors").join(", ") + (e.data("sensors").length > 1 ? "; a flow that several saw counts once for each" : "")]] : []),
       ["First seen", e.data("first_seen")], ["Last seen", e.data("last_seen")],
     ];
     const beacon = flagged.beacons.get(e.id()), long = flagged.long.get(e.id());
@@ -1503,7 +1518,7 @@
             f.packets == null ? null : `${n(f.packets)} pkts`,
             f.bytes == null ? null : `${n(f.bytes)} B` + (f.bytes_sent == null || f.bytes_received == null ? ""
               : ` (${n(f.bytes_sent)} sent, ${n(f.bytes_received)} received)`),
-            f.state].filter((x) => x).join(" · ");
+            f.state, f.sensor].filter((x) => x).join(" · ");
   }
 
   function renderFlows(conn, r) {
@@ -1532,7 +1547,8 @@
       return li;
     }));
     keepFocus(section, () => {
-      section.replaceChildren(el("h3", { textContent: "Flows, oldest first" }), pager, list);
+      const lacks = incompleteText("The list", r.incomplete);
+      section.replaceChildren(el("h3", { textContent: "Flows, oldest first" }), ...(lacks ? [el("p", { className: "warn", textContent: lacks })] : []), pager, list);
       list.scrollTop = stay;             // a flow marked in the middle of it stays under the pointer
     });
   }
@@ -1894,6 +1910,7 @@
     const rows = list.all ? mine : mine.slice(0, LIST_SHOWN);
     const n = (v) => v.toLocaleString("en-US");
     tellSize(every.length);
+    tellIncomplete();
     $("strip-note").textContent = host ? `${group ? groupText(host) : shortName(host) || list.host}: ${n(mine.length)} of ${n(every.length)}` : n(every.length);
     $("strip-every").hidden = !host;
     $("strip-more").hidden = rows.length === mine.length;
@@ -1948,10 +1965,12 @@
     list.asked = what;
     try {
       const r = edges.length ? await askMap("/api/activity", new URLSearchParams(), "activity", { edges })
-        : { start: null, connections: [] };
+        : { start: null, connections: [], incomplete: [] };
       list.axis = r.start && { from: Date.parse(r.start) / 1000, step: r.seconds,
                                count: Math.round((Date.parse(r.end) - Date.parse(r.start)) / 1000 / r.seconds) };
       list.left = left;
+      list.lacks = r.incomplete;
+      tellIncomplete();
       list.active = new Map(r.connections.map((c) => [`${c.source}->${c.target}`, new Map(c.active)]));
       drawLanes();
     } catch (err) {
@@ -3370,7 +3389,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
         const order = `${{ bottom: "rarest", bytes: "most bytes" }[q.order] || "most connections"} first`;
         return [`${q.ip}: ${q.direction === "in" ? "inbound" : "outbound"}, ${(q.time || defaultTime(q.direction)) === "before" ? "past" : "future"}`,
                 q.window, span(r.start, r.end),
-                found && (r.peers.length ? `${found}, ${order}` : r.nothing && !r.nothing.seen ? "not in the evidence" : nobodyText(r, ""))];
+                found && (r.peers.length ? `${found}, ${order}${r.truncated ? "; others may belong here" : ""}` : r.nothing && !r.nothing.seen ? "not in the evidence" : nobodyText(r, ""))];
       }
       case "threatline": return [`Threat line through ${q.a} → ${q.b}`, q.window, span(q.from, q.to), r.nodes && `${r.nodes.length} host(s)`];
       case "routes": return [`Paths ${q.src} → ${q.dst}`, q.window,
@@ -3439,6 +3458,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       ...cy.nodes("[?clients]").map((n) => ({ text: `Drawn as one: ${groupText(n)} of ${host(n.data("host"))}` +
         `, which did what most of its clients did.` })),
       ...(ofOther() ? [{ text: "This map was made from other evidence than this report's." }] : []),
+      ...(lacking().length ? [{ text: incompleteText("The map", lacking()) }] : []),
       ...(hidden ? [{ text: `${hidden} connection(s) hidden: on no line in time to or from a marked host. ${withText(hiddenWith, excludes)}` }] : []),
       ...drawnCut.map((text) => ({ text }))] });
 
@@ -3653,6 +3673,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
                                                    direction: e.data("direction"), count: e.data("full").count,
                                                    ports: e.data("full").ports, protocols: e.data("full").protocols,
                                                    classes: kept(e) },
+                                                 e.data("full").sensors.length ? { sensors: e.data("full").sensors } : {},
                                                  pick(e.data("full"), EDGE_FIELDS), pick(e.data(), ["client"]),
                                                  e.data("full").whole ? {} : { partial: true })),
       view: { zoom: cy.zoom(), pan: cy.pan() },
@@ -3774,8 +3795,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const protocols = Array.isArray(e.protocols)
       ? [...new Set(e.protocols.filter((p) => isText(p) && p.length > 0 && p.length <= 40)
         .map((p) => PROTOCOL_ALIASES[p] || p))] : [];
+    const sensors = Array.isArray(e.sensors) ? [...new Set(e.sensors.filter(isText))] : [];
     const edge = mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out",
-                           Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols }),
+                           Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols, sensors }),
                            e.partial === true ? null : ["", "\uffff"]);
     if (typeof e.client === "boolean") edge.data("client", e.client);
     return edge;
@@ -3794,8 +3816,10 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   // connections as drawn.
   function savedQueries(doc) {
     if (doc.version !== 1 && Array.isArray(doc.queries)) {
+      const lacks = (q) => (Array.isArray(q.incomplete) ? q.incomplete.filter(isText) : []);
       return doc.queries.filter((q) => q && typeof q === "object" && isText(q.op) && (q.op !== "node" || isText(q.id)))
-        .map((q) => Object.assign(pick(q, QUERY_FIELDS), q.op === "node" ? { data: pick(q.data || {}, NODE_FIELDS) } : {}));
+        .map((q) => Object.assign(pick(q, QUERY_FIELDS), q.op === "node" ? { data: pick(q.data || {}, NODE_FIELDS) } : {},
+                                  lacks(q).length ? { incomplete: lacks(q) } : {}));
     }
     return [...hosts().map((n) => ({ op: "node", id: n.id(), data: pick(n.data(), NODE_FIELDS) })),
             ...links().map((e) => ({ op: "edge", source: e.data("source"), target: e.data("target"),

@@ -47,6 +47,7 @@ class Work:
 
     def __init__(self, connection=None, patient=False):
         self.connection, self.patient = connection, patient
+        self.missing = []               # what the answer lacks, as text (D58)
         self.started = self._look_at = time.monotonic()
         self._gone = False
 
@@ -115,6 +116,13 @@ def doing(work):
         yield work
     finally:
         _doing.work = before
+
+
+def lacks(what):
+    """The answer this thread is working out lacks something: say so with it."""
+    work = current()
+    if work is not None and what not in work.missing:
+        work.missing.append(what)
 
 
 def check():

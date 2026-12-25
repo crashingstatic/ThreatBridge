@@ -20,7 +20,8 @@ DETAILS = {"first_seen": {"min": {"field": "@timestamp"}}, "last_seen": {"max": 
            "ports": {"terms": {"field": "destination.port", "size": 5}},
            # Zeek's service; "" for records without one, then split by transport (ICMP or unknown).
            "protocols": {"terms": {"field": "network.protocol", "size": 20, "missing": ""},
-                         "aggs": {"transports": {"terms": {"field": "network.transport", "size": 5}}}}}
+                         "aggs": {"transports": {"terms": {"field": "network.transport", "size": 5}}}},
+           "sensors": {"terms": {"field": "observer.name", "size": q.SENSORS_SHOWN}}}
 
 
 # ---- a host's ordinary clients (D53) ------------------------------------------------------
@@ -160,9 +161,11 @@ def test_es_top_body_exactly():
         "size": 0, "track_total_hits": False,
         "query": {"bool": {"filter": [{"term": {"destination.ip": "10.0.0.5"}}, RANGE, DATASETS],
                            "must_not": [{"term": {"source.ip": "10.9.0.0/16"}}, REJ]}},
-        "aggs": {"peers": {"terms": {"field": "source.ip", "size": 7, "order": {"_count": "desc"}},
-                           "aggs": {**DETAILS, "ports": {"terms": {"field": "destination.port", "size": 50}}}},
-                 "distinct": {"cardinality": {"field": "source.ip"}}}}
+        "aggs": {"peers": {"terms": {"field": "source.ip", "size": 7, "shard_size": 7, "order": {"_count": "desc"}}},
+                 "distinct": {"cardinality": {"field": "source.ip", "precision_threshold": 40000}}}}
+    # Counted again: those named only, and how many there are isn't asked again.
+    again = q.es_top_body(Config(), "10.0.0.5", "in", T0, T1, 7, [], peers=["10.0.0.7"])
+    assert list(again["aggs"]) == ["peers"] and {"terms": {"source.ip": ["10.0.0.7"]}} in again["query"]["bool"]["filter"]
 
 
 def test_es_scan_and_details_bodies_exactly():
@@ -207,7 +210,9 @@ def test_es_activity_body_exactly():
 
 def test_es_flows_body():
     body = q.es_flows_body(Config(), "10.0.0.1", "10.0.0.2", T0, T0, 100, 50)
-    assert (body["from"], body["size"], body["sort"]) == (100, 50, [{"@timestamp": "asc"}])
+    then = lambda field, kind: {field: {"order": "asc", "unmapped_type": kind}}  # noqa: E731
+    assert (body["from"], body["size"], body["sort"]) == (100, 50, [
+        {"@timestamp": "asc"}, then("source.port", "long"), then("destination.port", "long"), then("log.id.uid", "keyword")])
     f = body["query"]["bool"]["filter"]
     assert {"term": {"source.ip": "10.0.0.1"}} in f and {"terms": {"destination.ip": ["10.0.0.2"]}} in f
     assert body["_source"] is False and body["track_total_hits"] is True
@@ -235,27 +240,34 @@ def test_es_dns_body_asks_about_every_entry_at_once():
 def test_field_names_and_datasets_come_from_the_config():
     cfg = Config(f_src="src", f_dst="dst", f_ts="ts", f_dport="dport", f_dataset="ds", datasets=["c"],
                  f_sport="sport", f_proto="proto", f_duration="dur", f_packets=["p1", "p2"], f_bytes=["b1"],
-                 f_conn_state="state", f_service="svc", f_community_id="cid")
+                 f_conn_state="state", f_service="svc", f_community_id="cid", f_sensor="sensor", f_uid="uid")
     in_range = {"range": {"ts": {"gte": "2024-05-01T12:00:00.000Z", "lte": "2024-05-01T13:00:00.000Z",
                                  "format": "strict_date_optional_time"}}}
     top = q.es_top_body(cfg, "10.0.0.5", "in", T0, T1, 7, ["10.9.0.0/16"])
     assert top["query"] == {"bool": {"filter": [{"term": {"dst": "10.0.0.5"}}, in_range, {"terms": {"ds": ["c"]}}],
                                      "must_not": [{"term": {"src": "10.9.0.0/16"}}, {"match": {"state": "REJ"}}]}}
     assert top["aggs"]["peers"]["terms"]["field"] == "src"
-    assert top["aggs"]["distinct"] == {"cardinality": {"field": "src"}}
-    assert top["aggs"]["peers"]["aggs"] == {
+    assert top["aggs"]["distinct"]["cardinality"]["field"] == "src"
+    details = q.es_details_body(cfg, "10.0.0.5", "in", T0, T1, ["10.0.0.7"], [], ports=q.PORTS_JUDGED)
+    assert details["aggs"]["peers"]["aggs"] == {
         "first_seen": {"min": {"field": "ts"}}, "last_seen": {"max": {"field": "ts"}},
         "ports": {"terms": {"field": "dport", "size": q.PORTS_JUDGED}}, "bytes0": {"sum": {"field": "b1"}},
         "protocols": {"terms": {"field": "svc", "size": 20, "missing": ""},
-                      "aggs": {"transports": {"terms": {"field": "proto", "size": 5}}}}}
+                      "aggs": {"transports": {"terms": {"field": "proto", "size": 5}}}},
+        "sensors": {"terms": {"field": "sensor", "size": q.SENSORS_SHOWN}}}
     flows = q.es_flows_body(cfg, "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)
-    assert flows["sort"] == [{"ts": "asc"}]
+    assert [next(iter(by)) for by in flows["sort"]] == ["ts", "sport", "dport", "uid"]
     assert flows["fields"] == [{"field": "ts", "format": "strict_date_optional_time"},
-                               "sport", "dport", "proto", "dur", "p1", "p2", "b1", "svc", "state", "cid"]
+                               "sport", "dport", "proto", "dur", "p1", "p2", "b1", "svc", "state", "cid", "sensor"]
     # TB_FIELD_SERVICE= (empty): no protocols asked for.
     plain = Config(f_service="")
-    assert "protocols" not in q.es_top_body(plain, "10.0.0.5", "in", T0, T1, 7, [])["aggs"]["peers"]["aggs"]
+    assert "protocols" not in q.es_details_body(plain, "10.0.0.5", "in", T0, T1, ["10.0.0.7"], [])["aggs"]["peers"]["aggs"]
     assert "network.protocol" not in q.es_flows_body(plain, "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)["fields"]
+    # So for the sensor and Zeek's ID.
+    plain = Config(f_sensor="", f_uid="")
+    assert "sensors" not in q.es_details_body(plain, "10.0.0.5", "in", T0, T1, ["10.0.0.7"], [])["aggs"]["peers"]["aggs"]
+    flows = q.es_flows_body(plain, "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)
+    assert "observer.name" not in flows["fields"] and len(flows["sort"]) == 3
     assert q.soc_pivot_query(cfg, "10.0.0.1", "10.0.0.2", T0) == (
         '((src:"10.0.0.1" AND dst:"10.0.0.2") OR (src:"10.0.0.2" AND dst:"10.0.0.1")) '
         'AND ts:[* TO "2024-05-01T12:00:00.000Z"] | groupby src dst dport')

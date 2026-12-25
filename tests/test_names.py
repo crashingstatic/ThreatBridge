@@ -149,7 +149,7 @@ def test_activity_of_the_demo_and_of_nothing(tmp_path):
     flows = c.get(f"/api/flows?src={WS}&dst={p['peer']}&from={p['first_seen']}&to={p['last_seen']}&limit=200").get_json()["flows"]
     assert p["count"] > 200 or p["bytes"] == sum(f["bytes"] for f in flows)
     assert c.post("/api/activity", json={"edges": []}, headers=WRITE).get_json() == {
-        "start": None, "end": None, "seconds": None, "connections": []}
+        "incomplete": [], "start": None, "end": None, "seconds": None, "connections": []}
     many = c.post("/api/activity", json={"edges": [edge], "bins": 10 ** 9}, headers=WRITE).get_json()
     assert many["connections"][0]["active"][-1][0] < MAX_BINS
     assert c.post("/api/activity", json={"edges": [edge], "bins": "x"}, headers=WRITE).status_code == 400

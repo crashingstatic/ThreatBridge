@@ -44,7 +44,7 @@
     <label>Find host <input id="find-host" placeholder="10.0.0.5" autocomplete="off" spellcheck="false"></label>
     <ul id="filter-list" class="chips" aria-label="Filters applied"></ul>
     <span id="busy" hidden><span id="busy-text"></span> <button id="cancel" type="button">Cancel</button></span>
-    <div id="status-line"><span id="status" role="status"></span> <span id="hidden-note"></span></div>
+    <div id="status-line"><span id="status" role="status"></span> <span id="hidden-note"></span> <span id="incomplete" role="status"></span></div>
   </header>
   <main>
     <div id="stage">
@@ -58,6 +58,7 @@
         <div id="strip-bar">
           <button id="strip-toggle" type="button" aria-expanded="true" aria-controls="strip-body">Connections</button>
           <span id="strip-note"></span>
+          <span id="strip-lacks"></span>
           <button id="strip-every" type="button" hidden>All hosts</button>
           <button id="strip-more" type="button" hidden></button>
         </div>

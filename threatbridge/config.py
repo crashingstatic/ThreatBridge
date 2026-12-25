@@ -43,6 +43,10 @@ class Config:
     f_service: str = "network.protocol"
     # The Community ID Zeek recorded. Empty, or missing from a record: worked out from the flow.
     f_community_id: str = "network.community_id"
+    # The sensor that recorded a connection. Empty: not shown. Two that both saw it have a record each.
+    f_sensor: str = "observer.name"
+    # Zeek's ID of a connection: puts records with the same time in an order. Empty: none.
+    f_uid: str = "log.id.uid"
     # Shown in a connection's flow list. Defaults: Security Onion 2.4's Zeek conn records,
     # duration in seconds; packets and bytes add up the listed fields (both directions).
     f_sport: str = "source.port"
@@ -64,10 +68,12 @@ class Config:
     pivot_time_clause: bool = True
     # SOC Connect API client (Security Onion Pro, 2.4.120+), for ThreatBridge to fetch a flow's
     # PCAP from the sensor itself. Unset: flows link to SOC's PCAP job instead. soc_ca: the CA
-    # of SOC's certificate (default: es_ca). pcap_timeout: seconds to wait for the sensor.
+    # of SOC's certificate (default: es_ca); soc_verify: False accepts any certificate, whatever es_verify
+    # says. pcap_timeout: seconds to wait for the sensor.
     soc_client_id: str = None
     soc_client_secret: str = None
     soc_ca: str = None
+    soc_verify: bool = True
     pcap_timeout: int = 90
 
     default_window: str = "24h"
@@ -139,7 +145,7 @@ class Config:
 
 
 # Settings an empty variable turns off: refused connections kept, protocols unknown.
-_MAY_BE_EMPTY = {"f_conn_state", "f_service", "f_community_id"}
+_MAY_BE_EMPTY = {"f_conn_state", "f_service", "f_community_id", "f_sensor", "f_uid"}
 
 
 def env_name(setting):

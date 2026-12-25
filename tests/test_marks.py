@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from elastic import Says
 from threatbridge.communityid import community_id
 from threatbridge import app as app_module
 from threatbridge.analysis import Mark
@@ -318,7 +319,7 @@ def test_filters_narrow_expansions_flow_lists_and_connections(client):
                                            "last_seen": "2024-05-01T12:31:00.000Z",
                                            "open_from": "2024-05-01T12:30:00.000Z",
                                            "open_to": "2024-05-01T12:31:00.000Z", "bytes": 240, "ports": [53, 80],
-                                           "protocols": ["dns", "http"]}
+                                           "protocols": ["dns", "http"], "incomplete": []}
     r = client.get(f"/api/edge?src={A}&dst={Y}")
     assert r.status_code == 400 and r.get_json()["error"] == "from (start of the first flow) is required"
     r = client.get(edge + "&filter=SSH").get_json()
@@ -332,7 +333,7 @@ def test_filters_narrow_expansions_flow_lists_and_connections(client):
     sent = [{"source": e["source"], "target": e["target"], "from": lo, "to": hi} for e, (lo, hi) in zip(alone, spans)]
     assert [e["count"] for e in alone] == [1, 1, 0]
     ask = lambda **more: client.post("/api/edges", json={"edges": sent, **more}, headers=WRITE).get_json()["edges"]  # noqa: E731
-    assert ask() == [{**e, "from": lo, "to": hi} for e, (lo, hi) in zip(alone, spans)]
+    assert ask() == [{**{k: v for k, v in e.items() if k != "incomplete"}, "from": lo, "to": hi} for e, (lo, hi) in zip(alone, spans)]
     assert [e["count"] for e in ask(filters=["SMB"])] == [0, 1, 0]
     assert [e["count"] for e in ask(range_from="2024-05-01T12:20:00Z")] == [1, 0, 0]
     assert client.post("/api/edges", json={"edges": "all"}, headers=WRITE).status_code == 400
@@ -843,7 +844,7 @@ def test_demo_backend_counts_only_what_passes(direction):
 def test_elasticsearch_queries_carry_filters_and_marked_flows(monkeypatch):
     cfg = Config()
     backend = ElasticBackend(cfg)
-    sent = []
+    backend.session, sent = Says(), []
     bucket = {"key": X, "doc_count": 3, "first_seen": {"value_as_string": "2024-05-01T12:05:00.000Z"},
               "last_seen": {"value_as_string": "2024-05-01T12:06:00.000Z"}, "ports": {"buckets": [{"key": 445}]},
               "protocols": {"buckets": [{"key": "smb"}]}}
@@ -858,10 +859,10 @@ def test_elasticsearch_queries_carry_filters_and_marked_flows(monkeypatch):
     backend.flows(A, X, t0, t1, 0, 50, scope)
     assert backend.edge(A, X, t0, t1, scope) == {
         "source": A, "target": X, "count": 3, "first_seen": "2024-05-01T12:05:00.000Z",
-        "last_seen": "2024-05-01T12:06:00.000Z", "bytes": None, "ports": [445], "protocols": ["smb"]}
-    assert sent[-1] == es_details_body(cfg, A, "out", t0, t1, [X], [], es_scope(cfg, scope))
+        "last_seen": "2024-05-01T12:06:00.000Z", "bytes": None, "ports": [445], "protocols": ["smb"], "sensors": []}
+    assert sent[-1] == es_details_body(replace(cfg, f_sensor="", f_uid=""), A, "out", t0, t1, [X], [], es_scope(cfg, scope))
     clause = es_scope(cfg, scope).query
-    assert len(sent) == 5 and all(clause in body["query"]["bool"]["filter"] for body in sent)
+    assert len(sent) == 6 and all(clause in body["query"]["bool"]["filter"] for body in sent)
     assert clause["bool"]["minimum_should_match"] == 1 and len(clause["bool"]) == 2
     assert clause["bool"]["should"][1] == {"bool": {"filter": [
         {"term": {"source.ip": A}}, {"term": {"destination.ip": X}}, {"term": {"source.port": 50000}},
@@ -871,4 +872,4 @@ def test_elasticsearch_queries_carry_filters_and_marked_flows(monkeypatch):
     assert es_scope(cfg, None) is None
     reply["aggregations"] = {}
     assert backend.edge(A, X, t0, t1) == {"source": A, "target": X, "count": 0, "first_seen": None,
-                                          "last_seen": None, "bytes": None, "ports": [], "protocols": []}
+                                          "last_seen": None, "bytes": None, "ports": [], "protocols": [], "sensors": []}

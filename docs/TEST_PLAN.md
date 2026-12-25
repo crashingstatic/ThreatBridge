@@ -3,7 +3,7 @@
 The automated tests run in CI on every push (`.github/workflows/ci.yml`):
 
 - pytest, including the performance tests;
-- four headless-browser suites against the map;
+- the headless-browser suites against the map;
 - the container with mutual TLS, checked with curl and in a browser.
 
 [Section 4](#4-where-each-requirement-is-tested) lists where each requirement is tested. This
@@ -491,9 +491,12 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 | 4 | Add one peer's /24 to the exclude list; Map again. | Peers in that /24 no longer appear. | Excludes apply to Elasticsearch queries (FIL-1). | |
 | 5 | Remove step 4's /24 from the exclude list. Find a port scan in Hunt: `event.dataset:conn AND connection.state:REJ \| groupby source.ip destination.ip` (on the range of [TEST_RANGE_PROMPT.md](TEST_RANGE_PROMPT.md), 10.0.2.1 → 10.0.2.10). Map its target inbound, and compare the scanner's arrow with Hunt's records between the two (`event.dataset:conn AND source.ip:"A" AND destination.ip:"B"`). | The arrow counts only the records whose `connection.state` isn't `REJ` (on the range, 2: the fan-out connection to 445, and the scan's hit on 445). | Refused connections aren't mapped on this install (README, *Things to verify*, item 11). | |
 | 6 | Peers *Bottom (rarest)*, N `5`. Map inbound a host H with 6 to 20 distinct peers in the window (on the range of [TEST_RANGE_PROMPT.md](TEST_RANGE_PROMPT.md), 10.0.3.1). In SOC Hunt, query `event.dataset:conn AND destination.ip:"H" \| groupby source.ip` over the status line's times, and sort the groups by count, fewest first. | The map shows the five peers with the fewest connections, each arrow's count equal to Hunt's. Among peers tied on a count, those first in text order are shown (`10.0.0.10` before `10.0.0.9`). The status starts `H: showing rarest 5 of N distinct peer(s)`, N being Hunt's number of groups. On the range: 10.0.3.10, 10.0.3.9, 10.0.3.11, 10.0.3.2 and 10.0.3.3, of 11 (10.0.3.4 is tied with the last three, but after them in text order). | Bottom N is exact on a live install: every peer's connections are counted (README, *Peer selection*). | |
-| 7 | Peers *Bottom (rarest)*, N `5`. Map inbound a host with more than 1,000 distinct peers in the window (on the range, 10.0.1.3). Then choose Peers *Top* and map it again. | Bottom: the status says `of N distinct peer(s)` with N over 1000, the host's number of distinct peers. Top's status gives Elasticsearch's estimate, which is the same or very close. The five shown have the fewest connections, ties in text order. On the range: N is 1101, and the five are 10.0.10.1, 10.0.10.10, 10.0.10.100, 10.0.10.101 and 10.0.10.102. | The scan reads past its first page of 1,000 peers. | |
+| 7 | Peers *Bottom (rarest)*, N `5`. Map inbound a host with more than 1,000 distinct peers in the window (on the range, 10.0.1.3). Then choose Peers *Top* and map it again. | Bottom: the status says `of N distinct peer(s)` with N over 1000, the host's number of distinct peers. Top's status gives the same number or, from Elasticsearch's estimate, a very close one, and its arrows' counts are those of Hunt's largest groups. The five shown have the fewest connections, ties in text order. On the range: N is 1101, and the five are 10.0.10.1, 10.0.10.10, 10.0.10.100, 10.0.10.101 and 10.0.10.102. | The scan reads past its first page of 1,000 peers. | |
 | 8 | Map a host with varied traffic (e.g. a DNS server, or on the range 10.0.0.9 inbound and outbound). Open *Highlight protocol*, and compare it with Hunt: `event.dataset:conn AND destination.ip:"H" \| groupby source.ip network.protocol`. Choose each protocol in turn. | Mapping works (an Elasticsearch error here means `network.protocol` can't be aggregated: README, *Things to verify*, item 12). The drop-down lists Hunt's protocols for the connections drawn (`TLS` for Zeek's `ssl`; `Unknown` where Zeek named none, `ICMP` for ICMP). Each choice highlights the connections whose records carry it. | Zeek's protocols reach the map on this install (D14). | |
 | 9 | On step 8's map, apply each of these filters alone (*Filter*, Enter; then its ×): `SMB`, `NOT DNS`, `bytes > 10000`, `packets <= 3`, `host <a peer's /24>`, `duration > 1`. For each, compare an arrow's count with Hunt's for the same pair and window, adding the same condition (`AND network.protocol:smb`, `AND NOT network.protocol:dns`, and for bytes and packets, the records whose two fields add up as said). | Each filter is applied (no Elasticsearch error: a script error on `bytes` or `packets` means scripts are not allowed: README, *Things to verify*, item 13), and every count matches Hunt's. | Filters work against Security Onion's records (FIL-S8). | |
+| 10 | Look at the line under the status, and at the server's log (`docker logs threatbridge`). Then set `TB_FIELD_SERVICE=network.protocols` in `deploy/threatbridge.env`, redeploy and map the host again. Restore it. | First: no *The map may be incomplete*, and no line in the log about names that could not be checked. Then: `The map may be incomplete: no index in Elasticsearch has the field network.protocols (TB_FIELD_SERVICE).` | The names set are those of this install, and a wrong one is said (ING-15, D58). | |
+| 11 | On an install with two sensors that see the same traffic: click an arrow between two hosts both see. | *Sensors* names both. Its count is Hunt's, twice the number of connections. | Which sensors recorded a connection (D58; README, *Things to verify*, item 14). | |
+| 12 | Stop Elasticsearch on one search node (if the grid has one), and map again. Start it. | *The map may be incomplete: Elasticsearch could not search N of M shards (…).* | Partial answers are said (ING-15). | |
 
 ### SO-03 · Zeek DNS records resolve domain names on the exclude list (ING-S2, FIL-2)
 
@@ -525,6 +528,7 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 | 4 | Change the client's secret in `deploy/threatbridge.env` to a wrong one; redeploy; click **Download PCAP**. | Red: `SOC refused the API client credentials (HTTP 401)`. | | |
 | 5 | Restore the secret. In SOC, remove `jobs/write` from the client; redeploy; click **Download PCAP**. | Red: `the SOC API client lacks a permission it needs (events/read, jobs/read, jobs/write)`. Restore the permission. | Missing permissions are named. | |
 | 6 | Set `TB_PCAP_TIMEOUT=1`; redeploy; click **Download PCAP** on a long connection. | Red: `the sensor has not finished after 1 s; the job may still complete in SOC: https://…/#/job/<id>`. Remove the setting afterwards. | A slow extraction is reported with a link to the job. | |
+| 7 | Click **Download PCAP** on three long connections, one right after the other. | The first two are saved; the third says `2 packet downloads are under way: try again when one is done`. | Packet downloads can't take every thread of the server (D58). | |
 
 ### SO-06 · SOC accepts the Dashboards pivots (EXT-1)
 
@@ -554,8 +558,9 @@ first workstation.
 ## 4. Where each requirement is tested
 
 *Automated* names the tests in `tests/` that check the requirement on every CI run. The browser
-suites are `ui_smoke.mjs` (demo data), `ui_case.mjs`, `ui_actions.mjs` and `ui_marks.mjs` (the
-generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests above.
+suites are `ui_smoke.mjs` (demo data), `ui_case.mjs`, `ui_actions.mjs`, `ui_marks.mjs` and
+`ui_list.mjs` (the generated case), `ui_groups.mjs` (a busy server's clients), `ui_onion.mjs` (a
+stand-in for Security Onion) and `ui_mtls.mjs` (the container). *Manual* names the tests above.
 
 | Requirement or decision | Automated | Manual |
 |---|---|---|
@@ -564,6 +569,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | ING-12 Zeek logs | `test_zeek.py` (TSV and JSON, dotted and nested keys, gzip, refused and ICMP connections, services, unset fields, dns answers, other Zeek logs skipped, worker processes, a case from Zeek logs) | REAL-03 |
 | ING-3 Directories of pcaps, rotated captures | `test_sources.py`; overlapping captures, linked folders and copies in `test_unread.py` | |
 | ING-13 What wasn't read (D39) | `test_unread.py` (damaged, joined, cut and compressed captures; bad lines; nfdump's complaints; what is in a folder; the question at start-up, reopened cases), `test_raw_evidence.py` (packets and logs damaged at random); the status line and the list in `ui_case.mjs`, the report in `ui_marks.mjs` | |
+| ING-15 What Security Onion's answers lack; exact counts (D58) | `test_security_onion.py` (records in shards that each name their own first peers: against plain counts; failed shards, time limits, clusters, index, field and dataset names, in every endpoint; networks of one family; pages of flows of the same time; sensors), `test_soc.py` (certificates; two downloads at once; Cancel), `ui_onion.mjs` (the note, kept through a reload, a file and the report) | SO-02 steps 10 to 12, SO-05 step 7 |
 | ING-14 Clocks (D42) | `test_clocks.py` (two sensors 30 s apart, an hour apart, a clock that runs fast or was set right, none shared, exporters, Zeek logs, a reopened case), `test_detection.py` (an attacker crossing two sensors); the status line and the list in `ui_case.mjs`, the report in `ui_marks.mjs` | CLK-01 |
 | PRF-5 Searches that end (D43) | `test_work.py` (a client that leaves, the same search from two, a search within another, a database query; through the development server, and through gunicorn with mutual TLS), `test_analysis.py` (dead ends gone down once; against every order of hosts tried); `ui_actions.mjs` (quick marks searched once, a search replaced, cancelled, projected to take very long) | |
 | D45 Suspect connections in two strengths | `test_analysis.py` (against listing every attack path), `test_marks.py` (`/api/joining`), `test_detection.py` (the attacks' connections red, few others); `ui_marks.mjs` (one host marked; the legend), `ui_actions.mjs` (more paths than listed; cancelled) | VIS-03 |

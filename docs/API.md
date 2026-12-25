@@ -14,6 +14,11 @@ what a schema can't say.
 
 ## Changes
 
+- **What an answer lacks (D58).** The answers of `/api/neighbors`, `/api/flows`, `/api/edge`, `/api/edges`, `/api/activity` and
+  `/api/protocols` have `incomplete`: texts, one for each reason why Security Onion's records were searched only in part; empty when they
+  were searched whole, and with the other backends. Peers and connections have `sensors`, and flows `sensor` (Security Onion). With
+  `order=top`, `truncated` can be true: other peers may have more flows. `limits.pcaps` is how many packet downloads there are at
+  once; `POST /api/pcap` is a 503 for one more. Additions, so `api_version` stays 2.
 - **Who made it, a log, and limits (D56, D57).** Marks, marked flows and saved maps have `by` (the name in the analyst's
   certificate; null: unknown) and `at` (saved maps: `saved`); `/api/excludes` has `added`, the same for each entry. `GET /api/changes`
   is the log. Saving over a map takes `replaces`, the time it was saved, in place of `overwrite`, and a deletion may take `saved`; a map
@@ -163,6 +168,7 @@ what a schema can't say.
   | 404 | No such saved map |
   | 409 | A map is already saved under that name, or was saved again since the one to replace or delete (`there` says which map is there); the shared marks have changed since the version sent; or a search would take more than 5 minutes (send `go_on`) |
   | 413 | The body is larger than `limits.body` |
+  | 503 | `limits.pcaps` packet downloads are under way |
   | 421 | Local mode: the `Host` header names an address this server doesn't answer to |
   | 500 | A shared file (exclude list, compromised hosts, saved map) is not valid JSON; it is left as it is for someone to fix. Or it can't be written, and nothing was changed. Or the server failed, and its log says how |
   | 501 | The endpoint needs another backend (threat lines, paths and suspect connections need the case backend; PCAP downloads need Security Onion and a SOC API client) |

@@ -2,6 +2,7 @@
 import pytest
 import requests
 
+from threatbridge import work
 from threatbridge.app import create_app
 from threatbridge.backends import DemoBackend
 from threatbridge.config import Config
@@ -136,11 +137,15 @@ def test_a_token_refused_twice_is_an_error():
     assert soc.tokens == 2 and [c for c in soc.calls if isinstance(c, str)] == ["Bearer t1", "Bearer t2"]
 
 
-def test_the_ca_for_soc_and_falling_back_to_elasticsearch_s():
-    assert client_for(FakeSoc(), soc_ca="/soc/ca.crt").session.verify == "/soc/ca.crt"
+@pytest.mark.parametrize("settings,verify", [
+    ({"soc_ca": "/soc/ca.crt"}, "/soc/ca.crt"), ({"soc_ca": "/soc/ca.crt", "soc_verify": False}, "/soc/ca.crt"),
+    ({"es_ca": "/es/ca.crt"}, "/es/ca.crt"), ({}, True),
+    ({"es_verify": False}, True),                    # that says nothing of SOC, which gets a secret (D58)
+    ({"soc_verify": False}, False), ({"es_ca": "/es/ca.crt", "soc_verify": False}, False)])
+def test_whose_certificate_soc_must_have(settings, verify):
     soc = FakeSoc()
-    SocClient(Config(soc_client_id="a", soc_client_secret="b", es_verify=False), session=soc)
-    assert soc.verify is False
+    SocClient(Config(soc_client_id="a", soc_client_secret="b", **settings), session=soc)
+    assert soc.verify == verify and type(soc.verify) is type(verify)
 
 
 @pytest.mark.parametrize("soc,message", [
@@ -227,6 +232,39 @@ def test_pcap_errors_and_the_unconfigured_case(tmp_path):
     assert c.get("/api/config").get_json()["pcap_download"] is False
     r = c.post("/api/pcap", json={"id": DOC, "time": WHEN}, headers=WRITE)
     assert r.status_code == 501 and "TB_SOC_CLIENT_ID" in r.get_json()["error"]
+
+
+def test_two_downloads_at_once_in_all_worker_processes(tmp_path):
+    """Each holds a thread for as long as the sensor takes, and there are few (D58)."""
+    ask = lambda c: c.post("/api/pcap", json={"id": DOC, "time": WHEN}, headers=WRITE, buffered=False)      # noqa: E731
+    one, other = (app_client(tmp_path, soc=client_for(FakeSoc(statuses=(1,)))) for _ in range(2))         # as two processes
+    first, second = ask(one), ask(other)
+    assert (first.status_code, second.status_code) == (200, 200)
+    for c in (one, other):
+        r = ask(c)
+        assert (r.status_code, r.json) == (503, {"error": "2 packet downloads are under way: try again when one is done"})
+    assert len(one.get("/api/changes").json["changes"]) == 2                                              # refused: not logged
+    first.close()                                                                                       # its analyst gave up
+    third = ask(other)
+    assert third.status_code == 200 and len(third.data) == 100_004
+    third.close()
+    second.close()
+    failing = app_client(tmp_path, soc=client_for(FakeSoc(statuses=(2,))))
+    assert [ask(failing).status_code for _ in range(4)] == [502] * 4                                     # one that fails is over, too
+    assert ask(one).status_code == 200
+
+
+def test_waiting_ends_with_the_analyst():
+    class Gone(work.Work):
+        def gone(self):
+            return len(polls()) >= 3
+    soc = FakeSoc(statuses=(0,))
+    polls = lambda: [c for c in soc.calls if c[1] == "/connect/job/1004"]                                 # noqa: E731
+    with work.doing(Gone()) as mine:
+        mine.look = mine.gone                     # look() asks only every so often
+        with pytest.raises(work.Unwanted):
+            client_for(soc).pcap(DOC, WHEN)
+    assert len(polls()) == 3
 
 
 def test_the_client_is_made_only_for_security_onion_with_credentials(tmp_path):
