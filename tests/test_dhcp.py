@@ -349,10 +349,14 @@ def test_the_machine_behind_each_host_at_its_time(tmp_path):
         assert c.post("/api/machines", json=bad, headers={"X-ThreatBridge": "1"}).status_code == 400
 
 
-def test_machines_need_the_case_backend(tmp_path):
+def test_holders_need_the_case_backend(tmp_path):
     from threatbridge.app import create_app
     from threatbridge.backends import DemoBackend
     cfg = Config(backend="demo", live_dns=False, compromised_file=str(tmp_path / "c.json"))
     demo = create_app(cfg, DemoBackend(cfg)).test_client()
     assert demo.get("/api/machines?ip=10.0.0.5").status_code == 501
-    assert demo.post("/api/machines", json={"hosts": []}, headers={"X-ThreatBridge": "1"}).status_code == 501
+    hosts = [{"ip": "10.0.0.5", "time": "2024-05-01T12:00:00Z"}, {"ip": "203.0.113.66"}]
+    r = demo.post("/api/machines", json={"hosts": hosts}, headers={"X-ThreatBridge": "1"}).get_json()
+    assert r == {"hosts": [
+        {"ip": "10.0.0.5", "time": "2024-05-01T12:00:00.000Z", "machine": None, "machines": 0, "names": [], "outside": False},
+        {"ip": "203.0.113.66", "time": None, "machine": None, "machines": 0, "names": [], "outside": True}]}

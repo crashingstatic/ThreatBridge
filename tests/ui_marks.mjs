@@ -113,8 +113,8 @@ try {
   assert.ok(!(await classes(`${A}->${X}`)).includes("suspect"));
   assert.equal(await style(`${A}->${X}`, "line-style"), "solid");
   assert.equal(await style(`${A}->${X}`, "line-outline-color"), "rgb(255,138,138)");
-  // On the attack paths now between A, X and B, it is drawn in their red; solid, as marked.
-  assert.equal(await style(`${A}->${X}`, "line-color"), "rgb(255,77,94)");
+  // On the attack paths now between A, X and B, it is drawn in their orange; solid, as marked.
+  assert.equal(await style(`${A}->${X}`, "line-color"), "rgb(255,127,87)");
   assert.equal(await style(`${X}->${B}`, "line-style"), "dashed");
   // The connections between the marked hosts are red; those that only lead to or from one aren't.
   assert.deepEqual(await cyEval(() => window.threatbridge.cy.edges(".joining").map((e) => e.id()).sort()),

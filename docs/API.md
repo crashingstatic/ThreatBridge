@@ -14,6 +14,9 @@ what a schema can't say.
 
 ## Changes
 
+- **When connections were active, names, bytes (D47).** `POST /api/activity`, an addition. Connections in `/api/neighbors`,
+  `/api/edges`, `/api/threatline` and `/api/suspect` have `bytes`. `POST /api/machines` gives each host's `names` and whether
+  it is `outside`, and answers with every backend (501 before without a case). Additions, so `api_version` stays 2.
 - **Open connections, marks with two times, calls back (D41). `api_version` is now 2**, as these
   changed meaning, in the case backend except where noted:
   - `from`/`to`, `range_from`/`range_to` and the window of an expansion take the flows that were open
@@ -165,6 +168,7 @@ Mapping connections:
 | `/api/flows` | GET, POST | One page of a connection's flows, oldest first |
 | `/api/edge` | GET, POST | One connection, as it would be drawn |
 | `/api/edges` | POST | Several connections, each over its own time |
+| `/api/activity` | POST | When several connections were active |
 | `/api/protocols` | GET, POST | How many flows carry each protocol in a time range |
 | `/api/filter` | GET | Check one filter expression |
 | `/api/pivot` | GET | A Security Onion Dashboards query and link |

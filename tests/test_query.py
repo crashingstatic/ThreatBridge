@@ -16,6 +16,7 @@ RANGE = {"range": {"@timestamp": {"gte": "2024-05-01T12:00:00.000Z", "lte": "202
 DATASETS = {"terms": {"event.dataset": ["conn", "zeek.conn"]}}
 REJ = {"match": {"connection.state": "REJ"}}        # refused connections are left out
 DETAILS = {"first_seen": {"min": {"field": "@timestamp"}}, "last_seen": {"max": {"field": "@timestamp"}},
+           "bytes0": {"sum": {"field": "client.ip_bytes"}}, "bytes1": {"sum": {"field": "server.ip_bytes"}},
            "ports": {"terms": {"field": "destination.port", "size": 5}},
            # Zeek's service; "" for records without one, then split by transport (ICMP or unknown).
            "protocols": {"terms": {"field": "network.protocol", "size": 20, "missing": ""},
@@ -150,6 +151,20 @@ def test_es_bodies_for_inbound_peers():
     assert {"terms": {"source.ip": ["10.0.0.7"]}} in body["query"]["bool"]["filter"]
 
 
+def test_es_activity_body_exactly():
+    t = T0.timestamp()
+    got = q.es_activity_body(Config(), [("10.0.0.5", "10.0.0.7", t, t + 60), ("10.0.0.5", "10.0.0.8", t + 30, t + 3600)], 60)
+    pair = lambda dst, lo, hi: {"bool": {"filter": [  # noqa: E731
+        {"term": {"source.ip": "10.0.0.5"}}, {"term": {"destination.ip": dst}},
+        {"range": {"@timestamp": {"gte": lo, "lte": hi, "format": "strict_date_optional_time"}}}]}}
+    assert got["query"] == {"bool": {"filter": [RANGE, DATASETS, {"bool": {"minimum_should_match": 1, "should": [
+        pair("10.0.0.7", "2024-05-01T12:00:00.000Z", "2024-05-01T12:01:00.000Z"),
+        pair("10.0.0.8", "2024-05-01T12:00:30.000Z", "2024-05-01T13:00:00.000Z")]}}], "must_not": [REJ]}}
+    assert got["aggs"] == {"src": {"terms": {"field": "source.ip", "size": 1}, "aggs": {
+        "dst": {"terms": {"field": "destination.ip", "size": 2}, "aggs": {
+            "times": {"date_histogram": {"field": "@timestamp", "fixed_interval": "60s", "min_doc_count": 1}}}}}}}
+
+
 def test_es_flows_body():
     body = q.es_flows_body(Config(), "10.0.0.1", "10.0.0.2", T0, T0, 100, 50)
     assert (body["from"], body["size"], body["sort"]) == (100, 50, [{"@timestamp": "asc"}])
@@ -190,7 +205,7 @@ def test_field_names_and_datasets_come_from_the_config():
     assert top["aggs"]["distinct"] == {"cardinality": {"field": "src"}}
     assert top["aggs"]["peers"]["aggs"] == {
         "first_seen": {"min": {"field": "ts"}}, "last_seen": {"max": {"field": "ts"}},
-        "ports": {"terms": {"field": "dport", "size": 5}},
+        "ports": {"terms": {"field": "dport", "size": 5}}, "bytes0": {"sum": {"field": "b1"}},
         "protocols": {"terms": {"field": "svc", "size": 20, "missing": ""},
                       "aggs": {"transports": {"terms": {"field": "proto", "size": 5}}}}}
     flows = q.es_flows_body(cfg, "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)

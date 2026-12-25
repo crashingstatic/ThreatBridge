@@ -81,13 +81,13 @@ def test_store_queries(tmp_path):
     store.write(FLOWS, {"x.example": {"10.0.0.1": [T, T + 1]}}, [("/e/cap.pcap", 10, 5)])
     assert store.stats() == (9, T + 10, T + 5001)
     assert store.details(H, "in", ["10.0.0.1", "10.0.0.2", "10.0.0.3"], T + 15, T + 45) == {
-        "10.0.0.1": (T + 20, T + 30, {445: 1, 3389: 1}, ["rdp", "smb"]),
-        "10.0.0.2": (T + 40, T + 40, {22: 1}, ["ssh"])}                # 10.0.0.3: nothing then
-    assert store.details(H, "in", ["10.0.0.3"], 0, T * 2) == {"10.0.0.3": (T + 60, T + 60, {}, ["icmp"])}  # no ports
-    assert store.details(H, "out", ["10.0.0.20"], 0, T * 2) == {"10.0.0.20": (T + 70, T + 70, {443: 1}, ["ssl"])}
+        "10.0.0.1": (T + 20, T + 30, 240, {445: 1, 3389: 1}, ["rdp", "smb"]),
+        "10.0.0.2": (T + 40, T + 40, 120, {22: 1}, ["ssh"])}                # 10.0.0.3: nothing then
+    assert store.details(H, "in", ["10.0.0.3"], 0, T * 2) == {"10.0.0.3": (T + 60, T + 60, 120, {}, ["icmp"])}  # no ports
+    assert store.details(H, "out", ["10.0.0.20"], 0, T * 2) == {"10.0.0.20": (T + 70, T + 70, 120, {443: 1}, ["ssl"])}
     assert store.details("10.9.9.9", "in", [], 0, T * 2) == {}
-    assert store.edge("10.0.0.1", H, [(T, T + 25)]) == (2, T + 10, T + 20, T + 21, {445: 2}, ["smb"])
-    assert store.edge("10.0.0.1", H, [(T, T + 15), (T + 25, T + 35)]) == (2, T + 10, T + 30, T + 31,
+    assert store.edge("10.0.0.1", H, [(T, T + 25)]) == (2, T + 10, T + 20, T + 21, 240, {445: 2}, ["smb"])
+    assert store.edge("10.0.0.1", H, [(T, T + 15), (T + 25, T + 35)]) == (2, T + 10, T + 30, T + 31, 240,
                                                                        {445: 1, 3389: 1}, ["rdp", "smb"])
     assert store.edge("10.0.0.1", H, [(-float("inf"), float("inf"))])[0] == 3
     assert store.flow_at("10.0.0.2", H, T + 40) == FLOWS[3]

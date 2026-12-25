@@ -1398,8 +1398,8 @@
     }
    },
    "post": {
-    "summary": "The machine behind each host's address at its time (D27)",
-    "description": "And how many machines held each address in the time range: more than one means the address changed hands. Case backend only.",
+    "summary": "Each host's names, and the machine behind its address, at its time (D27, D47)",
+    "description": "And how many machines held each address in the time range: more than one means the address changed hands. Names and machines come from a case's evidence: with the other backends there are none, only outside.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -1437,9 +1437,6 @@
      },
      "421": {
       "$ref": "#/components/responses/E421"
-     },
-     "501": {
-      "$ref": "#/components/responses/E501"
      }
     }
    }
@@ -2296,6 +2293,57 @@
     }
    }
   },
+  "/api/activity": {
+   "post": {
+    "summary": "When several connections were active",
+    "description": "The time from the earliest from to the latest to is divided into equal stretches of 1 second to 12 hours or whole days; each connection's flows are counted over its own time only.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/write"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ActivityQuery"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Activity"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/E400"
+     },
+     "401": {
+      "$ref": "#/components/responses/E401"
+     },
+     "403": {
+      "$ref": "#/components/responses/E403"
+     },
+     "421": {
+      "$ref": "#/components/responses/E421"
+     },
+     "500": {
+      "$ref": "#/components/responses/E500"
+     },
+     "502": {
+      "$ref": "#/components/responses/E502"
+     }
+    }
+   }
+  },
   "/api/edges": {
    "post": {
     "summary": "Several connections, each over its own time",
@@ -2886,6 +2934,215 @@
     },
     "type": "object"
    },
+   "ActiveEdge": {
+    "additionalProperties": false,
+    "properties": {
+     "source": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "active": {
+      "description": "[stretch, flows]: how many of its flows were open at some time in that stretch (Security Onion: started in it), stretches counted from 0; those without any are left out",
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "integer"
+        },
+        {
+         "type": "integer"
+        }
+       ],
+       "type": "array"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "source",
+     "target",
+     "active"
+    ],
+    "type": "object"
+   },
+   "ActiveSpan": {
+    "additionalProperties": false,
+    "properties": {
+     "source": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "from": {
+      "type": "string"
+     },
+     "to": {
+      "description": "default from",
+      "type": "string"
+     },
+     "within": {
+      "description": "intervals [from, to] from POST /api/suspect, to count only a kept connection's marked and suspect flows; up to limits.within in all; only a case has them",
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "source",
+     "target",
+     "from"
+    ],
+    "type": "object"
+   },
+   "Activity": {
+    "additionalProperties": false,
+    "examples": [
+     {
+      "connections": [
+       {
+        "active": [
+         [
+          0,
+          1
+         ],
+         [
+          61,
+          2
+         ]
+        ],
+        "source": "203.0.113.66",
+        "target": "10.0.0.5"
+       }
+      ],
+      "end": "2024-05-01T12:10:00.000Z",
+      "seconds": 5,
+      "start": "2024-05-01T12:00:00.000Z"
+     }
+    ],
+    "properties": {
+     "start": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when stretch 0 starts; null for no connections"
+     },
+     "end": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when the last stretch ends"
+     },
+     "seconds": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "how long each stretch is"
+     },
+     "connections": {
+      "description": "one per connection sent, in that order",
+      "items": {
+       "$ref": "#/components/schemas/ActiveEdge"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "start",
+     "end",
+     "seconds",
+     "connections"
+    ],
+    "type": "object"
+   },
+   "ActivityQuery": {
+    "additionalProperties": false,
+    "properties": {
+     "edges": {
+      "description": "up to limits.edges",
+      "items": {
+       "$ref": "#/components/schemas/ActiveSpan"
+      },
+      "type": "array"
+     },
+     "range_from": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     },
+     "range_to": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     },
+     "filters": {
+      "description": "filter expressions (D17), combined with AND",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "marks": {
+      "$ref": "#/components/schemas/Marks"
+     },
+     "bins": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "string"
+       }
+      ],
+      "description": "the most stretches to divide the time into, 2 to 500; default 120"
+     }
+    },
+    "required": [
+     "edges"
+    ],
+    "type": "object"
+   },
    "AttackPaths": {
     "additionalProperties": false,
     "properties": {
@@ -3415,6 +3672,7 @@
       ],
       "connections": [
        {
+        "bytes": 120,
         "count": 1,
         "first_seen": "2024-05-01T12:00:00.000Z",
         "last_seen": "2024-05-01T12:00:00.000Z",
@@ -3689,6 +3947,17 @@
       ],
       "description": "case backend: the last such moment"
      },
+     "bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the bytes of its flows, both ways; null when none of them says"
+     },
      "ports": {
       "description": "the most used destination ports, up to 5",
       "items": {
@@ -3710,6 +3979,7 @@
      "count",
      "first_seen",
      "last_seen",
+     "bytes",
      "ports",
      "protocols"
     ],
@@ -3776,6 +4046,17 @@
       ],
       "description": "case backend: the last such moment"
      },
+     "bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the bytes of its flows, both ways; null when none of them says"
+     },
      "ports": {
       "description": "the most used destination ports, up to 5",
       "items": {
@@ -3806,6 +4087,7 @@
      "count",
      "first_seen",
      "last_seen",
+     "bytes",
      "ports",
      "protocols",
      "from",
@@ -5295,13 +5577,26 @@
      "machines": {
       "description": "the machines that held the address in the time range",
       "type": "integer"
+     },
+     "names": {
+      "description": "its names at time (null: at the end), best first; at most 10 (D47)",
+      "items": {
+       "$ref": "#/components/schemas/HostName"
+      },
+      "type": "array"
+     },
+     "outside": {
+      "description": "whether it is outside internal_nets",
+      "type": "boolean"
      }
     },
     "required": [
      "ip",
      "time",
      "machine",
-     "machines"
+     "machines",
+     "names",
+     "outside"
     ],
     "type": "object"
    },
@@ -5395,6 +5690,29 @@
     },
     "required": [
      "ip"
+    ],
+    "type": "object"
+   },
+   "HostName": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "as the evidence has it, so perhaps an attacker's choice; what doesn't print is escaped",
+      "type": "string"
+     },
+     "source": {
+      "description": "TB_HOSTS_FILE, or the evidence that gives it",
+      "enum": [
+       "hosts file",
+       "DHCP",
+       "DNS"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "source"
     ],
     "type": "object"
    },
@@ -5527,6 +5845,17 @@
       ],
       "description": "case backend: the last such moment"
      },
+     "bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the bytes of its flows, both ways; null when none of them says"
+     },
      "ports": {
       "description": "the most used destination ports, up to 5",
       "items": {
@@ -5583,6 +5912,7 @@
      "count",
      "first_seen",
      "last_seen",
+     "bytes",
      "ports",
      "protocols",
      "status",
@@ -5776,6 +6106,17 @@
       ],
       "description": "case backend: the last such moment"
      },
+     "bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the bytes of its flows, both ways; null when none of them says"
+     },
      "ports": {
       "description": "the most used destination ports, up to 5",
       "items": {
@@ -5812,6 +6153,7 @@
      "count",
      "first_seen",
      "last_seen",
+     "bytes",
      "ports",
      "protocols",
      "role"
@@ -6127,6 +6469,9 @@
       "type": "string"
      },
      "count": {
+      "type": "number"
+     },
+     "bytes": {
       "type": "number"
      },
      "ports": {
@@ -6589,6 +6934,7 @@
       "order": "top",
       "peers": [
        {
+        "bytes": 120,
         "count": 1,
         "first_seen": "2024-05-01T12:10:00.000Z",
         "last_seen": "2024-05-01T12:10:00.000Z",
@@ -7143,6 +7489,17 @@
       ],
       "description": "case backend: the last such moment"
      },
+     "bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the bytes of its flows, both ways; null when none of them says"
+     },
      "ports": {
       "description": "the most used destination ports, up to 5",
       "items": {
@@ -7163,6 +7520,7 @@
      "count",
      "first_seen",
      "last_seen",
+     "bytes",
      "ports",
      "protocols"
     ],

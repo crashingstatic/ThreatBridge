@@ -282,7 +282,7 @@ def test_filters_narrow_expansions_flow_lists_and_connections(client):
                                            "first_seen": "2024-05-01T12:30:00.000Z",
                                            "last_seen": "2024-05-01T12:31:00.000Z",
                                            "open_from": "2024-05-01T12:30:00.000Z",
-                                           "open_to": "2024-05-01T12:31:00.000Z", "ports": [53, 80],
+                                           "open_to": "2024-05-01T12:31:00.000Z", "bytes": 240, "ports": [53, 80],
                                            "protocols": ["dns", "http"]}
     r = client.get(f"/api/edge?src={A}&dst={Y}")
     assert r.status_code == 400 and r.get_json()["error"] == "from (start of the first flow) is required"
@@ -518,7 +518,7 @@ def test_suspect_connections(client):
                            "called_back": False,
                            "first_seen": "2024-05-01T12:10:00.000Z", "last_seen": "2024-05-01T12:10:00.000Z",
                            "open_from": "2024-05-01T12:10:00.000Z", "open_to": "2024-05-01T12:10:00.001Z",
-                           "ports": [3389], "protocols": ["rdp"],
+                           "bytes": 120, "ports": [3389], "protocols": ["rdp"],
                            "within": [["2024-05-01T12:10:00.000Z", "2024-05-01T12:10:00.001Z"]]}
     # Marking A -> Y's first flow (12:30) marks A and Y, reached then: the flow is kept as marked,
     # and the next ones as suspect, the one at 13:40 too: A can be left at any time after.
@@ -791,12 +791,13 @@ def test_demo_backend_counts_only_what_passes(direction):
         rows = backend.flows(src, dst, lo, hi, 0, 10 ** 6, scope)["flows"]
         assert rows and all(r["dport"] != 443 for r in rows)
         seen = {"count": len(rows), "first_seen": rows[0]["start"], "last_seen": rows[-1]["start"],
-                "ports": top_ports(rows), "protocols": sorted({x for r in rows for x in r["protocols"]})}
+                "bytes": sum(r["bytes"] for r in rows), "ports": top_ports(rows), "protocols": sorted({x for r in rows for x in r["protocols"]})}
         assert p == dict(whole, **seen)
         assert backend.edge(src, dst, lo, hi, scope) == {"source": src, "target": dst, **seen}
     src, dst = (some[0]["peer"], ip) if direction == "in" else (ip, some[0]["peer"])
     assert backend.edge(src, dst, t0, t1, Scope(filters.parse("dport 1"))) == {
-        "source": src, "target": dst, "count": 0, "first_seen": None, "last_seen": None, "ports": [], "protocols": []}
+        "source": src, "target": dst, "count": 0, "first_seen": None, "last_seen": None, "bytes": None, "ports": [],
+        "protocols": []}
     # A marked flow passes even a filter nothing else does.
     row = backend.flows(src, dst, t0, t1, 0, 1)["flows"][0]
     mark = comp.parse_flow({"src": src, "dst": dst, "start": row["start"], "sport": row["sport"],
@@ -822,7 +823,7 @@ def test_elasticsearch_queries_carry_filters_and_marked_flows(monkeypatch):
     backend.flows(A, X, t0, t1, 0, 50, scope)
     assert backend.edge(A, X, t0, t1, scope) == {
         "source": A, "target": X, "count": 3, "first_seen": "2024-05-01T12:05:00.000Z",
-        "last_seen": "2024-05-01T12:06:00.000Z", "ports": [445], "protocols": ["smb"]}
+        "last_seen": "2024-05-01T12:06:00.000Z", "bytes": None, "ports": [445], "protocols": ["smb"]}
     assert sent[-1] == es_details_body(cfg, A, "out", t0, t1, [X], [], es_scope(cfg, scope))
     clause = es_scope(cfg, scope).query
     assert len(sent) == 5 and all(clause in body["query"]["bool"]["filter"] for body in sent)
@@ -835,4 +836,4 @@ def test_elasticsearch_queries_carry_filters_and_marked_flows(monkeypatch):
     assert es_scope(cfg, None) is None
     reply["aggregations"] = {}
     assert backend.edge(A, X, t0, t1) == {"source": A, "target": X, "count": 0, "first_seen": None,
-                                          "last_seen": None, "ports": [], "protocols": []}
+                                          "last_seen": None, "bytes": None, "ports": [], "protocols": []}

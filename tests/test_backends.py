@@ -115,12 +115,13 @@ def test_elastic_top_peers():
         "peers": {"buckets": [
             {"key": "10.0.0.7", "doc_count": 9, "first_seen": {"value": 1714564800000.0},
              "last_seen": {"value_as_string": "2024-05-01T12:30:00.000Z"},
-             "ports": {"buckets": [{"key": 443}, {"key": 80}]},
+             "ports": {"buckets": [{"key": 443}, {"key": 80}]}, "bytes0": {"value": 1200.0}, "bytes1": {"value": 34.0},
              # Zeek's service: lists, aliases, and records it named nothing for, by transport.
              "protocols": {"buckets": [
                  {"key": "smb,ntlm,gssapi"}, {"key": "krb_tcp"},
                  {"key": "", "transports": {"buckets": [{"key": "tcp"}, {"key": "icmp"}]}}]}},
             {"key": "10.0.0.8", "doc_count": 1, "first_seen": {"value": None}, "last_seen": {},
+             "bytes0": {"value": 0.0}, "bytes1": {"value": 0.0},          # no record has the field
              "protocols": {"buckets": [{"key": "", "transports": {"buckets": [{"key": "icmp"}]}}]}}]},
         "distinct": {"value": 42}}})
     be = ElasticBackend(Config(es_url="https://es.example:9200/", es_index="logs-zeek-*", es_timeout=7))
@@ -128,15 +129,31 @@ def test_elastic_top_peers():
     res = be.neighbors("10.0.0.5", "in", T0, T1, 2, "top", [])
     assert res == {"peers": [
         {"peer": "10.0.0.7", "count": 9, "first_seen": "2024-05-01T12:00:00.000Z",
-         "last_seen": "2024-05-01T12:30:00.000Z", "ports": [443, 80],
+         "last_seen": "2024-05-01T12:30:00.000Z", "bytes": 1234, "ports": [443, 80],
          "protocols": ["gssapi", "icmp", "krb", "ntlm", "smb", "unknown"]},
-        {"peer": "10.0.0.8", "count": 1, "first_seen": None, "last_seen": None, "ports": [],
+        {"peer": "10.0.0.8", "count": 1, "first_seen": None, "last_seen": None, "bytes": None, "ports": [],
          "protocols": ["icmp"]}],
         "distinct_peers": 42, "truncated": False}
     [call] = es.calls
     assert call["url"] == "https://es.example:9200/logs-zeek-*/_search"
     assert (call["timeout"], call["params"]) == (7, {"ignore_unavailable": "true"})
     assert call["json"] == q.es_top_body(be.cfg, "10.0.0.5", "in", T0, T1, 2, [])
+
+
+def test_elastic_activity_asks_for_so_many_connections_at_a_time():
+    sent = [("10.0.0.1", f"10.1.{i // 250}.{i % 250}", 1714564800.0, 1714564800.0 + i, None) for i in range(300)]
+    edges = [e[:4] for e in sent]
+    es = RecordingES({"aggregations": {"src": {"buckets": [{"key": "10.0.0.1", "dst": {"buckets": [
+        {"key": "10.1.0.7", "times": {"buckets": [{"key": 1714564800000, "doc_count": 2}, {"key": 1714564920000, "doc_count": 5}]}},
+        {"key": "10.9.9.9", "times": {"buckets": [{"key": 1714564800000, "doc_count": 9}]}}]}}]}}})     # not asked about
+    be = ElasticBackend(Config(es_url="https://es.example:9200/"))
+    be.session = es
+    found = be.activity(sent, 1714564800, 60, 6)
+    assert [k for k, got in enumerate(found) if got] == [7] and found[7] == {0: 4, 2: 10}   # both searches said so
+    assert [c["json"] for c in es.calls] == [q.es_activity_body(be.cfg, edges[:250], 60), q.es_activity_body(be.cfg, edges[250:], 60)]
+    es.calls.clear()
+    be.activity(sent, 1714564800, 1, 500)                     # 60,000 numbers in an answer at most
+    assert len(es.calls) == 3
 
 
 def test_rarest_is_exact_across_pages():

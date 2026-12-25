@@ -165,6 +165,9 @@ jobs:
         env:
           JS_COVERAGE: ${{ runner.temp }}/js-coverage
           TB_SAVED_MAPS: ${{ runner.temp }}/saved-maps
+      - run: TB_URL=http://127.0.0.1:5056 node tests/ui_list.mjs "$RUNNER_TEMP/shots"
+        env:
+          JS_COVERAGE: ${{ runner.temp }}/js-coverage
       - name: The maps the browser tests saved match the map document format (D22)
         run: TB_SAVED_MAPS="$RUNNER_TEMP/saved-maps" python -m pytest -q tests/test_openapi.py -k browser_tests_saved
       - name: JavaScript coverage (what the browser tests ran of app.js)

@@ -25,9 +25,11 @@
   let shownExcludes = [];      // the shared exclude list, as last read
   const FLOW_PAGE = 50;
   const WRITE_HEADERS = { "Content-Type": "application/json", "X-ThreatBridge": "1" };
-  const COLORS = { root: "#e5484d", in: "#3e9bff", out: "#f5a524", node: "#9aa7bd",
-                   up: "#a78bfa", down: "#2dd4bf", attack: "#ff4d5e", compromised: "#b4232a",
-                   outline: "#ff8a8a", route: "#f472b6", protocol: "#ffe066" };
+  // Each colour says one thing (D47). Every pair that can meet is told apart by colour-blind
+  // analysts, too, and stands out from the background: tests/test_colours.py computes it.
+  const COLORS = { node: "#9aa7bd", edge: "#76859c", root: "#47a4ff", outside: "#ffd447",
+                   up: "#9152ff", down: "#10d0a8", attack: "#ff7f57", compromised: "#d42a2a",
+                   outline: "#ff8a8a", route: "#f5a3f7", protocol: "#ffe066", selected: "#ffffff", mark: "#d8dee9" };
 
   const cy = cytoscape({
     container: $("cy"),
@@ -36,32 +38,31 @@
     style: [
       // Labels are sized with the map: they shrink as it zooms out, and are never hidden (D34).
       { selector: "node", style: {
-          "background-color": COLORS.node, label: "data(id)", color: "#d8dee9",
+          "background-color": COLORS.node, label: "data(label)", color: "#d8dee9", "text-wrap": "wrap",
           "font-size": 12, "text-valign": "bottom", "text-margin-y": 4, width: 18, height: 18,
           "text-background-color": "#11151c", "text-background-opacity": 0.7, "text-background-padding": 1 } },
-      // The IOC host: a diamond with a white border, not only its red (D34); an
+      { selector: "node[?outside]", style: { "background-color": COLORS.outside, shape: "round-rectangle" } },
+      // The IOC host: a diamond with a white border, not only its blue (D34); an
       // expanded host's border, below, still says how it was expanded.
       // (round-diamond: this Cytoscape misses a click at the centre of a plain diamond.)
       { selector: "node[?root]", style: { "background-color": COLORS.root, shape: "round-diamond", width: 32, height: 32,
                                           "border-width": 2, "border-color": "#fff" } },
-      { selector: "node[?expandedIn], node[?expandedOut]", style: { "border-width": 2, "border-color": "#d8dee9" } },
+      { selector: "node[?expandedIn], node[?expandedOut]", style: { "border-width": 2, "border-color": COLORS.mark } },
       { selector: "node[?expandedIn][?expandedOut]", style: { "border-width": 3, "border-color": "#fff" } },
+      // A connection is as wide as its bytes are many, from 100 to 10 GB (D47).
       { selector: "edge", style: {
-          width: "mapData(logCount, 0, 4, 1, 7)", "curve-style": "bezier",
+          width: "mapData(logBytes, 2, 10, 1, 8)", "curve-style": "bezier",
+          "line-color": COLORS.edge, "target-arrow-color": COLORS.edge, "source-arrow-color": COLORS.edge,
           "target-arrow-shape": "triangle", "arrow-scale": 0.9, label: "data(label)",
           "font-size": 8, color: "#8a94a6", "text-rotation": "autorotate", "text-background-color": "#11151c",
           "text-background-opacity": 0.8, "text-background-padding": 1 } },
-      { selector: "edge[direction = 'in']", style: {
-          "line-color": COLORS.in, "target-arrow-color": COLORS.in, "source-arrow-color": COLORS.in } },
-      { selector: "edge[direction = 'out']", style: {
-          "line-color": COLORS.out, "target-arrow-color": COLORS.out, "source-arrow-color": COLORS.out } },
       { selector: "node[?compromised]", style: {
           "background-color": COLORS.compromised, "border-width": 3, "border-color": COLORS.outline } },
       // Marked connections are solid, suspect ones dashed (D16). Marked ones, and those on a path
       // between compromised hosts (D45), are dark red, outlined light red. An attack path or a path
       // between two hosts keeps its own colour, dashed or solid as above.
       { selector: "edge.marked, edge.joining", style: {
-          width: "mapData(logCount, 0, 4, 3, 8)", "line-color": COLORS.compromised,
+          width: "mapData(logBytes, 2, 10, 3, 8)", "line-color": COLORS.compromised,
           "target-arrow-color": COLORS.compromised, "source-arrow-color": COLORS.compromised,
           "line-outline-width": 1.5, "line-outline-color": COLORS.outline, "z-index": 9 } },
       { selector: "edge.suspect", style: { "line-style": "dashed", "line-dash-pattern": [10, 6] } },
@@ -81,7 +82,7 @@
       { selector: "edge.down", style: {
           "line-color": COLORS.down, "target-arrow-color": COLORS.down, width: 5, "z-index": 11 } },
       { selector: "edge.line-selected", style: {
-          "line-color": "#ffffff", "target-arrow-color": "#ffffff", width: 6, "z-index": 12 } },
+          "line-color": COLORS.selected, "target-arrow-color": COLORS.selected, width: 6, "z-index": 12 } },
       { selector: "node.up", style: { "border-width": 4, "border-color": COLORS.up } },
       { selector: "node.down", style: { "border-width": 4, "border-color": COLORS.down } },
       { selector: ".faded", style: { opacity: 0.15 } },
@@ -92,14 +93,16 @@
           "z-index": 20 } },
       // An address more than one machine held in the time range (D27): a dashed outline, outside
       // the border, which says whether the host was expanded.
-      { selector: "node[?shared]", style: { "outline-width": 2, "outline-style": "dashed", "outline-color": COLORS.out,
+      { selector: "node[?shared]", style: { "outline-width": 2, "outline-style": "dashed", "outline-color": COLORS.mark,
                                             "outline-offset": 2 } },
       // Beacons and long connections (ATK-12): a marker halfway along.
-      { selector: "edge[?long]", style: { "mid-target-arrow-shape": "square", "mid-target-arrow-color": "#d8dee9" } },
-      { selector: "edge[?beacon]", style: { "mid-target-arrow-shape": "diamond", "mid-target-arrow-color": "#d8dee9" } },
+      { selector: "edge[?long]", style: { "mid-target-arrow-shape": "square", "mid-target-arrow-color": COLORS.mark } },
+      { selector: "edge[?beacon]", style: { "mid-target-arrow-shape": "diamond", "mid-target-arrow-color": COLORS.mark } },
       // Hidden by the marks: restored when they change (D16). Hiding comes before any dimming.
       { selector: ".mark-hidden", style: { display: "none" } },
       { selector: ":selected", style: { "overlay-color": "#fff", "overlay-opacity": 0.15 } },
+      // The connection of the row pointed at in the list under the map, and its hosts (D47).
+      { selector: ".pointed", style: { opacity: 1, "overlay-color": "#fff", "overlay-opacity": 0.3, "z-index": 30 } },
     ],
   });
 
@@ -286,6 +289,7 @@
   const PLACE_GAP = 80;      // the least distance from a new host to any other
   const PLACE_RINGS = 8;
   const PLACE_CLEAR = 20;    // the least distance between a host and a connection from its parent
+  const HOST_CLEAR = 11;     // a connection nearer to a host than this passes over it: it is 18 wide
   const SPACING = PLACE_RING;  // the distance Fit keeps between hosts (model units)
   const isPlaced = (n) => n.scratch("_placed") === true;
   const setPlaced = (nodes) => nodes.forEach((n) => { n.scratch("_placed", true); });
@@ -293,7 +297,33 @@
   cy.on("dragfree", "node", (e) => { e.target.scratch("_pinned", true); });
   // Fit: the whole map in view, at the map's size now (Cytoscape notices a resized window only
   // a little later).
-  const fitView = () => { cy.resize(); cy.fit(cy.elements().not(".mark-hidden"), 30); };
+  const fitView = () => { cy.resize(); measureLabels(); cy.fit(cy.elements().not(".mark-hidden"), 20); };
+  // Cytoscape measures a changed label when it next draws it. Asked before that how big the map is, it
+  // goes by the old label, and then cuts the new one to that size: so measure those first.
+  const relabelled = cy.collection();
+  cy.on("data", "node, edge", (e) => {
+    if (e.target.scratch("_label") === e.target.data("label")) return;
+    e.target.scratch("_label", e.target.data("label"));
+    relabelled.merge(e.target);
+  });
+  function measureLabels() {
+    relabelled.recalculateRenderedStyle(false);
+    relabelled.unmerge(relabelled);
+  }
+  const allInView = () => {
+    measureLabels();
+    const box = cy.elements().not(".mark-hidden").boundingBox(), view = cy.extent();
+    return box.x1 >= view.x1 && box.x2 <= view.x2 && box.y1 >= view.y1 && box.y2 <= view.y2;
+  };
+  // Before the map's size changes; call what it returns after. The whole map stays in view if it was;
+  // if the analyst had zoomed in, what is in the middle stays there.
+  function holdView() {
+    const whole = allInView(), height = cy.height();
+    return () => {
+      cy.resize();
+      if (whole) fitView(); else cy.panBy({ x: 0, y: (cy.height() - height) / 2 });
+    };
+  }
 
   // Tidy (toolbar, the map's menu): the whole map laid out again. Hosts placed by hand move
   // too, so it asks first when there are any (D37).
@@ -329,6 +359,31 @@
   }
   const ringLength = (r) => { const [sx, sy] = stretch(); return 2 * Math.PI * r * Math.sqrt((sx * sx + sy * sy) / 2); };
 
+  // Places for `count` hosts in a ring around the middle, turned, and each moved a little where there is
+  // room, so that their connections to it pass as far as can be from the hosts at `taken`, inside the
+  // ring; if some must pass over one, as few as can be.
+  function ringClear(r, count, taken) {
+    const middle = { x: 0, y: 0 }, STEPS = Math.max(360, 24 * count), wide = STEPS / count;
+    if (!taken.length || taken.length * STEPS > 4e5) return ringPlaces(middle, r, count);
+    const fine = ringPlaces(middle, r, STEPS), room = fine.map((q) => Math.min(...taken.map((o) => segmentDistance(o, middle, q))));
+    const most = Math.max(0, Math.floor((wide - (PLACE_GAP * 1.05 * STEPS) / ringLength(r)) / 2));      // still PLACE_GAP apart
+    let best = null;
+    for (const clear of [4 * HOST_CLEAR, 3 * HOST_CLEAR, 2 * HOST_CLEAR, HOST_CLEAR]) {
+      for (let turn = 0; turn < wide; turn += Math.max(1, Math.floor(wide / 24))) {
+        let over = 0;
+        const places = [...Array(count).keys()].map((k) => {
+          const want = Math.round(turn + k * wide), at = (d) => (want + d + STEPS) % STEPS;
+          for (let d = 0; d <= most; d++) for (const i of [at(d), at(-d)]) if (room[i] >= clear) return fine[i];
+          over += 1;
+          return fine[at(0)];
+        });
+        if (!over) return places;
+        if (clear === HOST_CLEAR && (!best || over < best.over)) best = { over, places };
+      }
+    }
+    return best.places;
+  }
+
   // The whole map laid out: the IOC host in the middle (without one, the host with the most
   // connections), the hosts connected to it in rings around it, each further host next to the one
   // it came from, outwards; then the view fitted to it. In a ring the hosts are in the order of
@@ -353,17 +408,9 @@
     for (let r = SPACING; peers.length; r += RING_STEP) {
       const here = peers.splice(0, holds(r, gap))
         .sort((a, b) => first(a).localeCompare(first(b)) || a.id().localeCompare(b.id()));
-      // Turned so that its connections pass as far as can be from the hosts inside it.
-      const turns = taken.length ? Math.min(24, Math.ceil(2e6 / (here.length * taken.length))) : 1;
-      let best = null;
-      for (let t = 0; t < turns; t++) {
-        const places = ringPlaces({ x: 0, y: 0 }, r, here.length, t / turns);
-        const room = Math.min(...places.flatMap((q) => taken.map((o) => Math.min(
-          segmentDistance(o, { x: 0, y: 0 }, q), Math.hypot(o.x - q.x, o.y - q.y) - SPACING + PLACE_CLEAR))));
-        if (!best || room > best.room) best = { room, places };
-      }
-      here.forEach((n, i) => place(n, best.places[i]));
-      taken.push(...best.places);
+      const places = ringClear(r, here.length, taken);
+      here.forEach((n, i) => place(n, places[i]));
+      taken.push(...places);
     }
     const further = nodes.filter((n) => !isPlaced(n));
     placeNew(further, nodes);
@@ -433,6 +480,7 @@
 
   // After the map changed: a new map laid out in rings, or its new hosts placed; then Fit.
   function relayout() {
+    showStrip();
     const fresh = cy.nodes().filter((n) => !isPlaced(n));
     if (fresh.nonempty()) {
       if (fresh.length === cy.nodes().length) {
@@ -552,8 +600,9 @@
     }
   }
 
-  // ---- machines behind addresses (D27): from the case's DHCP evidence, the machine each host
-  // was at its time, and whether its address changed hands in the time range.
+  // ---- names (D47) and machines behind addresses (D27): what each host was called at its time, from
+  // the hosts file and the evidence, and whether it is an outside address; from DHCP evidence, the
+  // machine it was then, and whether its address changed hands in the time range.
   let machinesAsked = 0;
   const hasLeases = () => Boolean(cfg.case && cfg.case.leases);
   const hasLogons = () => Boolean(cfg.case && cfg.case.logons);   // D28: accounts from Windows events
@@ -562,8 +611,21 @@
     (!m || m.sources.some((s) => cfg.case.dhcp_read_as_utc.includes(s)));
   const machineText = (m) => (m ? `${m.name || "no name"} (${m.mac})` : "unknown");
 
+  // A host's name as the map has room for it, "" if it has none. Of an inside host's, the first
+  // part: "dc01" of dc01.corp.example. An outside host's keeps its end, which says whose it is:
+  // login.microsoft.com.evil.example isn't Microsoft's.
+  const NAME_SHOWN = 22;
+  function shortName(n) {
+    const names = n.data("names") || [];
+    if (!names.length) return "";
+    const full = names[0].name, name = n.data("outside") || /^[\d.]+$/.test(full) ? full : full.split(".")[0];
+    if (name.length <= NAME_SHOWN) return name;
+    return n.data("outside") ? `…${name.slice(1 - NAME_SHOWN)}` : `${name.slice(0, NAME_SHOWN - 1)}…`;
+  }
+  // Names in evidence may be an attacker's choice: the address is always there, too.
+  const hostLabel = (n) => [shortName(n), n.id()].filter((t) => t).join("\n");
+
   async function refreshMachines() {
-    if (!hasLeases()) return;
     const asked = ++machinesAsked;
     const hosts = cy.nodes().map((n) => ({ ip: n.id(), time: n.data("anchor") || null }));
     const body = { hosts };
@@ -571,14 +633,16 @@
     if ($("range-to").value.trim()) body.range_to = $("range-to").value.trim();
     const r = await getJSON("/api/machines", { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) });
     if (asked !== machinesAsked) return;          // the map changed meanwhile: a newer answer comes
+    const whole = allInView();
     cy.batch(() => {
       for (const h of r.hosts) {
         const n = cy.getElementById(h.ip);
         if (n.empty()) continue;
-        n.data("machine", h.machine);
-        n.data("shared", h.machines > 1);
+        n.data({ machine: h.machine, shared: h.machines > 1, names: h.names, outside: h.outside });
+        n.data("label", hostLabel(n));
       }
     });
+    if (whole && !allInView()) fitView();         // longer labels at the edge
     if (detailsFor) refreshDetails(detailsFor);
   }
 
@@ -587,7 +651,7 @@
     let n = cy.getElementById(ip);
     if (n.empty()) {
       n = cy.add({ group: "nodes", data: Object.assign(
-        { id: ip, anchor: first, compromised: compromised.has(ip) }, extra || {}) });
+        { id: ip, label: ip, anchor: first, compromised: compromised.has(ip) }, extra || {}) });
     }
     if (first) contact(n, first, last && last > first ? last : first);
     return n;
@@ -610,17 +674,17 @@
   // marks narrow it to its marked and suspect flows (shown()). full.whole: it counts every flow
   // open from open_from to open_to, not only those of a path or a threat line.
   function edgeData(src, dst, direction, found) {
-    const { count, ports, protocols, first_seen, last_seen } = found;
+    const { count, bytes, ports, protocols, first_seen, last_seen } = found;
     // When its flows were open; Security Onion goes by when they started.
-    const full = { count, ports, protocols, first_seen, last_seen,
+    const full = { count, bytes, ports, protocols, first_seen, last_seen,
                    open_from: found.open_from || first_seen, open_to: found.open_to || last_seen,
                    whole: found.whole !== false };
     return Object.assign({ id: `${src}->${dst}`, source: src, target: dst, direction, full }, shown(full));
   }
 
   function shown(d) {
-    return { count: d.count, ports: d.ports, protocols: d.protocols, first_seen: d.first_seen,
-             last_seen: d.last_seen, open_from: d.open_from, open_to: d.open_to, logCount: Math.log10(d.count + 1),
+    return { count: d.count, bytes: d.bytes, ports: d.ports, protocols: d.protocols, first_seen: d.first_seen,
+             last_seen: d.last_seen, open_from: d.open_from, open_to: d.open_to, logBytes: Math.log10((d.bytes || 0) + 1),
              label: `${d.count}${d.ports.length ? " · " + d.ports.join(",") : ""}` };
   }
 
@@ -641,7 +705,7 @@
     } else if (!was.whole || !inside(now, was.open_from, was.open_to)) {
       const least = (k) => [was[k], now[k]].sort()[0], most = (k) => [was[k], now[k]].sort()[1];
       const both = (k) => [...new Set([...was[k], ...now[k]])];
-      const full = { count: Math.max(was.count, now.count), ports: both("ports"), protocols: both("protocols"),
+      const full = { count: Math.max(was.count, now.count), bytes: Math.max(was.bytes || 0, now.bytes || 0) || null, ports: both("ports"), protocols: both("protocols"),
                      first_seen: least("first_seen"), last_seen: most("last_seen"),
                      open_from: least("open_from"), open_to: most("open_to"), whole: false };
       e.removeData("kept");
@@ -985,8 +1049,10 @@
 
   function nodeDetails(n) {
     detailsFor = n.id();
+    const names = (n.data("names") || []).map((x) => `${x.name} (${x.source})`);
     const rows = [
-      ["Host", n.id()], [n.data("root") ? "Anchor time" : "First contact", n.data("anchor")],
+      ["Host", n.id()], ...(names.length ? [[names.length > 1 ? "Names" : "Name", names.join(", ")]] : []),
+      ...(n.data("outside") ? [["Outside address", "yes"]] : []), [n.data("root") ? "Anchor time" : "First contact", n.data("anchor")],
       ...contactsShown(n).slice(1).map((t) => ["Last contact", t]), ["IOC root", n.data("root") ? "yes" : "no"],
       ["Compromised", compromisedText(n.id())],
       ["Hops from IOC", n.data("depth")],
@@ -1011,12 +1077,21 @@
     }
   }
 
+  // "5.3 GB"; "" when unknown.
+  function volume(bytes) {
+    if (bytes == null) return "";
+    const unit = Math.min(4, Math.max(0, Math.floor(Math.log10(Math.max(bytes, 1) * 1.0005) / 3)));
+    const n = bytes / 1000 ** unit;
+    return `${unit && n < 99.95 ? n.toFixed(1) : Math.round(n)} ${["B", "kB", "MB", "GB", "TB"][unit]}`;
+  }
+  const bytesText = (bytes) => (bytes == null ? null
+    : bytes.toLocaleString("en-US") + (bytes < 1000 ? "" : ` (${volume(bytes)})`));
+
   function edgeDetails(e) {
     detailsFor = null;
     const rows = [
       ["Source", e.data("source")], ["Destination", e.data("target")],
-      ["Direction", e.data("direction") === "in" ? "inbound" : "outbound"],
-      ["Connections", e.data("count")], ["Top dst ports", (e.data("ports") || []).join(", ")],
+      ["Connections", e.data("count")], ["Bytes", bytesText(e.data("bytes"))], ["Top dst ports", (e.data("ports") || []).join(", ")],
       ["Protocols", e.data("protocols").map(protocolName).join(", ")],
       ["First seen", e.data("first_seen")], ["Last seen", e.data("last_seen")],
     ];
@@ -1242,6 +1317,13 @@
   const typing = (t) => t && (t.closest("input, textarea, select") || t.isContentEditable);
   document.addEventListener("keydown", (e) => {
     if (!(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) || typing(e.target) || !menu.hidden) return;
+    const row = e.target.closest && e.target.closest("#strip-rows tr");
+    if (row) {
+      const at = row.getBoundingClientRect();
+      e.preventDefault();
+      connectionMenu(cy.getElementById(row.dataset.edge), at.left + 20, at.bottom, true);
+      return;
+    }
     const chosen = cy.$(":selected").not(".mark-hidden").first();
     const box = $("cy").getBoundingClientRect();
     if (chosen.empty()) {                      // nothing selected: the map's own menu, if it has the focus
@@ -1266,8 +1348,10 @@
     const text = $("find-host").value.trim();
     if (!text) return;
     const shown = cy.nodes().not(".mark-hidden");
-    const n = shown.filter((m) => m.id() === text).first().nonempty()
-      ? shown.filter((m) => m.id() === text).first() : shown.filter((m) => m.id().startsWith(text)).first();
+    const want = text.toLowerCase(), named = (m) => (m.data("names") || []).map((x) => x.name.toLowerCase());
+    const n = [(m) => m.id() === want, (m) => named(m).includes(want), (m) => m.id().startsWith(want),
+               (m) => named(m).some((name) => name.startsWith(want))]
+      .map((fits) => shown.filter(fits).first()).find((found) => found.nonempty()) || cy.collection();
     if (n.empty()) { setStatus(`${text} is not on the map`); return; }
     cy.$(":selected").unselect();
     n.select();
@@ -1337,6 +1421,321 @@
       if (id !== "window") loadFlagged().catch(fail);
     });
   }
+
+  // ---- the connections in time order (D47): a list under the map, one row per connection drawn, by first
+  // contact, with when it was active, its flows and its bytes. A host selected on the map limits it
+  // to that host's connections.
+  const LIST_SHOWN = 500;        // rows, until the analyst asks for all; more connections than that
+                                 // are asked about only as their rows are shown
+  const LIST_SMALLEST = 74, LIST_SIZE = 150;     // its height: one row, and at first five (pixels)
+  const LIST_KEPT = "threatbridge-list";         // its height and whether it is closed, in this browser
+  const list = { host: null, by: "first", back: false, all: false, drawn: "", rows: [], asked: null,
+                 axis: null, active: new Map(), left: new Set(), size: LIST_SIZE, closed: false };
+
+  const SORTS = {
+    first: (a, b) => (a.first < b.first ? -1 : a.first > b.first ? 1 : 0),
+    pair: (a, b) => a.pair.localeCompare(b.pair, "en", { numeric: true }),
+    port: (a, b) => a.port.localeCompare(b.port, "en", { numeric: true }),
+    flows: (a, b) => b.flows - a.flows,                                       // most first
+    bytes: (a, b) => (b.bytes ?? -1) - (a.bytes ?? -1),
+  };
+  // What a row's connection is on the map, drawn in the same colour; the first that applies.
+  const LOOKS = { "line-selected": "", down: "threat line: later", up: "threat line: earlier", route: "path between two hosts",
+                  attack: "attack path", marked: "marked", joining: "suspect, on a path between compromised hosts" };
+
+  function listRows() {
+    const rows = cy.edges().not(".mark-hidden").map((e) => {
+      const d = e.data(), ends = [e.source(), e.target()].map((n) => ({ ip: n.id(), name: shortName(n), outside: Boolean(n.data("outside")) }));
+      return { id: e.id(), first: d.first_seen || d.open_from || "", ends, pair: ends.map((x) => x.name || x.ip).join(" "),
+               port: [d.protocols.map(protocolName).join("/"), d.ports.join(",")].filter((t) => t).join(" "),
+               flows: d.count, bytes: d.bytes, look: Object.keys(LOOKS).find((c) => e.hasClass(c)) || "",
+               faded: e.hasClass("faded") || e.hasClass("proto-dim") };
+    });
+    const order = SORTS[list.by], turn = list.back ? -1 : 1;
+    return rows.sort((a, b) => turn * order(a, b) || SORTS.first(a, b) || (a.id < b.id ? -1 : 1));
+  }
+
+  // The map changed: draw the list again, once for all of it.
+  let listTimer = null;
+  const listDue = () => { if (!listTimer) listTimer = setTimeout(drawList, 40); };
+  cy.on("add remove data class", "edge", listDue);
+  cy.on("data", "node", listDue);
+
+  function drawList() {
+    clearTimeout(listTimer);
+    listTimer = null;
+    const every = listRows(), host = list.host && cy.getElementById(list.host);
+    const mine = host ? every.filter((r) => r.ends.some((x) => x.ip === list.host)) : every;
+    const rows = list.all ? mine : mine.slice(0, LIST_SHOWN);
+    const n = (v) => v.toLocaleString("en-US");
+    $("strip-note").textContent = host ? `${shortName(host) || list.host}: ${n(mine.length)} of ${n(every.length)}` : n(every.length);
+    $("strip-every").hidden = !host;
+    $("strip-more").hidden = rows.length === mine.length;
+    $("strip-more").textContent = `Show all ${n(mine.length)}`;
+    for (const th of $("strip-head").querySelectorAll("th[data-sort]")) {
+      const chosen = th.dataset.sort === list.by, falling = ["flows", "bytes"].includes(list.by) !== list.back;
+      if (chosen) th.setAttribute("aria-sort", falling ? "descending" : "ascending"); else th.removeAttribute("aria-sort");
+    }
+    const drawn = JSON.stringify(rows);
+    if (drawn !== list.drawn) {
+      list.drawn = drawn;
+      list.rows = rows;
+      const focused = document.activeElement && document.activeElement.closest("#strip-rows tr");
+      $("strip-rows").replaceChildren(...rows.map(listRow));
+      drawLanes();
+      if (focused) (rowOf(focused.dataset.edge) || $("strip-body")).focus();
+    }
+    showChosen(false);
+    if (!list.closed) askActivity(every.length <= LIST_SHOWN ? every : rows).catch(fail);
+  }
+
+  const rowOf = (id) => [...$("strip-rows").children].find((tr) => tr.dataset.edge === id);
+
+  function listRow(r) {
+    const end = (x) => [el("span", { className: "sw outside", hidden: !x.outside }),
+                        el("span", { className: x.outside ? "name end" : "name" }, el("span", { textContent: x.name })),
+                        el("span", { className: x.name ? "address" : "address only", textContent: x.ip })];
+    const pair = el("div", { className: "pair" }, ...end(r.ends[0]), el("span", { textContent: "→" }), ...end(r.ends[1]));
+    if (LOOKS[r.look]) pair.append(el("span", { className: "unseen", textContent: `, ${LOOKS[r.look]}` }));
+    const tr = el("tr", { className: [r.look, r.faded ? "faded" : ""].join(" ").trim(), tabIndex: -1 },
+      el("td", { textContent: r.first.slice(0, 19).replace("T", " ") }), el("td", {}, pair), el("td", { textContent: r.port }),
+      el("td", { className: "lane" }), el("td", { className: "number", textContent: r.flows.toLocaleString("en-US") }),
+      el("td", { className: "number", textContent: volume(r.bytes) || "—" }));
+    tr.dataset.edge = r.id;
+    return tr;
+  }
+
+  // Ask when these connections were active, unless that is known. Bars are drawn when it is.
+  async function askActivity(rows) {
+    let room = cfg.limits ? cfg.limits.within : 0;
+    const left = new Set();                  // no bars: of an old file without times, or too many to send
+    const edges = rows.map((r) => cy.getElementById(r.id)).map((e) => {
+      const span = { source: e.data("source"), target: e.data("target"), from: e.data("open_from"), to: e.data("open_to") };
+      const within = e.data("kept") && e.data("kept").within;       // the marked and suspect flows' times
+      if (!span.from) { left.add(e.id()); return null; }
+      if (within) { room -= within.length; if (room < 0) { left.add(e.id()); return null; } span.within = within; }
+      return span;
+    }).filter((x) => x);
+    const what = JSON.stringify([mapNumber, filters, edges]);
+    if (what === list.asked) return;
+    list.asked = what;
+    try {
+      const r = edges.length ? await askMap("/api/activity", new URLSearchParams(), "activity", { edges })
+        : { start: null, connections: [] };
+      list.axis = r.start && { from: Date.parse(r.start) / 1000, step: r.seconds,
+                               count: Math.round((Date.parse(r.end) - Date.parse(r.start)) / 1000 / r.seconds) };
+      list.left = left;
+      list.active = new Map(r.connections.map((c) => [`${c.source}->${c.target}`, new Map(c.active)]));
+      drawLanes();
+    } catch (err) {
+      if (list.asked === what) list.asked = null;
+      throw err;
+    }
+  }
+
+  const svg = (tag, attributes, ...children) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attributes)) node.setAttribute(k, v);
+    node.append(...children);
+    return node;
+  };
+
+  // The marks on the time axis: [seconds from its start, text], as many as there is room for.
+  const TICKS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200,
+                 ...[1, 2, 7, 14, 30, 90, 365, 730, 3650].map((d) => d * 86400)];
+  function ticks(axis, width) {
+    const span = axis.count * axis.step, out = [];
+    const step = TICKS.find((s) => (width * s) / span >= (s < 60 ? 72 : 56)) || TICKS[TICKS.length - 1];
+    for (let t = Math.ceil(axis.from / step) * step; t < axis.from + span; t += step) {
+      const at = new Date(t * 1000).toISOString();
+      const cut = width * (1 - (t - axis.from) / span) < (step < 60 ? 56 : 40);       // no room left for its text
+      out.push([t - axis.from, cut ? "" : t % 86400 ? at.slice(11, step < 60 ? 19 : 16) : at.slice(span > 300 * 86400 ? 0 : 5, 10)]);
+    }
+    return out;
+  }
+
+  // Each row's bars: one per stretch of time, as high as its flows, of the row's own most.
+  function drawLanes() {
+    const axis = list.axis, head = $("strip-axis");
+    const marks = axis ? ticks(axis, head.clientWidth || 300) : [];
+    head.replaceChildren(...marks.map(([t, text]) => {
+      const s = el("span", { textContent: text });
+      s.style.left = `${(100 * t) / (axis.count * axis.step)}%`;
+      return s;
+    }));
+    const grid = marks.map(([t]) => `M${+(t / axis.step).toFixed(3)} 0V12`).join("");
+    for (const tr of $("strip-rows").children) {
+      const active = axis && list.active.get(tr.dataset.edge), lane = tr.querySelector(".lane");
+      if (!active) { lane.textContent = list.left.has(tr.dataset.edge) ? "—" : ""; continue; }
+      const most = Math.max(...active.values());
+      const bars = [...active].map(([i, flows]) => `M${i + 0.08} 12v${-(3 + (9 * flows) / most).toFixed(1)}h.84V12z`).join("");
+      lane.replaceChildren(svg("svg", { viewBox: `0 0 ${axis.count} 12`, preserveAspectRatio: "none", "aria-hidden": "true" },
+                               svg("path", { class: "grid", d: grid }), svg("path", { class: "bars", d: bars })));
+    }
+  }
+
+  // The time under the pointer in a row's bars, and the flows then.
+  function showStretch(e) {
+    const picture = e.target.closest && e.target.closest(".lane svg"), axis = list.axis, tip = $("strip-tip");
+    tip.hidden = !picture || !axis;
+    if (tip.hidden) return;
+    const box = picture.getBoundingClientRect(), active = list.active.get(picture.closest("tr").dataset.edge);
+    const i = Math.min(axis.count - 1, Math.max(0, Math.floor(((e.clientX - box.left) / box.width) * axis.count)));
+    // One pixel off a bar still means the bar.
+    const near = [i, i - 1, i + 1].find((j) => active.has(j) && Math.abs(j - i) * box.width <= 3 * axis.count) ?? i;
+    const at = (j) => new Date((axis.from + j * axis.step) * 1000).toISOString().slice(0, 19).replace("T", " ");
+    const flows = active.get(near) || 0;
+    tip.textContent = `${at(near)} → ${at(near + 1).slice(at(near).slice(0, 10) === at(near + 1).slice(0, 10) ? 11 : 0)}: ` +
+                      `${flows ? flows.toLocaleString("en-US") : "no"} flow${flows === 1 ? "" : "s"}`;
+    tip.style.left = `${Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8)}px`;
+    tip.style.top = `${e.clientY - tip.offsetHeight - 10}px`;
+  }
+
+  // The host selected on the map limits the list; so it stays while one of its connections is selected.
+  let followTimer = false;
+  cy.on("select unselect remove", () => {
+    if (followTimer) return;
+    followTimer = true;
+    queueMicrotask(() => {
+      followTimer = false;
+      const node = cy.$("node:selected"), edge = cy.$("edge:selected"), was = list.host;
+      if (node.nonempty()) list.host = node.length === 1 ? node.id() : null;
+      else if (edge.empty() || !edge.connectedNodes().some((n) => n.id() === list.host)) list.host = null;
+      if (list.host !== was) { list.all = false; drawList(); }
+      showChosen(true);
+    });
+  });
+
+  // The selected connection's row.
+  function showChosen(scroll) {
+    const chosen = new Set(cy.$("edge:selected").map((e) => e.id()));
+    let entry = null;
+    for (const tr of $("strip-rows").children) {
+      const on = chosen.has(tr.dataset.edge);
+      tr.setAttribute("aria-selected", String(on));
+      if (on) entry = tr;
+      if (on && scroll) tr.scrollIntoView({ block: "nearest" });
+    }
+    // Tab reaches one row; the arrow keys the others.
+    const stop = [...$("strip-rows").children].find((tr) => tr.tabIndex === 0);
+    if (entry || !stop) setStop(entry || $("strip-rows").firstElementChild);
+  }
+  function setStop(tr) {
+    for (const other of $("strip-rows").children) if (other.tabIndex === 0) other.tabIndex = -1;
+    if (tr) tr.tabIndex = 0;
+  }
+
+  // A row pointed at, or with the focus, shows where its connection is.
+  function pointAt(tr) {
+    const e = tr ? cy.getElementById(tr.dataset.edge) : cy.collection();
+    cy.batch(() => {
+      cy.elements(".pointed").not(e.union(e.connectedNodes())).removeClass("pointed");
+      e.union(e.connectedNodes()).addClass("pointed");
+    });
+  }
+
+  // A row is its connection: a click on it is one on the map (D3).
+  function chooseRow(tr) {
+    const e = cy.getElementById(tr.dataset.edge);
+    if (e.empty()) return;
+    cy.$(":selected").unselect();
+    e.select();
+    const box = e.boundingBox({ includeLabels: false }), view = cy.extent();
+    if (box.x2 < view.x1 || box.x1 > view.x2 || box.y2 < view.y1 || box.y1 > view.y2) cy.center(e);
+    e.emit("tap");
+  }
+
+  const rowAt = (e) => e.target.closest("#strip-rows tr");
+  $("strip-rows").addEventListener("click", (e) => { if (rowAt(e)) chooseRow(rowAt(e)); });
+  $("strip-rows").addEventListener("contextmenu", (e) => {
+    if (!rowAt(e)) return;
+    e.preventDefault();
+    connectionMenu(cy.getElementById(rowAt(e).dataset.edge), e.clientX, e.clientY);
+  });
+  $("strip-rows").addEventListener("pointerover", (e) => pointAt(rowAt(e)));
+  $("strip-rows").addEventListener("pointermove", showStretch);
+  $("strip-rows").addEventListener("pointerleave", () => { pointAt(null); $("strip-tip").hidden = true; });
+  $("strip-rows").addEventListener("focusin", (e) => { if (rowAt(e)) { setStop(rowAt(e)); pointAt(rowAt(e)); } });
+  $("strip-rows").addEventListener("focusout", () => pointAt(null));
+  $("strip-rows").addEventListener("keydown", (e) => {
+    const tr = rowAt(e), rows = $("strip-rows").children;
+    if (!tr) return;
+    const to = { ArrowDown: tr.nextElementSibling, ArrowUp: tr.previousElementSibling,
+                 Home: rows[0], End: rows[rows.length - 1] }[e.key];
+    if (e.key === "Enter" || e.key === " ") chooseRow(tr); else if (to) to.focus(); else return;
+    e.preventDefault();
+  });
+  $("strip-head").addEventListener("click", (e) => {
+    const by = e.target.closest("button") && e.target.closest("th").dataset.sort;
+    if (!by) return;
+    list.back = by === list.by && !list.back;
+    list.by = by;
+    drawList();
+  });
+  $("strip-every").addEventListener("click", () => { list.host = null; drawList(); });
+  $("strip-more").addEventListener("click", () => { list.all = true; drawList(); });
+
+  // ---- its size
+  try {
+    const was = JSON.parse(localStorage.getItem(LIST_KEPT) || "{}");
+    if (Number.isFinite(was.size)) list.size = was.size;
+    list.closed = was.closed === true;
+  } catch (_) { /* storage blocked: as at first */ }
+
+  const listRoom = () => Math.max(LIST_SMALLEST, $("stage").clientHeight - 150);     // the map keeps the rest
+
+  // Show the list as `size` and `closed` say; `keep`: remember that.
+  function sizeList(keep) {
+    const size = Math.round(Math.min(listRoom(), Math.max(LIST_SMALLEST, list.size)));
+    $("strip").style.height = list.closed ? "auto" : `${size}px`;
+    $("strip-body").hidden = $("strip-size").hidden = list.closed;
+    $("strip-toggle").setAttribute("aria-expanded", String(!list.closed));
+    for (const [k, v] of [["valuemin", LIST_SMALLEST], ["valuemax", listRoom()], ["valuenow", size]]) $("strip-size").setAttribute(`aria-${k}`, v);
+    if (!keep) return;
+    try { localStorage.setItem(LIST_KEPT, JSON.stringify({ size: list.size, closed: list.closed })); } catch (_) { /* storage blocked */ }
+  }
+
+  // The list is there with a map: before the map is laid out, which goes by the room left.
+  function showStrip() {
+    if (!$("strip").hidden) return;
+    $("strip").hidden = false;
+    sizeList(false);
+    listDue();
+  }
+
+  $("strip-toggle").addEventListener("click", () => {
+    const after = holdView();
+    list.closed = !list.closed;
+    sizeList(true);
+    after();
+    if (!list.closed) { drawList(); drawLanes(); }
+  });
+  const setSize = (size) => { list.size = Math.min(listRoom(), Math.max(LIST_SMALLEST, size)); };
+  $("strip-size").addEventListener("pointerdown", (e) => {
+    const from = e.clientY, size = $("strip").offsetHeight, handle = $("strip-size"), after = holdView();
+    e.preventDefault();
+    handle.focus();
+    handle.setPointerCapture(e.pointerId);
+    const move = (m) => { setSize(size + from - m.clientY); sizeList(false); };
+    const done = () => {
+      handle.removeEventListener("pointermove", move);
+      sizeList(true);
+      after();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("lostpointercapture", done, { once: true });
+  });
+  $("strip-size").addEventListener("keydown", (e) => {
+    const size = { ArrowUp: list.size + 20, ArrowDown: list.size - 20, Home: LIST_SMALLEST, End: listRoom() }[e.key];
+    if (size === undefined) return;
+    e.preventDefault();
+    const after = holdView();
+    setSize(size);
+    sizeList(true);
+    after();
+  });
+  window.addEventListener("resize", () => { if (!$("strip").hidden) { sizeList(false); drawLanes(); } });
+  window.threatbridge.listing = () => listTimer !== null || Boolean(latest.activity && forMap.has(latest.activity));
 
   // ---- filters (D17): typed expressions, applied with Enter, each removable -----------------
   const filterInput = $("filter");
@@ -2469,7 +2868,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   // was built from (D19). Opening one takes only the fields below from it; version 1 too.
   const MAP_VERSION = 2;
   const NODE_FIELDS = ["anchor", "last", "root", "depth", "expandedIn", "expandedOut"];
-  const EDGE_FIELDS = ["first_seen", "last_seen", "open_from", "open_to"];
+  const EDGE_FIELDS = ["first_seen", "last_seen", "open_from", "open_to", "bytes"];
   const HIGHLIGHTS = ["up", "down", "line-selected", "faded", "attack", "attack-back", "route", "route-back"];
   const SETTINGS = ["ip", "ts", "direction", "window", "range-from", "range-to", "order", "limit",
                     "route-src", "route-src-time", "route-dst", "route-dst-time"];
@@ -2485,7 +2884,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     return out;
   }
 
-  const kept = (x) => x.classes();
+  const kept = (x) => x.classes().filter((c) => c !== "pointed");
 
   function mapDocument() {
     return {
@@ -2533,7 +2932,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       setMarks(...savedMarks(doc));
     }
     placeNew(cy.nodes().filter((n) => !isPlaced(n)));   // hosts saved without a place
+    showStrip();
     restoreView(doc.view || {});
+    refreshMachines().catch(() => {});
     const root = cy.nodes("[?root]");
     if (root.nonempty() && !restoring) rememberInUrl(root.id());
     refreshPaths(true).catch(fail);

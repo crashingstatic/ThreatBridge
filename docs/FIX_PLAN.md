@@ -323,13 +323,13 @@ A working prototype of 32 to 36 exists outside the repository (about 190 lines, 
 - *Test:* labels at least 9 px for 50 peers at 1400x850. (Rings alone: 10.7 px.)
 - *Fix:* rings, for new maps and *Tidy*. New hosts with no free place go round, not further right.
 
-**34. Time isn't on the map (high, medium).** Working out which servers were reached, and in what order, took 17
+**34. Time isn't on the map (high, medium) — done, 2026-12-25.** Working out which servers were reached, and in what order, took 17
 actions and memory; with the prototype's strip, 10 (*reported*).
 - *Fix:* a strip under the map, one row per connection by first contact: activity, count, volume. It can be
   closed and resized, follows the selected host, and works from the keyboard.
 - *Watch:* the host that mattered was row 22 of 28, so the order needs thought.
 
-**35. Names, volume and colour (high, medium).**
+**35. Names, volume and colour (high, medium) — done, 2026-12-25.**
 - Hosts are identical grey dots though the case knows their names. Names come from evidence, so an attacker
   may choose them: always show the address too.
 - Line width counts connections, so a 5.3 GB theft looks thinner than routine traffic. Needs item 10.

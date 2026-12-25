@@ -49,14 +49,16 @@ _TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "un
 _FAR = 1e18  # seconds
 _COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service, " \
     "f.state, f.bytes_sent, f.bytes_received"
-# First and last start, destination ports and protocols per peer, for flows between a host and its
+# The bytes of flows; NULL when none of them says (model.Flow).
+_VOLUME = "sum(CASE WHEN f.bytes > 0 OR f.bytes_sent IS NOT NULL OR f.bytes_received IS NOT NULL THEN f.bytes END)"
+# First and last start, bytes, destination ports and protocols per peer, for flows between a host and its
 # peers (one JSON array parameter) open at some time in a span.
-_DETAILS = ("SELECT f.{peer}, min(f.start_ts), max(f.start_ts), f.dport, f.proto, f.service, count(*) FROM flow AS f "
+_DETAILS = ("SELECT f.{peer}, min(f.start_ts), max(f.start_ts), {volume}, f.dport, f.proto, f.service, count(*) FROM flow AS f "
             "WHERE f.{host} = ? AND f.{peer} IN (SELECT value FROM json_each(?)) AND f.start_ts <= ? AND f.end_ts >= ? "
             "AND ({where}) "
             "GROUP BY f.{peer}, f.dport, f.proto, f.service")
 
-# Count, first/last start, last end, destination ports and protocols of the flows src -> dst that
+# Count, first/last start, last end, bytes, destination ports and protocols of the flows src -> dst that
 # were open at some time in a JSON array of [end of the one before, lo, hi] intervals (_intervals).
 # A flow counts in the first interval it was open in: it had started by the end of that one, not
 # of the one before. CROSS JOIN keeps the intervals as the outer loop, so each one is a range
@@ -64,7 +66,7 @@ _DETAILS = ("SELECT f.{peer}, min(f.start_ts), max(f.start_ts), f.dport, f.proto
 _OPEN = ("AND f.start_ts > json_extract(j.value, '$[0]') AND f.start_ts <= json_extract(j.value, '$[2]') "
          "AND f.end_ts >= json_extract(j.value, '$[1]') AND ({})")
 _IN_INTERVALS = "FROM json_each(?) AS j CROSS JOIN flow AS f WHERE f.src = ? AND f.dst = ? " + _OPEN
-_EDGE = "SELECT count(*), min(f.start_ts), max(f.start_ts), max(f.end_ts) " + _IN_INTERVALS
+_EDGE = "SELECT count(*), min(f.start_ts), max(f.start_ts), max(f.end_ts), " + _VOLUME + " " + _IN_INTERVALS
 _EDGE_DETAILS = "SELECT f.dport, f.proto, f.service, count(*) " + _IN_INTERVALS + \
     " GROUP BY f.dport, f.proto, f.service"
 _EDGE_ROWS = f"SELECT {_COLUMNS} " + _IN_INTERVALS + " ORDER BY f.start_ts, f.rowid LIMIT ? OFFSET ?"
@@ -347,26 +349,28 @@ class FlowStore:
         return {state: found.get(state, 0) for state in STATES}
 
     def details(self, host, direction, peers, lo, hi, where=None):
-        """{peer: (first start, last start, {dport: count} of TCP/UDP flows, sorted protocols)} for
+        """{peer: (first start, last start, bytes (None: not known), {dport: count} of TCP/UDP flows, sorted protocols)} for
         flows into ("in") or out of ("out") `host` from/to the given peers, open in [lo, hi]."""
         rows = {peer: [] for peer in peers}
         if peers:
             sql, params = _where(where)
             host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
-            query = _DETAILS.format(host=host_col, peer=peer_col, where=sql)
+            query = _DETAILS.format(host=host_col, peer=peer_col, volume=_VOLUME, where=sql)
             for peer, *row in self._db().execute(query, (host, json.dumps(list(peers)), hi, lo, *params)):
                 rows[peer].append(row)
-        return {peer: (min(r[0] for r in found), max(r[1] for r in found), *_ports_and_protocols(r[2:] for r in found))
+        return {peer: (min(r[0] for r in found), max(r[1] for r in found),
+                       sum(r[2] or 0 for r in found) if any(r[2] is not None for r in found) else None,
+                       *_ports_and_protocols(r[3:] for r in found))
                 for peer, found in rows.items() if found}
 
     def edge(self, src, dst, intervals, where=None):
-        """(count, first start, last start, last end, {dport: count} of TCP/UDP flows, sorted
-        protocols) for flows src -> dst that were open in the disjoint intervals [(lo, hi), ...]."""
+        """(count, first start, last start, last end, bytes (None: not known), {dport: count} of
+        TCP/UDP flows, sorted protocols) for flows src -> dst that were open in the disjoint intervals [(lo, hi), ...]."""
         db = self._db()
         sql, params = _where(where)
         args = (_intervals(intervals), src, dst, *params)
-        n, first, last, end = db.execute(_EDGE.format(sql), args).fetchone()
-        return (n, first, last, end, *_ports_and_protocols(db.execute(_EDGE_DETAILS.format(sql), args)))
+        summary = db.execute(_EDGE.format(sql), args).fetchone()
+        return (*summary, *_ports_and_protocols(db.execute(_EDGE_DETAILS.format(sql), args)))
 
     def edge_accounts(self, src, dst, intervals, where=None):
         """The accounts (D28) on the flows src -> dst that were open in the intervals, sorted."""
@@ -391,6 +395,20 @@ class FlowStore:
         intervals = [(lo, hi)] if within is None else [
             (max(a, lo), min(b, hi)) for a, b in within if max(a, lo) <= min(b, hi)]
         return self.edge_flows(src, dst, intervals, where, limit, offset)
+
+    def activity(self, src, dst, lo, hi, intervals, origin, width, where=None):
+        """{i: how many flows src -> dst were open at some time in the i-th `width` seconds from
+        `origin`}, of those open in the intervals; what is outside [lo, hi] counts as at its ends."""
+        sql, params = _where(where)
+        out = {}
+        for first, last, n in self._db().execute(
+                "SELECT CAST((min(max(f.start_ts, ?), ?) - ?) / ? AS INTEGER) AS a, "  # nosec B608 (_where)
+                "CAST((max(min(f.end_ts, ?), ?) - ?) / ? AS INTEGER) AS b, "
+                "count(*) " + _IN_INTERVALS.format(sql) + " GROUP BY a, b",
+                (lo, hi, origin, width, hi, lo, origin, width, _intervals(intervals), src, dst, *params)):
+            for i in range(first, last + 1):
+                out[i] = out.get(i, 0) + n
+        return out
 
     def spans(self, src, dst, lo, hi, where=None):
         """(start, end) of the flows src -> dst that were open in [lo, hi], by start."""

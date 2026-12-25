@@ -254,6 +254,7 @@ class Resolved(Shape):
 OPEN_FROM = ("case backend: the first moment of the time asked for at which one of its flows was open; later than "
              "first_seen when that flow was open already")
 OPEN_TO = "case backend: the last such moment"
+BYTES = "the bytes of its flows, both ways; null when none of them says"
 
 
 class Peer(Shape):
@@ -263,6 +264,7 @@ class Peer(Shape):
     last_seen: Optional[Time] = Field(description="when the last of them started")
     open_from: Optional[Time] = Field(None, description=OPEN_FROM)
     open_to: Optional[Time] = Field(None, description=OPEN_TO)
+    bytes: Optional[int] = Field(description=BYTES)
     ports: Ports
     protocols: Protocols
 
@@ -323,7 +325,7 @@ class Neighbors(Shape):
         "start": "2024-04-30T13:00:00.000Z", "end": "2024-05-01T13:00:00.000Z",
         "peers": [{"peer": "10.0.0.5", "count": 1, "first_seen": "2024-05-01T12:10:00.000Z",
                    "last_seen": "2024-05-01T12:10:00.000Z", "open_from": "2024-05-01T12:10:00.000Z",
-                   "open_to": "2024-05-01T12:10:00.001Z", "ports": [445], "protocols": ["smb"]}],
+                   "open_to": "2024-05-01T12:10:00.001Z", "bytes": 120, "ports": [445], "protocols": ["smb"]}],
         "distinct_peers": 2, "truncated": False})
     ip: str
     direction: Direction
@@ -399,6 +401,7 @@ class Edge(Shape):
     last_seen: Optional[Time] = Field(description="when the last of them started")
     open_from: Optional[Time] = Field(None, description=OPEN_FROM)
     open_to: Optional[Time] = Field(None, description=OPEN_TO)
+    bytes: Optional[int] = Field(description=BYTES)
     ports: Ports
     protocols: Protocols
 
@@ -410,6 +413,23 @@ class EdgeOver(Edge):
 
 class EdgesOver(Shape):
     edges: list[EdgeOver] = Field(description="one per connection sent, in that order")
+
+
+class ActiveEdge(Shape):
+    source: str
+    target: str
+    active: list[tuple[int, int]] = Field(description=(
+        "[stretch, flows]: how many of its flows were open at some time in that stretch (Security Onion: started "
+        "in it), stretches counted from 0; those without any are left out"))
+
+
+class Activity(Shape):
+    model_config = example({"start": "2024-05-01T12:00:00.000Z", "end": "2024-05-01T12:10:00.000Z", "seconds": 5,
+                            "connections": [{"source": "203.0.113.66", "target": "10.0.0.5", "active": [[0, 1], [61, 2]]}]})
+    start: Optional[Time] = Field(description="when stretch 0 starts; null for no connections")
+    end: Optional[Time] = Field(description="when the last stretch ends")
+    seconds: Optional[int] = Field(description="how long each stretch is")
+    connections: list[ActiveEdge] = Field(description="one per connection sent, in that order")
 
 
 class ContactHost(Shape):
@@ -431,7 +451,7 @@ class Contacts(Shape):
         "connections": [{"source": "203.0.113.66", "target": "10.0.0.5", "count": 1,
                          "first_seen": "2024-05-01T12:00:00.000Z", "last_seen": "2024-05-01T12:00:00.000Z",
                          "open_from": "2024-05-01T12:00:00.000Z", "open_to": "2024-05-01T12:00:00.001Z",
-                         "ports": [443], "protocols": ["ssl"]}]})
+                         "bytes": 120, "ports": [443], "protocols": ["ssl"]}]})
     target: str = Field(description="the target as read: an address, a network, or a domain name")
     kind: Literal["address", "network", "domain"]
     start: Optional[Time] = Field(description="the time range searched; null: open")
@@ -766,11 +786,18 @@ class MachinesIn(Shape):
     range_to: str = Field(None, description="its end")
 
 
+class HostName(Shape):
+    name: str = Field(description="as the evidence has it, so perhaps an attacker's choice; what doesn't print is escaped")
+    source: Literal["hosts file", "DHCP", "DNS"] = Field(description="TB_HOSTS_FILE, or the evidence that gives it")
+
+
 class HostMachine(Shape):
     ip: str
     time: Optional[Time]
     machine: Optional[Machine] = Field(description="the holding covering time; null if none is known")
     machines: int = Field(description="the machines that held the address in the time range")
+    names: list[HostName] = Field(description="its names at time (null: at the end), best first; at most 10 (D47)")
+    outside: bool = Field(description="whether it is outside internal_nets")
 
 
 class MachinesView(Shape):
@@ -844,6 +871,7 @@ class MapEdge(Shape):
     target: str
     direction: Direction = None
     count: float = None
+    bytes: float = None
     ports: list[int] = None
     protocols: list[str] = None
     classes: list[str] = None
@@ -1074,6 +1102,17 @@ class EdgesQuery(Shape):
     marks: Marks = None
 
 
+class ActiveSpan(DrawnEdge):
+    within: list[tuple[str, str]] = Field(None, description=(
+        "intervals [from, to] from POST /api/suspect, to count only a kept connection's marked and suspect flows; "
+        "up to limits.within in all; only a case has them"))
+
+
+class ActivityQuery(EdgesQuery):
+    edges: list[ActiveSpan] = Field(description="up to limits.edges")
+    bins: Union[int, str] = Field(None, description="the most stretches to divide the time into, 2 to 500; default 120")
+
+
 # ---- the endpoints ---------------------------------------------------------------------------
 
 PCAP = "application/vnd.tcpdump.pcap"
@@ -1126,9 +1165,10 @@ ENDPOINTS = {
         "Every machine that held an address (D27)", MachinesOf, MachinesQuery, errors=(400, 501), description=(
             "From the case's DHCP logs and the DHCP messages in its captures. Case backend only.")),
     "api_machines": Endpoint(
-        "The machine behind each host's address at its time (D27)", MachinesView, body=MachinesIn, errors=(400, 501),
-        description=("And how many machines held each address in the time range: more than one means the address "
-                     "changed hands. Case backend only.")),
+        "Each host's names, and the machine behind its address, at its time (D27, D47)", MachinesView, body=MachinesIn,
+        errors=(400,), description=(
+            "And how many machines held each address in the time range: more than one means the address changed hands. "
+            "Names and machines come from a case's evidence: with the other backends there are none, only outside.")),
     "api_flagged": Endpoint(
         "Beacons and long connections (ATK-12)", Flagged, FlaggedQuery, errors=(400, 500, 501), description=(
             "Beacons: a source, destination, port and protocol whose flows score at least beacon_score over at "
@@ -1157,6 +1197,10 @@ ENDPOINTS = {
             "pass the filters. With none, count is 0 and the times null.")),
     "api_edges": Endpoint(
         "Several connections, each over its own time", EdgesOver, body=EdgesQuery, errors=(400, 500, 502)),
+    "api_activity": Endpoint(
+        "When several connections were active", Activity, body=ActivityQuery, errors=(400, 500, 502), description=(
+            "The time from the earliest from to the latest to is divided into equal stretches of 1 second to 12 hours "
+            "or whole days; each connection's flows are counted over its own time only.")),
     "api_filter": Endpoint(
         "Check one filter expression", CheckedFilter, FilterQuery, errors=(400,), description=(
             "Its canonical form, or a 400 saying what is wrong and where, e.g. \"at character 1: protocol "

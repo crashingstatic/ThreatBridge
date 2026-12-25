@@ -1,6 +1,7 @@
 """ThreatBridge web service: temporal connection map for Security Onion IOCs."""
 import argparse
 import logging
+import math
 import os
 import secrets
 import sqlite3
@@ -12,7 +13,7 @@ from flask import Flask, Response, g, jsonify, request, send_from_directory
 from . import __version__
 from . import compromised as compromised_mod
 from . import filters, protocols, sessions as sessions_mod, work
-from .backends import ES_MAX_RESULTS, MAX_CLOCKS, MAX_UNREAD, BackendError, CaseBackend, Scope, Stopped, make_backend
+from .backends import ES_MAX_RESULTS, MAX_CLOCKS, MAX_UNREAD, BackendError, CaseBackend, Networks, Scope, Stopped, make_backend
 from .communityid import community_id
 from .compromised import CompromisedStore, parse_marks, reached
 from .config import Config
@@ -35,11 +36,13 @@ OPENAPI = os.path.join(os.path.dirname(__file__), "openapi.json")   # D21
 MAX_HOPS = 20
 MAX_FLOW_PAGE = 500
 PATHS_PER_PAIR = 10  # attack paths between compromised hosts: a preview per pair
-NO_FLOWS = {"count": 0, "first_seen": None, "last_seen": None, "ports": [], "protocols": []}   # a connection without any
+NO_FLOWS = {"count": 0, "first_seen": None, "last_seen": None, "bytes": None, "ports": [], "protocols": []}   # a connection without any
 MAX_EDGES = 20_000   # connections a map may send (suspect connections, exports)
 MAX_WITHIN = 100_000  # intervals a flow list may be limited to (a kept connection's "within")
 MAX_EXPORT = 200_000  # flows in an export
 MARKS_POLL = 5       # seconds between the map's checks for other analysts' marks (D15)
+MAX_BINS = 500       # stretches of time /api/activity divides the connections' time into, and how long, in seconds
+BIN_WIDTHS = (1, 5, 10, 30, 60, 300, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400)
 MAX_CONTACTS = 1000  # inside hosts listed as having talked to an address (ATK-11)
 MAX_FLAGGED = 10_000   # beacons, and pairs with long flows, listed at once (ATK-12)
 MAX_MACHINES = 5000  # hosts asked about at once (ING-9)
@@ -157,12 +160,12 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             found = filters.combine(request.args.getlist("filter"))
         return Scope(found, marks_arg()[1], flags) if found else None
 
-    def within_arg():
-        """POST "within": [[from, to], ...], the intervals a kept connection's flows are in
-        (from /api/suspect), as epoch seconds; None if not sent."""
-        if request.method != "POST" or json_body().get("within") is None:
+    def within_arg(fields):
+        """"within": [[from, to], ...], the intervals a kept connection's flows are in (from
+        /api/suspect), as epoch seconds; None if not sent."""
+        within = fields.get("within")
+        if within is None:
             return None
-        within = json_body()["within"]
         if not isinstance(within, list) or len(within) > MAX_WITHIN or not all(
                 isinstance(w, list) and len(w) == 2 and all(isinstance(t, str) and t for t in w) for w in within):
             raise ValidationError("within is a list of [from, to] times")
@@ -413,9 +416,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     @app.post("/api/machines")
     def api_machines():
-        """For each host, the machine behind its address at its time, and how many machines held
-        the address in the time range (D27)."""
-        require("machines")
+        """For each host: whether it is an outside address (TB_INTERNAL_NETS); its names at its time (D47); the
+        machine behind its address then, and how many held the address in the time range (D27)."""
         body = json_body()
         hosts = body.get("hosts")
         if not isinstance(hosts, list) or len(hosts) > MAX_MACHINES:
@@ -427,7 +429,10 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             t = h.get("time")
             asked.append((parse_ip(h.get("ip")), parse_time(t) if t else None))
         start, end = range_arg()
-        return jsonify(hosts=backend.machines(asked, start, end))
+        found = (backend.machines(asked, start, end) if hasattr(backend, "machines") else
+                 [{"ip": ip, "time": fmt_time(t) if t else None, "machine": None, "machines": 0, "names": []} for ip, t in asked])
+        inside = Networks(internal_nets)
+        return jsonify(hosts=[dict(h, outside=h["ip"] not in inside) for h in found])
 
     @app.route("/api/flagged", methods=["GET", "POST"])
     def api_flagged():
@@ -448,7 +453,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         start, end = clip(*from_to_args("start of the first flow"), range_arg())
         offset = max(0, int_arg("offset", 0))
         limit = max(1, min(int_arg("limit", 50), MAX_FLOW_PAGE))
-        res = (backend.flows(src, dst, start, end, offset, limit, scope_arg(), within_arg())
+        res = (backend.flows(src, dst, start, end, offset, limit, scope_arg(), within_arg(json_body() if request.method == "POST" else {}))
                if start <= end else {"total": 0, "flows": []})
         for f in res["flows"]:     # Security Onion's flows may carry the one Zeek recorded
             f.setdefault("community_id", community_id(src, dst, f.get("proto"), f.get("sport"), f.get("dport")))
@@ -476,6 +481,28 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             one = backend.edge(src, dst, start, end, scope_arg()) if start <= end else NO_FLOWS
             found.append({**one, "source": src, "target": dst, "from": fmt_time(lo), "to": fmt_time(hi)})
         return jsonify(edges=found)
+
+    @app.post("/api/activity")
+    def api_activity():
+        """When each drawn connection was active: how many of its flows were open in each stretch of time (D47)."""
+        edges, most = edges_arg(), max(2, min(int_arg("bins", 120), MAX_BINS))
+        if not edges:
+            return jsonify(start=None, end=None, seconds=None, connections=[])
+        withins = [within_arg(e) for e in json_body()["edges"]]
+        if sum(len(w or ()) for w in withins) > MAX_WITHIN:
+            raise ValidationError(f"within is at most {MAX_WITHIN} times in all")
+        edges = [(*e, w) for e, w in zip(edges, withins)]
+        lo, hi = min(e[2] for e in edges), max(e[3] for e in edges)
+        width = next((w for w in BIN_WIDTHS if hi // w - lo // w < most), None)
+        if width is None:                         # whole days, as many as it takes
+            width = 86400 * math.ceil((hi - lo) / 86400 / (most - 1))
+        origin = lo // width * width
+        count = int((hi - origin) // width) + 1
+        found = backend.activity(edges, origin, width, count, scope_arg())
+        return jsonify(start=fmt_time(datetime.fromtimestamp(origin, timezone.utc)),
+                       end=fmt_time(datetime.fromtimestamp(origin + count * width, timezone.utc)), seconds=width,
+                       connections=[{"source": e[0], "target": e[1], "active": [[i, n] for i, n in sorted(active.items())]}
+                                    for e, active in zip(edges, found)])
 
     @app.get("/api/filter")
     def api_filter():

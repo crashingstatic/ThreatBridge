@@ -168,13 +168,13 @@ try {
   let q = await at(node("10.0.0.5"));
   await page.mouse.click(q.x, q.y, { button: "right" });
   // Up to its machine: an address that changed hands lists its holders after it (ui_case.mjs).
-  assert.deepEqual((await rows()).slice(0, 18), ["Host", "10.0.0.5", "First contact", "2024-05-01T12:10:00.000Z", "IOC root", "no",
+  assert.deepEqual((await rows()).slice(0, 20), ["Host", "10.0.0.5", "Name", "ws-042 (DHCP)", "First contact", "2024-05-01T12:10:00.000Z", "IOC root", "no",
     "Compromised", "no", "Hops from IOC", "1", "Inbound expanded", "yes", "Outbound expanded", "no", "Degree", "2",
     "Machine", "ws-042 (00:11:22:33:44:55)"]);
   await page.keyboard.press("Escape");
   q = await at(node("10.0.0.9"));
   await page.mouse.click(q.x, q.y, { button: "right" });
-  assert.deepEqual(await rows(), ["Host", "10.0.0.9", "Anchor time", "2024-05-01T15:40:00.000Z", "IOC root", "yes",
+  assert.deepEqual(await rows(), ["Host", "10.0.0.9", "Name", "fs01.corp.example (DNS)", "Anchor time", "2024-05-01T15:40:00.000Z", "IOC root", "yes",
     "Compromised", "no", "Hops from IOC", "0", "Inbound expanded", "yes", "Outbound expanded", "no", "Degree", "2",
     "Machine", "unknown", "Lease times", "the DHCP server's local time, read as UTC"]);
   await page.keyboard.press("Escape");
@@ -193,8 +193,8 @@ try {
   }
   assert.deepEqual(await menuItems(), ["10.0.0.77 ↔ 10.0.0.9", "Mark compromised"]);
   await page.keyboard.press("Escape");
-  assert.deepEqual(await rows(), ["Source", "10.0.0.77", "Destination", "10.0.0.9", "Direction", "inbound",
-    "Connections", "1", "Top dst ports", "80", "Protocols", "HTTP", "First seen", "2024-05-01T12:30:00.000Z",
+  assert.deepEqual(await rows(), ["Source", "10.0.0.77", "Destination", "10.0.0.9",
+    "Connections", "1", "Bytes", "80", "Top dst ports", "80", "Protocols", "HTTP", "First seen", "2024-05-01T12:30:00.000Z",
     "Last seen", "2024-05-01T12:30:00.000Z"]);
   await sleep(1300);                                        // the first connection's flows arrive late
   assert.deepEqual(await page.$$eval("#flows ol.flows li", (l) => l.map((x) => x.firstChild.textContent)),
@@ -435,7 +435,7 @@ try {
   assert.deepEqual(await contacts("10.0.1.2"), [FIRST, LAST]);
   p = await at(edge("10.0.1.1", "10.0.1.2"), "edge");
   await page.mouse.click(p.x, p.y, { button: "right" });
-  assert.deepEqual((await rows()).slice(4, 6), ["Direction", "outbound"]);
+  assert.deepEqual((await rows()).slice(0, 8), ["Source", "10.0.1.1", "Destination", "10.0.1.2", "Connections", "120", "Bytes", "9,600 (9.6 kB)"]);
 
   // 8. Narrow the range after mapping: the old connection now has no flows in it.
   await page.fill("#range-to", "2024-05-01T12:00:00Z");
@@ -606,9 +606,9 @@ try {
     const e = window.threatbridge.cy.getElementById(i);
     return [e.hasClass("attack"), e.hasClass("joining"), e.style("line-color"), e.style("line-style")];
   }, id);
-  assert.deepEqual(await look("10.0.2.1->10.0.2.10"), [true, true, "rgb(255,77,94)", "dashed"]);
-  assert.deepEqual(await look("10.0.2.1->10.0.2.20"), [false, true, "rgb(180,35,42)", "dashed"]);
-  assert.deepEqual(await look("10.0.2.20->10.0.2.2"), [false, true, "rgb(180,35,42)", "dashed"]);
+  assert.deepEqual(await look("10.0.2.1->10.0.2.10"), [true, true, "rgb(255,127,87)", "dashed"]);
+  assert.deepEqual(await look("10.0.2.1->10.0.2.20"), [false, true, "rgb(212,42,42)", "dashed"]);
+  assert.deepEqual(await look("10.0.2.20->10.0.2.2"), [false, true, "rgb(212,42,42)", "dashed"]);
   await shot("between-marked");
   const between = await at(edge("10.0.2.1", "10.0.2.21"), "edge");
   await page.mouse.click(between.x, between.y);

@@ -95,8 +95,15 @@ def test_interactive_queries_stay_fast_on_a_busy_case():
         {h: Mark(by=middle + i * 3600) for i, h in enumerate(busy)}, day, 6, [], max_paths=10))
     between = timed("paths between two busy hosts", lambda: backend.paths_between(
         busy[0], busy[1], None, None, day, 6, [], max_paths=500))
+    # The list under the map asks about up to 500 connections at a time: the busiest ones there are.
+    most = sorted(g.edges, key=lambda e: -len(g.edges[e]["starts"]))[:500]
+    lo, hi = start.timestamp(), end.timestamp()
+    width = (hi - lo) / 168
+    bars = timed("when 500 connections were active", lambda: backend.activity(
+        [(s, d, lo, hi, None) for s, d in most], lo, width, 169))
     print("\n" + "  ".join(f"{k}: {v:.2f}s" for k, v in timings.items()))
     # The searches did real work...
+    assert len(bars) == 500 and sum(bars[0].values()) >= len(g.edges[most[0]]["starts"])
     assert line["truncated"] and len(line["nodes"]) > 300
     assert pairs["pairs"] and between["paths"]
     # ...and still answered quickly: within 3 s for what the analyst waits on. Attack paths

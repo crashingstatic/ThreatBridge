@@ -45,7 +45,34 @@
     <div id="status-line"><span id="status" role="status"></span> <span id="hidden-note"></span></div>
   </header>
   <main>
-    <div id="cy" tabindex="0" aria-label="Map"></div>
+    <div id="stage">
+      <div id="cy" tabindex="0" aria-label="Map"></div>
+      <section id="strip" aria-label="Connections in time order" hidden>
+        <div id="strip-size" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="strip"
+             aria-label="Height of the connection list"></div>
+        <div id="strip-bar">
+          <button id="strip-toggle" type="button" aria-expanded="true" aria-controls="strip-body">Connections</button>
+          <span id="strip-note"></span>
+          <button id="strip-every" type="button" hidden>All hosts</button>
+          <button id="strip-more" type="button" hidden></button>
+        </div>
+        <div id="strip-body" tabindex="-1">
+          <table role="grid" aria-label="Connections in time order">
+            <thead id="strip-head">
+              <tr>
+                <th scope="col" data-sort="first"><button type="button">First contact (UTC)</button></th>
+                <th scope="col" data-sort="pair"><button type="button">Connection</button></th>
+                <th scope="col" data-sort="port"><button type="button">Port</button></th>
+                <th scope="col" aria-label="Active"><div id="strip-axis"></div></th>
+                <th scope="col" data-sort="flows" class="number"><button type="button">Flows</button></th>
+                <th scope="col" data-sort="bytes" class="number"><button type="button">Volume</button></th>
+              </tr>
+            </thead>
+            <tbody id="strip-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
     <aside id="details">
       <h2>Details</h2>
       <div id="detail-body"><p class="hint">Click a host to see its details, double-click it to expand it in the selected
@@ -158,8 +185,8 @@
       </section>
       <div class="legend">
         <span><span class="sw root"></span> IOC host</span>
-        <span><span class="sw in"></span> inbound</span>
-        <span><span class="sw out"></span> outbound</span>
+        <span><span class="sw outside"></span> outside address</span>
+        <span><span class="sw wider"></span> more bytes</span>
         <span><span class="sw compromised"></span> compromised</span>
         <span><span class="sw marked-line"></span> marked connection</span>
         <span><span class="sw joining-line"></span> suspect, on a path between compromised hosts</span>
@@ -176,6 +203,7 @@
     </aside>
   </main>
   <ul id="menu" class="menu" role="menu" hidden></ul>
+  <div id="strip-tip" hidden></div>
   <script src="/static/vendor/cytoscape.min.js"></script>
   <script src="/static/app.js"></script>
 </body>

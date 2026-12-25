@@ -210,6 +210,7 @@ def _detail_aggs(cfg):
         "first_seen": {"min": {"field": cfg.f_ts}},
         "last_seen": {"max": {"field": cfg.f_ts}},
         "ports": {"terms": {"field": cfg.f_dport, "size": 5}},
+        **{f"bytes{i}": {"sum": {"field": f}} for i, f in enumerate(cfg.f_bytes)},
     }
     if cfg.f_service:
         aggs["protocols"] = _protocol_aggs(cfg, 20)
@@ -270,6 +271,25 @@ def es_flows_body(cfg, src, dst, start, end, offset, size, scope=None):
                    *([cfg.f_community_id] if cfg.f_community_id else [])],
         "query": es_filter(cfg, src, "out", start, end, [], peers=[dst], scope=scope),
     }
+
+
+ACTIVITY_PAIRS = 250     # connections asked about in one search: the clauses and buckets Elasticsearch allows
+
+
+def es_activity_body(cfg, edges, width, scope=None):
+    """How many flows of each connection [(src, dst, first, last), ...] started in each `width` seconds, counted
+    from 1970, of those that started in [first, last]."""
+    def time(t):
+        return fmt_time(datetime.fromtimestamp(t, timezone.utc))
+    query = es_filter(cfg, None, "out", datetime.fromtimestamp(min(e[2] for e in edges), timezone.utc),
+                      datetime.fromtimestamp(max(e[3] for e in edges), timezone.utc), [], scope=scope)
+    query["bool"]["filter"].append({"bool": {"minimum_should_match": 1, "should": [{"bool": {"filter": [
+        {"term": {cfg.f_src: src}}, {"term": {cfg.f_dst: dst}},
+        {"range": {cfg.f_ts: {"gte": time(lo), "lte": time(hi), "format": "strict_date_optional_time"}}}]}}
+        for src, dst, lo, hi in edges]}})
+    return _aggs_only(query, {"src": {"terms": {"field": cfg.f_src, "size": len({e[0] for e in edges})}, "aggs": {
+        "dst": {"terms": {"field": cfg.f_dst, "size": len({e[1] for e in edges})}, "aggs": {
+            "times": {"date_histogram": {"field": cfg.f_ts, "fixed_interval": f"{width}s", "min_doc_count": 1}}}}}}})
 
 
 DNS_ADDRESSES = 1000   # addresses per domain entry from Zeek's DNS records
