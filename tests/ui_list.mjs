@@ -247,8 +247,8 @@ try {
   await page.fill("#ip", "10.8.0.5");
   await clickMap(page);
   await waitStatus(/^the search failed$/);
-  await page.unroute("**/api/activity");
   assert.deepEqual((await rows()).map((r) => [r[1], r[3]]), [["10.8.0.5 → 198.51.100.9", ""]]);
+  await page.unroute("**/api/activity");
   await click(edge("10.8.0.5->198.51.100.9"), "edge");
   assert.ok((await rows())[0][3].length > 25);
 

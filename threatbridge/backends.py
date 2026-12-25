@@ -1137,11 +1137,12 @@ class CaseBackend:
         return {"beacons": beacons, "beacons_total": len(found), "long": long_, "long_total": len(pairs),
                 "truncated": len(found) > limit or len(pairs) > limit}
 
-    def contacts(self, addresses, network, start, end, inside, exclude, limit, cap, scope=None):
+    def contacts(self, addresses, network, start, end, inside, exclude, limit, cap, most, scope=None):
         """The inside hosts that exchanged flows with any of `addresses`, or with any host in
         `network`, in either direction, between start and end (None: open). Each host with its
         flows each way, first and last seen, and the addresses it talked to, earliest first,
-        at most `cap`; for the first `limit`, the connections as the map draws them."""
+        at most `cap`; for the first `limit`, the connections as the map draws them, at most `most` in all:
+        a host whose connections would be more is only listed."""
         g, where = self._view(scope)
         lo = start.timestamp() - TIME_SLACK if start else float("-inf")
         hi = end.timestamp() + TIME_SLACK if end else float("inf")
@@ -1169,7 +1170,11 @@ class CaseBackend:
                     h["peers"].add(t)
                     pairs.append((host, t, direction))
         ranked = sorted(hosts.values(), key=lambda h: (h["first"], _ip_order(h["ip"])))
-        drawn = {h["ip"] for h in ranked[:limit]}
+        each, drawn, left = Counter(host for host, _, _ in pairs), set(), most
+        for h in ranked[:limit]:
+            if each[h["ip"]] <= left:
+                drawn.add(h["ip"])
+                left -= each[h["ip"]]
         connections = [self._edge(host, t, [(lo, hi)], where) if direction == "out"
                        else self._edge(t, host, [(lo, hi)], where)
                        for host, t, direction in sorted(pairs, key=lambda p: (_ip_order(p[0]), _ip_order(p[1]), p[2]))

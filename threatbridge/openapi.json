@@ -6485,6 +6485,10 @@
       "description": "inside hosts /api/contacts lists",
       "type": "integer"
      },
+     "contact_connections": {
+      "description": "connections /api/contacts gives; a host whose own would be more is only listed",
+      "type": "integer"
+     },
      "flagged": {
       "description": "beacons, and host pairs with long flows, /api/flagged lists at most",
       "type": "integer"
@@ -6536,6 +6540,7 @@
      "map_bytes",
      "map_name",
      "contacts",
+     "contact_connections",
      "flagged",
      "machines",
      "excludes",

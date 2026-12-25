@@ -128,3 +128,8 @@ def test_a_log_that_is_read_whole_has_a_limit(tmp_path, monkeypatch):
     assert read(tmp_path, dhcp_observations=[])[1] == []
     monkeypatch.setattr(files, "MOST_TEXT", len(log) - 1)
     assert read(tmp_path, dhcp_observations=[])[1] == [f"dhcp.log: holds over {len(log) - 1} characters, more than ThreatBridge reads of such a log"]
+
+
+def test_the_readme_tells_these_limits():
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    assert f"longer than {files.LONGEST:,} characters" in readme and f"of more than {files.MOST_TEXT:,}" in readme

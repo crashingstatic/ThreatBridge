@@ -6,6 +6,7 @@ import json
 import os
 import random
 import struct
+from collections import Counter
 
 import pytest
 
@@ -182,20 +183,25 @@ def test_a_compressed_capture_cut_short_is_read_as_far_as_it_goes(tmp_path):
 
 @pytest.mark.parametrize("parallel", [False, True])
 def test_two_sensors_on_one_network_give_one_flow_each(tmp_path, monkeypatch, parallel):
-    """Eight connections of 10 minutes, a packet a minute, each packet at one sensor or the other."""
-    rng, sensors = random.Random(3), ([], [])
+    """Eight connections of 10 minutes, a packet a minute, each packet at one sensor or the other: what
+    counts for each side is the sensor that saw the most of it."""
+    rng, sensors, most = random.Random(3), ([], []), Counter()
     for i in range(8):
         there, back = (A, SERVER, 50000 + i, 445), (SERVER, A, 445, 50000 + i)
         steps = [(0, tcp(*there, SYN)), (0.01, tcp(*back, SYN | ACK)), (0.02, tcp(*there, ACK))]
         steps += [(60 * m, tcp(*(there if m % 2 else back), PSH | ACK, b"data")) for m in range(1, 11)]
         for t, p in steps:
-            rng.choice(sensors).append((T + i * 700 + t, ethernet(p)))
+            at = rng.randrange(2)
+            sensors[at].append((T + i * 700 + t, ethernet(p)))
+            most[i, p[12:16], at] += 1                                                 # its source address
     for name, packets in zip("ab", sensors):
         rawbytes.pcap(tmp_path / f"{name}.pcap", sorted(packets, key=lambda p: p[0]))
     if parallel:
         monkeypatch.setattr(pcap, "in_order", in_process)
     flows, _ = read(tmp_path, workers=2 if parallel else 1)
-    assert [(f.sport, f.packets) for f in flows] == [(50000 + i, 13) for i in range(8)]
+    sides = {p[1] for p in most}
+    assert [(f.sport, f.packets) for f in flows] == [(50000 + i, sum(max(most[i, s, 0], most[i, s, 1]) for s in sides)) for i in range(8)]
+    assert len(sides) == 2
 
 
 def test_one_wrong_time_moves_no_other_packet(tmp_path):

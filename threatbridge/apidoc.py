@@ -90,6 +90,7 @@ class Limits(Shape):
     map_bytes: int = Field(description="bytes in a saved map")
     map_name: int = Field(description="characters in a saved map's name")
     contacts: int = Field(description="inside hosts /api/contacts lists")
+    contact_connections: int = Field(description="connections /api/contacts gives; a host whose own would be more is only listed")
     flagged: int = Field(description="beacons, and host pairs with long flows, /api/flagged lists at most")
     machines: int = Field(description="hosts POST /api/machines takes at once")
     excludes: int = Field(description="entries on the exclude list")

@@ -130,7 +130,7 @@ def test_the_limits_are_those_applied(tmp_path):
         "filter_depth": filters.MAX_DEPTH, "edges": app_mod.MAX_EDGES, "within": app_mod.MAX_WITHIN,
         "export_flows": app_mod.MAX_EXPORT, "marks": compromised.MAX_MARKS, "note": compromised.MAX_NOTE,
         "saved_maps": sessions.MAX_SESSIONS, "map_bytes": sessions.MAX_BYTES, "map_name": sessions.MAX_NAME,
-        "contacts": app_mod.MAX_CONTACTS, "flagged": app_mod.MAX_FLAGGED, "machines": app_mod.MAX_MACHINES,
+        "contacts": app_mod.MAX_CONTACTS, "contact_connections": app_mod.MAX_CONTACT_CONNECTIONS, "flagged": app_mod.MAX_FLAGGED, "machines": app_mod.MAX_MACHINES,
         "unread": app_mod.MAX_UNREAD, "clocks": app_mod.MAX_CLOCKS, "pcaps": app_mod.MAX_PCAPS, "excludes": excludes.MAX_EXCLUDES,
         "changes": history.MAX_CHANGES, "body": app_mod.MAX_BODY}
     elastic = Config(backend="elastic", live_dns=False, compromised_file=str(tmp_path / "c.json"))

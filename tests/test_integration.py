@@ -190,6 +190,14 @@ def test_every_setting_is_documented_and_every_documented_setting_exists():
     assert documented - used == set(), "in the README table but read by nothing"
 
 
+def test_done_means_run_against_the_real_thing():
+    """The owner's rule of 2026-12-25, in the statuses of docs/REQUIREMENTS.md."""
+    rows = re.findall(r"(?m)^\| ([A-Z]+-S?\d+) \| .* \| (\w[\w ]*) \| (.*) \|$", read("docs/REQUIREMENTS.md"))
+    assert len(rows) > 90 and {status for _, status, _ in rows} <= {"Done", "Partial", "Missing", "Unverified", "TODO", "Out of scope"}
+    said = r"\b[Nn]ot yet (a|been|from|on|run|tried|with)\b|\b(unverified|not verified)\b"
+    assert [name for name, status, notes in rows if status == "Done" and re.search(said, notes)] == []
+
+
 def test_the_env_example_only_sets_real_settings():
     keys = {line.split("=", 1)[0] for line in read("deploy", "threatbridge.env.example").splitlines()
             if line and not line.startswith("#")}

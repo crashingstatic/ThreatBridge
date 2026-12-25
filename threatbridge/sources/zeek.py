@@ -17,10 +17,11 @@ each address among them, at its time, as a capture's DNS answers do.
 """
 import logging
 import re
+from dataclasses import replace
 
 from ..model import Flow
 from .. import protocols
-from .clocks import Starts, ends_of
+from .clocks import NEGLIGIBLE, Starts, ends_of
 from .dnsmessage import too_many
 from .files import lines, text as as_text
 from .unread import Failed, Unread, attempt, size_of
@@ -180,6 +181,41 @@ def _flow(rec, path):
                 path, service(rec.get("service") or "", proto, dport, sport),
                 "refused" if rec.get("conn_state") in REFUSED else "",
                 count(rec.get("orig_ip_bytes")), count(rec.get("resp_ip_bytes")))
+
+
+def once(flows, sensor):
+    """The flows of several sensors' logs, a connection that more than one recorded being one flow: as the sensor
+    that saw the most packets has it, over the time any did. sensor(flow): whose log it is in.
+
+    Flows are of one connection if they have the same ends, the same way round, and different sensors saw them
+    open at the same time. Where a sensor split it, or two came one right after the other, the flows of the
+    sensor that saw the most stay as they are."""
+    alike, out = {}, []
+    for f in flows:
+        alike.setdefault((f.proto, f.src, f.sport, f.dst, f.dport), []).append(f)
+    for found in alike.values():
+        found.sort(key=lambda f: f.start)
+        together, until = {}, {}                       # by sensor: its flows, and when the last one ended
+        for f in found:
+            by = sensor(f)
+            if together and not any(end >= f.start - NEGLIGIBLE for other, end in until.items() if other != by):
+                out.extend(_best(together))
+                together, until = {}, {}
+            together.setdefault(by, []).append(f)
+            until[by] = max(f.end, until.get(by, f.end))
+        out.extend(_best(together))
+    return out
+
+
+def _best(together):
+    """Of what several sensors recorded of the same ({sensor: [flow]}, by start), what one of them did (see once)."""
+    if len(together) == 1:
+        return next(iter(together.values()))
+    best = max(together.values(), key=lambda flows: (sum(f.packets for f in flows), sum(f.bytes for f in flows)))
+    everything = [f for flows in together.values() for f in flows]
+    best[0] = replace(best[0], start=min(f.start for f in everything))
+    best[-1] = replace(best[-1], end=max(f.end for f in everything))
+    return best
 
 
 def _name(value):

@@ -403,7 +403,7 @@
   // too, so it asks first when there are any (D37).
   function tidy() {
     const pinned = cy.nodes().filter(isPinned).length;
-    if (pinned && !window.confirm(`Lay out the whole map again? The ${pinned} host${pinned === 1 ? "" : "s"} ` +
+    if (pinned && !agrees(`Lay out the whole map again? The ${pinned} host${pinned === 1 ? "" : "s"} ` +
                                   "you placed by hand will move too.")) return;
     layoutRings();
   }
@@ -765,7 +765,7 @@
 
   function removeGroup(n) {
     const clients = n.data("clients");
-    if (!window.confirm(`Remove these ${groupText(n)} of ${n.data("host")} from the map?`)) return;
+    if (!agrees(`Remove these ${groupText(n)} of ${n.data("host")} from the map?`)) return;
     for (const ip of clients) {
       queries.push({ op: "remove", ip });
       cy.getElementById(ip).remove();
@@ -1242,12 +1242,22 @@
     return parts.join("; ");
   }
 
+  // A question to the analyst. A browser told to show no more of them answers no at once, and what was
+  // asked for would not be done without a word.
+  function agrees(question) {
+    const asked = performance.now(), yes = window.confirm(question);
+    if (!yes && performance.now() - asked < 50) {
+      setStatus(`Not done: the browser no longer shows this page's questions until it is reloaded. This one was: ${question}`, true);
+    }
+    return yes;
+  }
+
   // Whether the map on screen may go: yes unless it was worked on beyond its first expansion
   // (or opened from a file or the saved maps) and the analyst says no (D32).
   function mayDiscard(then) {
     const count = hosts().length;
     return !(count && (queries.some((q) => q.op !== "root") || localMap)) ||
-      window.confirm(`Discard this map (${count} host${count === 1 ? "" : "s"}) and ${then}?`);
+      agrees(`Discard this map (${count} host${count === 1 ? "" : "s"}) and ${then}?`);
   }
 
   // The map being made, until it takes the place of the one shown (D46): {queries, filters, again}.
@@ -1445,9 +1455,8 @@
 
   // Every machine that held the address in the time range, under the host's details.
   async function showHolders(ip) {
+    const dl = $("detail-body").querySelector("dl");       // drawn again meanwhile, the panel has another
     const r = await getJSON(`/api/machines?${withRange(new URLSearchParams({ ip }))}`);
-    if (detailsFor !== ip) return;
-    const dl = $("detail-body").querySelector("dl");
     for (const m of r.held_by) {
       dl.append(el("dt", { textContent: "Held by" }),
                 el("dd", {}, ...withTimes(`${machineText(m)}, ${m.from} → ${m.until || "end"}`)));
@@ -1804,7 +1813,7 @@
   function removeHost(n) {
     if (n.data("root")) return;
     const count = linksOf(n).length;
-    if (!window.confirm(`Remove ${n.id()}${count ? ` and its ${count} connection${count === 1 ? "" : "s"}` : ""} ` +
+    if (!agrees(`Remove ${n.id()}${count ? ` and its ${count} connection${count === 1 ? "" : "s"}` : ""} ` +
                         "from the map?")) return;
     queries.push({ op: "remove", ip: n.id() });
     n.remove();
@@ -2330,7 +2339,7 @@
   // Changes to the shared exclude list ask first (D37): they change every analyst's map, and
   // what an entry hid doesn't come back to a map by itself.
   async function addExclude(entry) {
-    if (!window.confirm(`Add ${entry} to the shared exclude list? It goes from every analyst's map, and threat ` +
+    if (!agrees(`Add ${entry} to the shared exclude list? It goes from every analyst's map, and threat ` +
                         "lines and paths won't cross it.")) return false;
     const r = await write("/api/excludes", "POST", { entry });
     const gone = await excludesChanged(r);
@@ -2341,7 +2350,7 @@
   }
 
   async function removeExclude(entry) {
-    if (!window.confirm(`Remove ${entry} from the shared exclude list, for every analyst?`)) return;
+    if (!agrees(`Remove ${entry} from the shared exclude list, for every analyst?`)) return;
     await excludesChanged(await write("/api/excludes", "DELETE", { entry }));
     setStatus(`Removed ${entry} from exclude list`);
   }
@@ -2538,7 +2547,7 @@
   async function saveNote(key, what, note) {
     const was = markOf(key);
     if (!was || (was.note || "") === note) return true;
-    if (was.note && !window.confirm(`${note ? "Replace" : "Remove"} the note on ${what} ${localMap ? "in this map" : "for everyone"}: “${was.note}”?`)) {
+    if (was.note && !agrees(`${note ? "Replace" : "Remove"} the note on ${what} ${localMap ? "in this map" : "for everyone"}: “${was.note}”?`)) {
       return false;
     }
     const { since: _, ...mark } = was;                 // the mark's own stays, whatever it is by now
@@ -2557,11 +2566,18 @@
     }
   }
 
+  // A time as it was typed, in ms: UTC unless it says otherwise, as the server reads it (parse_time).
+  function instant(text) {
+    if (!text) return null;
+    if (/^\d{10,13}(\.\d+)?$/.test(text)) return Math.floor(text > 1e11 ? +text : text * 1000);
+    const [day, time] = [text.slice(0, 10), text.slice(11)];
+    return Date.parse(time ? `${day}T${time}${/Z$|[+-]\d\d(:?\d\d)?$/i.test(time) ? "" : "Z"}` : day);
+  }
+
   // Marking a host marked already keeps its note, and asks before changing its times (D37): the
   // mark may be another analyst's. `since` (active from) left out: the mark's own stays.
   async function markCompromised(ip, time, since, note) {
     const before = marks.hosts.find((h) => h.ip === ip);
-    const instant = (v) => (v ? Date.parse(v) : null);
     const active = since === undefined ? before && before.since : since;
     const goes = before && note && before.note && before.note !== note;         // its note, for another
     const changes = [];
@@ -2570,7 +2586,7 @@
     }
     if (goes) changes.push(`its note to “${note}”`);
     if (changes.length &&
-        !window.confirm(`${ip} is marked compromised ${before.time ? "at " : ""}` +
+        !agrees(`${ip} is marked compromised ${before.time ? "at " : ""}` +
                         `${markTimes(before.time, before.since, "(time unknown)")} ${localMap ? "in this map" : "for everyone"}` +
                         `${goes ? `, with the note “${before.note}”` : ""}. Change ${changes.join(" and ")}?`)) {
       return false;
@@ -2598,7 +2614,7 @@
   async function confirmUnmark(ip) {
     const flows = marks.flows.filter((f) => f.src === ip || f.dst === ip).length;
     const what = flows ? `${ip} and its ${flows} marked flow${flows === 1 ? "" : "s"}` : ip;
-    if (!window.confirm(`Unmark ${what} ${localMap ? "in this map" : "for everyone"}?`)) return;
+    if (!agrees(`Unmark ${what} ${localMap ? "in this map" : "for everyone"}?`)) return;
     await unmarkCompromised(ip);
   }
 
@@ -2622,7 +2638,7 @@
   }
 
   async function confirmUnmarkFlow(key) {
-    if (!window.confirm(`Unmark the flow ${key.src} → ${key.dst} at ${key.start} ${localMap ? "in this map" : "for everyone"}?`)) return;
+    if (!agrees(`Unmark the flow ${key.src} → ${key.dst} at ${key.start} ${localMap ? "in this map" : "for everyone"}?`)) return;
     await unmarkFlow(key);
   }
 
@@ -2720,7 +2736,7 @@
       const gone = [...now.marked.filter((h) => !own.has(h.ip)).map((h) => h.ip),
                     ...now.flows.filter((f) => !ownFlows.has(flowKey(f))).map((f) => `${f.src} → ${f.dst} at ${f.start}`)];
       const others = now.marked.filter((h) => own.has(h.ip) && ["time", "since", "note"].some((k) => (h[k] || "") !== (own.get(h.ip)[k] || "")));
-      if (!confirm(`${changed}Replace the ${now.marked.length + now.flows.length} shared mark(s) with this map's ${mine}? ` +
+      if (!agrees(`${changed}Replace the ${now.marked.length + now.flows.length} shared mark(s) with this map's ${mine}? ` +
                    `${gone.length ? `Unmarked for everyone: ${some(gone)}. ` : ""}` +
                    `${others.length ? `Times or notes replaced: ${some(others.map((h) => h.ip))}. ` : ""}Every analyst's map will show them.`)) return;
       try {
@@ -3287,6 +3303,8 @@
 
   // A listed host onto the map: its connections with the target's addresses, each way.
   async function addContact(h) {
+    if (h.peers.length > cfg.limits.contact_connections &&
+        !agrees(`Draw ${h.ip}'s connections with ${h.peers.length} addresses?`)) return;
     for (const peer of h.peers) {
       for (const [source, target, direction] of [[h.ip, peer, "out"], [peer, h.ip, "in"]]) {
         const q = { op: "edge", source, target, direction, from: h.first_seen, to: h.last_seen };
@@ -3670,7 +3688,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     try {
       if (cfg.backend === "case") {
         const guess = await getJSON("/api/evidence/estimate");
-        if (guess.seconds > LONG_TASK && !window.confirm(
+        if (guess.seconds > LONG_TASK && !agrees(
           `Hashing the evidence files (${sizeText(guess.total)}) for the report will take about ` +
           `${duration(guess.seconds)}. Continue?`)) {
           setStatus("No report saved");
@@ -3946,7 +3964,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       setStatus(`${there ? "Replaced" : "Saved"} the map "${r.name}" for everyone`);
     } catch (err) {
       if (err.status !== 409 || !err.there) throw err;
-      if (!confirm(`Replace the saved map "${name}", ${savedText(err.there)}?`)) throw err;
+      if (!agrees(`Replace the saved map "${name}", ${savedText(err.there)}?`)) throw err;
       await saveSession(name, err.there);
     }
   }
@@ -3960,7 +3978,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
 
   async function deleteSession(map, again = "") {
     const { name, saved } = map;
-    if (!confirm(`${again}Delete the saved map "${name}", ${savedText(map)}, for everyone?`)) return;
+    if (!agrees(`${again}Delete the saved map "${name}", ${savedText(map)}, for everyone?`)) return;
     try {
       const r = await write("/api/sessions", "DELETE", { name, saved });
       renderSessions(r.sessions);

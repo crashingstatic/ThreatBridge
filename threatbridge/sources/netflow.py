@@ -12,11 +12,13 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
+from functools import lru_cache
 from typing import NamedTuple
 
 from .. import protocols
 from ..model import STATES, TCP_SYN, SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
 from . import clocks
+from .counts import Counts
 from .unread import Failed, Unread, attempt, size_of
 from .values import shown
 from .workers import in_order
@@ -43,9 +45,9 @@ TCP_FLAG_LETTERS = "CEUAPRSF"      # bits 7 to 0, as nfdump prints them ("." for
 
 
 class Record(NamedTuple):
-    """One NetFlow record. `packets` cover both directions of a two-way record; `bytes` are the
-    source's, `back` the other way's (None: a one-way record). `exporter`: the address of what
-    recorded it, "" if not known."""
+    """One NetFlow record. `packets` cover both directions of a two-way record, `back_packets` of them the
+    other way's; `bytes` are the source's, `back` the other way's (None: a one-way record). `exporter`: the
+    address of what recorded it, "" if not known."""
     start: float
     end: float
     proto: str
@@ -60,6 +62,7 @@ class Record(NamedTuple):
     denied: bool = False
     source: str = ""
     exporter: str = ""
+    back_packets: int = 0
 
 
 def _tcp_flags(text):
@@ -94,7 +97,7 @@ def parse_line(line):
         return Record(float(f[0]), float(f[1]), proto, str(ipaddress.ip_address(f[3])), sport,
                       str(ipaddress.ip_address(f[5])), dport, int(f[8]) + back_packets, int(f[9]), flags,
                       back_bytes if two_way else None, event in DENIED_EVENTS or int(f[14]) in DROPPED,
-                      exporter="" if exporter.is_unspecified else str(exporter))
+                      exporter="" if exporter.is_unspecified else str(exporter), back_packets=back_packets)
     except ValueError as e:
         raise SourceError(f"unexpected nfdump output ({e}); {TESTED}")
 
@@ -159,14 +162,25 @@ def read_records(path, left=None):
 UNREADABLE = "record(s) that nfdump printed can't be read"
 
 
-class _Conn:
-    __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last", "packets",
-                 "obytes", "rbytes", "source", "reverse_seen", "tie", "oflags", "rflags", "denied")
+@lru_cache(maxsize=4096)
+def _folder(path):
+    return clocks.undated(os.path.dirname(os.path.abspath(path)))
+
+
+def _exporter(record):
+    """What tells one exporter's records from another's: its address and the folder (clocks.undated). Exporters
+    behind a relay have one address, and often a folder each."""
+    return record.exporter, _folder(record.source)
+
+
+class _Conn(Counts):
+    __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last", "source",
+                 "reverse_seen", "tie", "oflags", "rflags", "denied")
 
     def __init__(self, record):
+        super().__init__(_exporter(record))
         self.orig, self.oport, self.resp, self.rport = record.src, record.sport, record.dst, record.dport
         self.proto, self.start, self.last, self.source = record.proto, record.start, record.end, record.source
-        self.packets = self.obytes = self.rbytes = 0       # what each side sent
         self.reverse_seen = self.tie = False
         self.denied = True                 # until a record says it got through
         self.oflags = self.rflags = 0      # each half's TCP flags, ORed together (0: not seen)
@@ -174,19 +188,22 @@ class _Conn:
     def see(self, record):
         """Count one of its records, from either side. A two-way record has seen both sides,
         the first being its source's."""
-        back = record.back or 0
+        there, back = (record.packets - record.back_packets, record.bytes), (record.back_packets, record.back or 0)
         if (record.src, record.sport) == (self.orig, self.oport):
             self.oflags |= record.flags
             self.reverse_seen = self.reverse_seen or record.back is not None
-            self.obytes += record.bytes
-            self.rbytes += back
         else:
             self.tie = self.tie or (not self.reverse_seen and record.start == self.start)
             self.reverse_seen = True
             self.rflags |= record.flags
-            self.rbytes += record.bytes
-            self.obytes += back
-        self.packets += record.packets
+            there, back = back, there
+        exporter = _exporter(record)
+        if exporter != self.by:
+            self.turn(exporter)
+        self.opackets += there[0]
+        self.obytes += there[1]
+        self.rpackets += back[0]
+        self.rbytes += back[1]
         self.denied = self.denied and record.denied
         self.last = max(self.last, record.end)
 
@@ -198,8 +215,9 @@ class _Conn:
         time_flip = False if self.reverse_seen and not self.tie else None
         flip = settle(self.oflags, self.rflags, time_flip, self.oport, self.rport)
         server, client = (self.oport, self.rport) if flip else (self.rport, self.oport)
+        self.settle(lambda seen: max(seen.values()))     # exporters on one way each saw all of it
         return oriented(flip, self.orig, self.oport, self.resp, self.rport, self.proto,
-                        self.start, self.last, self.packets, self.obytes,
+                        self.start, self.last, self.opackets + self.rpackets, self.obytes,
                         self.rbytes if self.reverse_seen else None, self.source,
                         protocols.name(self.proto, 0, server, client), state)   # no payload: by port
 
@@ -275,13 +293,10 @@ def records_of(paths, workers=1, stage=None, unread=None):
 
 
 def exporters(records):
-    """The records by what has one clock: {name: [record]}, an exporter's in one folder (clocks.undated).
-    Exporters behind a relay have one address, and often a folder each."""
-    out, folders = {}, {}
+    """The records by what has one clock: {name: [record]}, an exporter's (_exporter)."""
+    out = {}
     for r in records:
-        if r.source not in folders:
-            folders[r.source] = clocks.undated(os.path.dirname(os.path.abspath(r.source)))
-        out.setdefault((r.exporter, folders[r.source]), []).append(r)
+        out.setdefault(_exporter(r), []).append(r)
     return {f"NetFlow{f' from {exporter}' if exporter else ''} in {folder}": found for (exporter, folder), found in out.items()}
 
 

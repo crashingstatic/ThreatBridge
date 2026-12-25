@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 6 are done, and items 64 to 68 of batch 7; item 69 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**All seven batches are done.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -487,10 +487,10 @@ times (`query.py:245`); two sensors count a connection twice.
 | 66 — done | **Formulas.** *Copy* on a timeline puts account names from the evidence into a spreadsheet as formulas (`static/app.js:1602`). The CSV export is already safe. *Done (D59).* | small |
 | 67 — done | **Notes on marks** exist in the API but not in the map (*from the last review, not run again*). *Done (D59):* a note with a mark, and *Note* beside each. | small |
 | 68 — done | **Slow readers.** Large DHCP files and long CNAME chains take time that grows with the square of their size. *Done (D59):* six inputs, two of them new: one DNS packet that took 3 s and one that put 364,000 entries in memory. | small |
-| 69 | **Documents that aren't true.** `README.md`: line 107 (forged DNS), the 93.9% mutation figure (it predates the beacon, DHCP, logon and Zeek code), "every push" (CI runs on pull requests and `master`). D31's 120 s. `RESULTS.md` and D35: the case reader does read Zeek logs. `PILOT.md` leaves out Zeek's connection and DNS logs. EVA-2 is *Done* but was never run on the full data. Security Onion rows are *Done* but unverified. No manual test has a recorded result. Requirements are missing for hostile evidence and for several analysts at once. | medium |
-| 70 | **Memory and CI.** Each filter keeps its own graph, 198 to 697 MB after four (*from the last review, not run again*). CI doesn't test Python 3.13. | medium |
-| 71 | **Small map faults.** (Changing the time range left the old beacon list: done with 31.) "Held by" lists one holding twice. A time typed without a zone asks a needless question outside UTC. If the browser suppresses questions, *Map* does nothing and says nothing. A search for a /8 can draw 9,967 connections (*reported*). | small |
-| 72 | **A connection two sensors saw has its packets and bytes counted twice** (known; `README.md` says so). Found with 26: if the second sensor saw only some of a beacon's connections, their sizes seem to vary and the beacon scores lower, or drops off the list. *Fix:* now that each capture's sensor is known, take the counts of the one that saw more. | medium |
+| 69 — done | **Documents that aren't true.** `README.md`: line 107 (forged DNS), the 93.9% mutation figure (it predates the beacon, DHCP, logon and Zeek code), "every push" (CI runs on pull requests and `master`). D31's 120 s. `RESULTS.md` and D35: the case reader does read Zeek logs. `PILOT.md` leaves out Zeek's connection and DNS logs. EVA-2 is *Done* but was never run on the full data. Security Onion rows are *Done* but unverified. No manual test has a recorded result. Requirements are missing for hostile evidence and for several analysts at once. *Done (D60; SEC-7, SHR-6):* all of these say what is so. 18 requirements that were *Done* are *Unverified* now, 20 in all. Writing the two missing requirements found four faults: a file name that isn't UTF-8 stopped the case; names could forge log lines and give the terminal orders; 13 MB of gzip used all memory; four analysts' first queries with new filters took 2 to 3 minutes (now about 20 s). A real capture was read as tshark reads it (RESULTS.md). The mutation figure is dated, not measured again. | medium |
+| 70 — done | **Memory and CI.** Each filter keeps its own graph, 198 to 697 MB after four (*from the last review, not run again*). CI doesn't test Python 3.13. *Done (D60):* 534 MB after five filters, before 952 (1 million flows). CI tests 3.13. | medium |
+| 71 — done | **Small map faults.** (Changing the time range left the old beacon list: done with 31.) "Held by" lists one holding twice. A time typed without a zone asks a needless question outside UTC. If the browser suppresses questions, *Map* does nothing and says nothing. A search for a /8 can draw 9,967 connections (*reported*). *Done (D60).* | small |
+| 72 — done | **A connection two sensors saw has its packets and bytes counted twice** (known; `README.md` says so). Found with 26: if the second sensor saw only some of a beacon's connections, their sizes seem to vary and the beacon scores lower, or drops off the list. *Fix:* now that each capture's sensor is known, take the counts of the one that saw more. *Done (D60):* for each side of a connection; NetFlow exporters and Zeek sensors too. | medium |
 
 ---
 
@@ -533,7 +533,7 @@ C5, 3, 4 and 26. Fixed since: M1, U1 to U4, C3.
   TB_PERF=1 python -m pytest -q -s tests/test_perf.py   # about 2 minutes
   ```
 
-  The four browser suites run as in `.github/workflows/ci.yml` (job *UI tests*).
+  The seven browser suites run as in `.github/workflows/ci.yml` (job *UI tests*).
 - **API responses in the tests are checked against `threatbridge/openapi.json`.** Add a new status or field in
   `threatbridge/apidoc.py` first.
 - **To try gunicorn without TLS,** start it from another folder with `PYTHONPATH` set to the repository.

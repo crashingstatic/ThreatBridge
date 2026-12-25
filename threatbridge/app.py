@@ -47,6 +47,7 @@ MARKS_POLL = 5       # seconds between the map's checks for other analysts' mark
 MAX_BINS = 500       # stretches of time /api/activity divides the connections' time into, and how long, in seconds
 BIN_WIDTHS = (1, 5, 10, 30, 60, 300, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400)
 MAX_CONTACTS = 1000  # inside hosts listed as having talked to an address (ATK-11)
+MAX_CONTACT_CONNECTIONS = 500  # of theirs drawn at once: a /8 is thousands
 MAX_FLAGGED = 10_000   # beacons, and pairs with long flows, listed at once (ATK-12)
 MAX_MACHINES = 5000  # hosts asked about at once (ING-9)
 MAX_PCAPS = 2        # packet downloads at once: each holds a thread for as long as the sensor takes (D58)
@@ -356,6 +357,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
               "within": MAX_WITHIN, "export_flows": MAX_EXPORT, "marks": compromised_mod.MAX_MARKS,
               "note": compromised_mod.MAX_NOTE, "saved_maps": sessions_mod.MAX_SESSIONS,
               "map_bytes": sessions_mod.MAX_BYTES, "map_name": sessions_mod.MAX_NAME, "contacts": MAX_CONTACTS,
+              "contact_connections": MAX_CONTACT_CONNECTIONS,
               "excludes": MAX_EXCLUDES, "changes": history.MAX_CHANGES, "body": MAX_BODY, "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD, "clocks": MAX_CLOCKS,
               "pcaps": MAX_PCAPS}
 
@@ -438,7 +440,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         limit = max(1, min(int_arg("limit", cfg.default_limit), cfg.max_limit))
         start, end = range_arg()
         res = backend.contacts(addresses, network, start, end, internal_nets, exclusions(), limit, MAX_CONTACTS,
-                               scope_arg())
+                               MAX_CONTACT_CONNECTIONS, scope_arg())
         return jsonify(target=target, kind=kind, start=fmt_time(start) if start else None,
                        end=fmt_time(end) if end else None, **res)
 

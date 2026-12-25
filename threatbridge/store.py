@@ -22,7 +22,7 @@ from .sources.unread import NotRead
 from .sources.values import as_name
 from .work import stoppable
 
-VERSION = "16"  # changes when flows are read or scored differently, so older stores are rebuilt
+VERSION = "17"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
 CREATE TABLE flow (src TEXT, dst TEXT, sport INTEGER, dport INTEGER, proto TEXT,
                    start_ts REAL, end_ts REAL, packets INTEGER, bytes INTEGER, source TEXT,
@@ -293,7 +293,7 @@ class FlowStore:
         each = ", ".join(f"quote({c})" if i in reals else c for i, c in enumerate(names))
         [(found,)] = self._db().execute(f"WITH r({', '.join(names)}) AS ({query}) "      # nosec B608 (the callers' own)
                                         f"SELECT json_group_array(json_array({each})) FROM r", params)
-        return [tuple((None if v == "NULL" else float(v)) if i in reals else v for i, v in enumerate(row)) for row in json.loads(found)]
+        return [tuple(float(v) if i in reals else v for i, v in enumerate(row)) for row in json.loads(found)]
 
     def pairs(self, where=None):
         """(src, dst, start, end) for every flow, or those `where` (see _where) selects.

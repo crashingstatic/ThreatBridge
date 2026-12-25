@@ -348,6 +348,20 @@ try {
   await accepting(page, /^10\.0\.2\.2 is marked compromised at .* Change it to 2024-05-01T13:00:00Z\?$/,
                   () => page.click("#compromised-form button"));
   await page.waitForSelector("#compromised-list li >> text=10.0.2.2 @ 2024-05-01T13:00:00.000Z");
+  {
+    // The same time typed in other ways is no change, wherever the analyst is: without a zone it is UTC.
+    const zone = await page.context().newCDPSession(page);
+    await zone.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
+    for (const same of ["2024-05-01T13:00", "2024-05-01 13:00:00", "1714568400", "1714568400000", "2024-05-01T15:00+02:00"]) {
+      await page.fill("#compromised-ip", "10.0.2.2");
+      await page.fill("#compromised-time", same);
+      await page.click("#compromised-form button");
+      await waitStatus(new RegExp(`^Marked 10\\.0\\.2\\.2 compromised at ${same.replace("+", "\\+")}$`));
+    }
+    await zone.send("Emulation.setTimezoneOverride", { timezoneId: "" });
+    await zone.detach();
+    assert.equal(await page.locator("#compromised-list li >> text=10.0.2.2 @ 2024-05-01T13:00:00.000Z").count(), 1);
+  }
   assert.equal(await page.inputValue("#compromised-ip"), "");
   assert.equal(await page.inputValue("#compromised-time"), "");
   await page.waitForSelector("#path-list li.pair button");
@@ -1204,6 +1218,13 @@ try {
   answer((d) => { discardAsked = d.message(); d.dismiss(); });
   await page.click("#go");
   assert.equal(discardAsked, "Discard this map (4 hosts) and start a new one from 10.0.0.9?");
+  assert.deepEqual(await ids(), worked);
+  // A browser told to show no more questions answers no at once, for the analyst.
+  assert.doesNotMatch(await page.textContent("#status"), /no longer shows/);
+  await page.evaluate(() => { window.confirm = () => false; });
+  await page.click("#go");
+  await waitStatus(/^Not done: the browser no longer shows this page's questions until it is reloaded\. This one was: Discard this map \(4 hosts\) /);
+  await page.evaluate(() => { delete window.confirm; });
   assert.deepEqual(await ids(), worked);
   const placesNow = () => cyEval(() => Object.fromEntries(window.threatbridge.cy.nodes().map((n) => [n.id(), n.position()])));
   const pinnedNow = () => cyEval(() => window.threatbridge.cy.nodes().filter((n) => n.scratch("_pinned")).map((n) => n.id()));

@@ -49,7 +49,8 @@ export async function launch({ context = {}, expected = null, base = null } = {}
   ctx.on("dialog", (d) => {
     const fn = answers.shift();
     if (fn) {                                              // one that fails would leave the question open for good
-      return Promise.resolve().then(() => fn(d)).catch((e) => { errors.push(`the answer failed: ${e}`); return d.dismiss().catch(() => {}); });
+      // Not faster than a person could: a "no" at once is what a browser that shows no questions gives.
+      return new Promise((resolve) => { setTimeout(resolve, 60); }).then(() => fn(d)).catch((e) => { errors.push(`the answer failed: ${e}`); return d.dismiss().catch(() => {}); });
     }
     if (asked.agree && asked.agree.question.test(d.message())) {
       asked.agree.times += 1;

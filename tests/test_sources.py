@@ -579,12 +579,12 @@ def nf_line(start=1792437101.25, end=1792437111.0, sport=50000, proto=6, src=C, 
 
 def test_parse_nfdump_lines():
     assert parse_line(NF_TCP) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 10, 1500,
-                                  FIN | SYN | PSH | ACK, None, False, "", "10.0.0.1")
-    assert parse_line(NF_UDP) == (1792437151.0, 1792437151.0, "udp", C, 53000, R, 53, 1, 70, 0, None, False, "", "10.0.0.1")
-    assert parse_line(NF_ICMP) == (1792437161.0, 1792437161.0, "icmp", C, 0, R, 0, 1, 84, SYN, None, False, "", "10.0.0.1")  # echo request
+                                  FIN | SYN | PSH | ACK, None, False, "", "10.0.0.1", 0)
+    assert parse_line(NF_UDP) == (1792437151.0, 1792437151.0, "udp", C, 53000, R, 53, 1, 70, 0, None, False, "", "10.0.0.1", 0)
+    assert parse_line(NF_ICMP) == (1792437161.0, 1792437161.0, "icmp", C, 0, R, 0, 1, 84, SYN, None, False, "", "10.0.0.1", 0)  # echo request
     # A two-way record: both directions' packets together, and each one's bytes.
     assert parse_line(NF_TWO_WAY) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 18, 1500,
-                                      FIN | SYN | PSH | ACK, 9000, False, "", "10.0.0.1")
+                                      FIN | SYN | PSH | ACK, 9000, False, "", "10.0.0.1", 8)
     # What a firewall logged is of the whole connection; what it or a router stopped is denied.
     said = lambda **kw: (parse_line(nf_line(**kw)).back, parse_line(nf_line(**kw)).denied)  # noqa: E731
     assert said(event="ADD") == (0, False) and said(event="DELETE", back=(0, 7)) == (7, False)

@@ -4,6 +4,7 @@ import os
 import socket
 import struct
 import tempfile
+from bisect import bisect_right
 from collections import deque
 from contextlib import contextmanager
 from heapq import heappop, heappush
@@ -14,7 +15,8 @@ from ..model import icmp_flags, idle_timeout, oriented, proto_name, refused, set
 from ..progress import counted
 from . import dhcp as dhcp_logs
 from . import dnsmessage, packets, pcapfile, pcapng
-from .clocks import Starts, ends
+from .clocks import NEGLIGIBLE, Starts, ends
+from .counts import Counts
 from .files import File
 from .unread import PASSED, Failed, NoRoom, Unread, Unreadable, attempt, size_of, why
 from .values import LAST_TIME, shown
@@ -27,17 +29,17 @@ RESET_DELAY = 5.0   # seconds after a RST in which packets still belong to the c
 _FIN, _SYN, _RST, _ACK = 1, 2, 4, 16
 
 
-class _Conn:
+class _Conn(Counts):
     """A connection being followed. `orig` is the side seen first in the capture; who started
     it is settled when it closes (flows)."""
-    __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last", "packets",
-                 "obytes", "rbytes", "source", "closing", "reset", "first_flags", "other_flags", "time_flip",
+    __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last",
+                 "source", "closing", "reset", "first_flags", "other_flags", "time_flip",
                  "oall", "rall", "code", "ftp")
 
     def __init__(self, orig, oport, resp, rport, proto, ts, source, flags):
+        super().__init__(source)
         self.orig, self.oport, self.resp, self.rport = orig, oport, resp, rport
         self.proto, self.start, self.last, self.source = proto, ts, ts, source
-        self.packets = self.obytes = self.rbytes = 0       # what each side sent
         self.closing = False
         self.reset = None                  # when it was reset (a RST), if it was
         # Each side's first packet's flags (None: the other side not seen yet), and what time
@@ -47,17 +49,20 @@ class _Conn:
         self.code = 0                      # the protocol the first recognized payload showed
         self.ftp = None                    # FTP control messages seen (see FlowTracker._ftp)
 
-    def see(self, ts, side, flags, nbytes):
-        """A packet from `side` ((address, port)) at `ts`, with its TCP `flags` and size."""
+    def see(self, ts, side, flags, nbytes, file):
+        """A packet from `side` ((address, port)) at `ts` in `file`, with its TCP `flags` and size."""
+        if file != self.by:
+            self.turn(file)
         if side == (self.orig, self.oport):
             self.oall |= flags
+            self.opackets += 1
             self.obytes += nbytes
         else:
             self.rall |= flags
+            self.rpackets += 1
             self.rbytes += nbytes
             if self.other_flags is None:
                 self.answer(ts, flags)
-        self.packets += 1
         if ts < self.start:             # comparisons: cheaper than min() and max() per packet
             self.start = ts
         elif ts > self.last:
@@ -70,15 +75,28 @@ class _Conn:
         if ts != self.start:
             self.time_flip = ts < self.start
 
-    def flows(self):
+    def flows(self, span):
         """As flows (see model.oriented). The first packets' flags tell who started it, then
-        time, then the ports."""
+        time, then the ports. span(file): when it begins and ends (see most_seen)."""
+        self.settle(lambda seen: most_seen((*span(file), *c) for file, c in seen.items()))
         flip = settle(self.first_flags, self.other_flags, self.time_flip, self.oport, self.rport, packets=True)
         server, client = (self.oport, self.rport) if flip else (self.rport, self.oport)
         return oriented(flip, self.orig, self.oport, self.resp, self.rport, self.proto,
-                        self.start, self.last, self.packets, self.obytes, self.rbytes, self.source,
+                        self.start, self.last, self.opackets + self.rpackets, self.obytes, self.rbytes, self.source,
                         protocols.name(self.proto, self.code, server, client),
                         "refused" if refused(self.oall, self.rall) else "")
+
+
+def most_seen(parts):
+    """(packets, bytes) one side of a connection sent, from what each capture holds of it: [(the capture's
+    begin and end, packets, bytes)]. Captures that overlap are of sensors that may both have seen a packet, so only one
+    of them counts; those one after the other (rotated files) add up. The most that gives."""
+    parts = sorted(parts, key=lambda p: (p[1], p[0]))
+    ends, best = [p[1] for p in parts], [(0, 0)]                     # best: of the first 0, 1, 2 ... of them
+    for i, (begin, _, n, nbytes) in enumerate(parts):
+        before = best[bisect_right(ends, begin + NEGLIGIBLE, 0, i)]
+        best.append(max(best[-1], (before[0] + n, before[1] + nbytes)))
+    return best[-1]
 
 
 def _ftp_signature(conn, state, code, side):
@@ -122,9 +140,13 @@ class FlowTracker:
     FTP data connections are named FTP as Zeek names them: an FTP control connection
     announces one (PORT/EPRT, or a 227/229 reply), and the first connection to the announced
     address and port from the expected side within FTP_DATA_WAIT is it.
+
+    `starts`: {file: when it starts}; `seen`: {file: (when it starts, when it ends, ...)} of those
+    read to the end, filled in while packets are added.
     """
 
-    def __init__(self):
+    def __init__(self, starts=None, seen=None):
+        self.starts, self.seen = starts or {}, {} if seen is None else seen
         self.open = {}
         self.flows = []
         self.refused = 0
@@ -149,7 +171,7 @@ class FlowTracker:
             self._ftp(conn, ts, src, sport, code, note)
         elif code and not conn.code:
             conn.code = code
-        conn.see(ts, (src, sport), flags, nbytes)
+        conn.see(ts, (src, sport), flags, nbytes, source)
         if proto != "tcp":
             return
         if flags & _RST and conn.reset is None:
@@ -218,9 +240,13 @@ class FlowTracker:
         return False
 
     def _close(self, key):
-        flows = self.open.pop(key).flows()
+        flows = self.open.pop(key).flows(self._span)
         self.flows.extend(flows)
         self.refused += flows[0].state == "refused"
+
+    def _span(self, file):
+        """When a file begins and ends; one still being read goes on."""
+        return self.seen[file][:2] if file in self.seen else (self.starts.get(file, self.now), self.now)
 
     def finish(self):
         for key in list(self.open):
@@ -569,7 +595,7 @@ def read_pcaps(paths, dns=None, workers=1, stage=None, dhcp=None, unread=None, s
     unread = Unread(strict=True) if unread is None else unread
     shifts, seen = shifts or {}, {} if seen is None else seen
     starts = _starts(paths, stage, unread, shifts)
-    tracker, hosts = FlowTracker(), _Hosts()
+    tracker, hosts = FlowTracker(starts, seen), _Hosts()
     known = {} if dns is not None else None
     with tempfile.TemporaryDirectory(prefix="threatbridge-") as folder:
         if workers <= 1 or len(starts) <= 1:

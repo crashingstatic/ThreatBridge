@@ -24,9 +24,12 @@ describes.
 ## 2. Load the case
 
 Put the evidence in one directory (subdirectories are fine): packet captures (pcap or pcapng),
-nfcapd files, DHCP logs (Windows DHCP server audit logs, ISC dhcpd leases, Zeek `dhcp.log`), and
+nfcapd files, Zeek logs (`conn.log` for the connections, `dns.log` for the names, plain or
+gzip-compressed), DHCP logs (Windows DHCP server audit logs, ISC dhcpd leases, Zeek `dhcp.log`), and
 Windows Security event logs (`.evtx`, or JSON lines from `evtx_dump`). ThreatBridge recognises
-each by its content and skips anything else.
+each by its content. It asks before it goes on without a file it can't read, and lists what it
+didn't read under *Not read* in the side panel. Give the captures or Zeek's logs of the same traffic,
+not both.
 
 ```bash
 TB_CASE_DB=/path/to/work/case.db TB_DHCP_TIMEZONE=<the DHCP server's zone> \
@@ -71,7 +74,8 @@ maintainers ask). Leave out anything that identifies the client.
 ## ThreatBridge pilot
 
 - ThreatBridge version (`/api/config` → version):
-- Evidence: kinds (pcap / pcapng / nfcapd / DHCP / Windows events), total size, time span
+- Evidence: kinds (pcap / pcapng / nfcapd / Zeek / DHCP / Windows events), total size, time span
+- *Not read*: how many files, and why
 - Network: about how many hosts were active
 - Starting indicator: the kind of alert (e.g. EDR alert on a workstation, firewall alert)
 

@@ -118,6 +118,18 @@ try {
     ["Machine", "ws-042 (00:11:22:33:44:55)"],
     ["Held by", "ws-042 (00:11:22:33:44:55), 2024-05-01T06:00:00.000Z → 2024-05-01T12:30:00.000Z"],
     ["Held by", "laptop-7 (66:77:88:99:aa:bb), 2024-05-01T12:30:00.000Z → end"]]);
+  {
+    // Asked for again before the first answer came, each machine is listed once.
+    const slow = async (route) => { await new Promise((r) => setTimeout(r, 300)); await route.continue(); };
+    await page.route("**/api/machines?*", slow);
+    for (let i = 0; i < 2; i += 1) {
+      await page.mouse.click(m5.x, m5.y, { button: "right" });
+      await page.keyboard.press("Escape");
+    }
+    await page.waitForTimeout(900);
+    assert.equal(await page.$$eval("#detail-body dt", (l) => l.filter((d) => d.textContent === "Held by").length), 2);
+    await page.unroute("**/api/machines?*", slow);
+  }
   // The lease its machine is known from came from a log in UTC: nothing to say about its times.
   assert.ok(!(await page.textContent("#detail-body")).includes("read as UTC"));
   assert.ok(await page.locator(".legend > span", { hasText: "address held by several machines" }).isVisible());
@@ -418,13 +430,23 @@ try {
   // The server lists only so many hosts: the status says when they aren't all.
   await page.route("**/api/contacts*", async (route) => {
     const response = await route.fetch();
-    return route.fulfill({ response, json: { ...await response.json(), truncated: true } });
+    const json = await response.json(), peers = Array.from({ length: 501 }, (_, i) => `10.9.${i >> 8}.${i & 255}`);
+    const busy = { ...json.hosts[0], ip: "10.9.9.9", first_seen: json.hosts[0].last_seen, peers };
+    return route.fulfill({ response, json: { ...json, hosts: [...json.hosts, busy], distinct_hosts: 2, truncated: true } });
   });
   await page.fill("#contact-target", "10.0.0.30");
   await page.click("#contact-form button");
-  await waitStatus(/^10\.0\.0\.30: 1 inside host\(s\) talked to it, .* \(the first 1 only\)$/);
+  await waitStatus(/^10\.0\.0\.30: 2 inside host\(s\) talked to it, .*; 1 on the map, 1 listed \(the first 2 only\)$/);
   assert.ok(await page.$eval("#status", (s) => s.classList.contains("warn")));
   await page.unroute("**/api/contacts*");
+  {
+    // Drawing a listed host with very many connections asks first.
+    let manyAsked = null;
+    answer((d) => { manyAsked = d.message(); return d.dismiss(); });
+    await page.locator("#contact-list li", { hasText: "10.9.9.9" }).locator("button").click();
+    assert.equal(manyAsked, "Draw 10.9.9.9's connections with 501 addresses?");
+    assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.9.9.9").empty()));
+  }
 
   // Beacons and long connections (ATK-12): listed, added from the list, marked halfway along the
   // connection, and described in its details.

@@ -14,6 +14,10 @@ what a schema can't say.
 
 ## Changes
 
+- **What two sensors saw, and large searches (D60).** In the case backend, `packets` and `bytes` of a flow that two sensors,
+  NetFlow exporters or Zeek logs recorded are those of the one that saw the most, not the sum. `/api/contacts` gives at most
+  `limits.contact_connections` connections: a host whose own would be more is only in `hosts`. Addresses come without a zone
+  (`%eth0`).
 - **Smaller faults (D59).** The connections of `/api/threatline` have `within`, the intervals in which their flows fit the line, for
   `POST /api/flows` as those of `/api/suspect`; the map document may keep it. Every time sent is from 1970 to 9999, and a mark's from
   1970 to 2100: any other is a 400. In filters, `TCP` and `UDP` are words, `proto 6` is `proto tcp`, and `!=` fails on a missing value,

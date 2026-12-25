@@ -401,6 +401,7 @@ def test_filtered_graphs_are_kept_and_rebuilt_when_marked_flows_change():
     smb = Scope(filters.parse("SMB"))
     g1, _ = backend._view(smb)
     assert backend._view(Scope(filters.parse("SMB")))[0] is g1                 # reused
+    assert g1[A][X] is backend.graph[A][X] and not g1.has_edge(A, Y)           # and made of the whole one's edges
     assert backend._view(None)[0] is backend.graph
     g2, _ = backend._view(Scope(filters.parse("SMB"), [key(STORY[0])]))       # a marked flow: rebuilt
     assert g2 is not g1 and g2.has_edge(E, A) and not g1.has_edge(E, A)
@@ -429,6 +430,8 @@ def test_every_flow_is_read_with_its_own_times(tmp_path, monkeypatch, many):
     summary = (len(between), between[0][0], between[-1][0], max(e for _, e in between), 120 * len(between), {445: len(between)}, ["smb"])
     assert store.edge(a, b, [(10, 1e9)]) == summary
     assert store.details(a, "out", [b], 10, 1e9) == {b: (*summary[1:3], *summary[4:])} and store.volumes(a, "out", [b], 10, 1e9) == {b: summary[4]}
+    store.write([replace(flow(a, b, T), bytes=0)], {}, [])                    # how many bytes: not known
+    assert store.edge(a, b, [(T, T)])[4] is None
     assert store.edge(a, b, [(-5, -1)]) == (0, None, None, None, None, {}, []) and store.volumes(a, "out", [], 10, 1e9) == {}
 
 

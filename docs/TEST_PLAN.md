@@ -1,6 +1,6 @@
 # ThreatBridge manual test plan
 
-The automated tests run in CI on every push (`.github/workflows/ci.yml`):
+The automated tests run in CI on every pull request and every push to `master` (`.github/workflows/ci.yml`):
 
 - pytest, including the performance tests;
 - the headless-browser suites against the map;
@@ -438,7 +438,7 @@ and serve `$W/two` as ENV-REAL does, on another port.
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
 | 1 | Open the map, and *Clocks* in the side panel. | The status line says *Clocks: 1 of 2 corrected*. `core.pcap` is the reference; `branch.pcap` is *47.0 s behind, corrected*, with as many connections in common as A's TCP connections that began in the capture. | The difference is measured on real traffic. | |
-| 2 | Map A, both ways, here and in REAL-01's server. | The same hosts, counts, and first and last times. A flow's packets and bytes are twice REAL-01's (README). | What both sensors saw is one connection, at the right time. | |
+| 2 | Map A, both ways, here and in REAL-01's server. | The same hosts, counts, and first and last times. A flow's packets and bytes are REAL-01's too (D60). | What both sensors saw is one connection, at the right time. | |
 | 3 | Take a NetFlow case (REAL-02) and the capture together: `--case $W/nf $W/real.pcap`. | *Clocks* lists the capture and the exporter; their difference is under 0.1 s and not corrected. | Captures and NetFlow are compared too. | |
 
 ### WIN-01 · A real Windows domain's DHCP log and Security logs name the machine behind an address and the account on each hop (ING-9, ING-10, ING-11, ATK-13, D27, D28)
@@ -581,6 +581,7 @@ stand-in for Security Onion) and `ui_mtls.mjs` (the container). *Manual* names t
 | D51 Whose change moves the map | `ui_marks.mjs` (another analyst's marks, seen zoomed in, with the whole map in view, with what is hidden found last, with longer names, and after a failed search; the note and its button; the analyst's own marks; a removed host on an attack path) | |
 | D52 Peers by volume | `test_case.py` (few connections with many bytes, unknown bytes, filters, both ways), `test_backends.py` (Elasticsearch: every peer's bytes over several pages, the cap, no byte fields; the demo), `ui_smoke.mjs` (the map and its status), `ui_actions.mjs` (saved maps, the report), `test_perf.py` | |
 | D53 Ordinary clients drawn as one | `test_query.py`, `test_case.py`, `test_backends.py` (who is ordinary: connections, bytes, rare ports and protocols, the other orders and direction; Elasticsearch asked for enough ports), `test_logons.py` (a client with an account); `ui_groups.mjs` (who stands on its own, for each reason; the panel, the list, clicks, keyboard, *Find host*; opened and made again; a teammate's marks; filters; saved maps and a reload; the report; removal) | |
+| D60 What two sensors saw, and the map's small faults | `test_two_sensors.py` (captures: all of it, rotated, begun late, each side elsewhere, over while they are read, against every choice; exporters, two-way records; Zeek logs: split, one after the other, the other way round; a beacon's score), `test_unread.py` (each packet at one sensor or the other); `test_case.py` (a search for a large network); `test_analysis.py` (graphs that share connections), `test_marks.py` (every flow read with its own times); `ui_actions.mjs` (times typed without a zone, a browser that shows no questions), `ui_case.mjs` (holders asked for twice, a host with 501 addresses) | CLK-01 |
 | D59 Smaller faults | `test_filters.py` (transports by word and number, durations as listed, missing values); `test_times.py` (counts against lists for close flows, times at the edges on every endpoint and backend, a mark's times); `ui_list.mjs` (a threat line's connection at two times, drawn, listed, saved), `ui_actions.mjs` (places too far out; notes), `ui_case.mjs` (names that would be formulas); `test_dhcp.py`, `test_sources.py`, `test_zeek.py` (large and hostile input against a time limit) | |
 | ING-4 Addresses, ports, times, protocol | `test_sources.py`, `test_case.py`, `test_backends.py` (Elasticsearch fields, configurable); flow lines in `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 (field names on a live install) |
 | ING-5 FTP data connections, as Zeek names them | `test_sources.py` (control messages; active, passive and EPSV transfers; a non-FTP greeting, the wrong side, too late, used once; read in worker processes) | REAL-01 step 5, REAL-02 step 4 (a real FTP session against Zeek) |
@@ -639,6 +640,7 @@ stand-in for Security Onion) and `ui_mtls.mjs` (the container). *Manual* names t
 | SHR-3 Every map in step (D55) | `ui_actions.mjs` (a teammate's network entry takes its host, and those left alone, off the map and moves nothing else; not back with a filter, an opened map or a late answer; no answer, an error and an expired login are said over the map until it is well again), `ui_marks.mjs` (marks); `test_shared.py` (which hosts are covered; lookups that fail or hang) | SO-07 (a second workstation) |
 | SHR-4 Who changed what (D56) | `test_history.py` (two analysts over mutual TLS with the server as shipped; every kind of change; what changes nothing; names that are missing or odd; lists from before there were names; a damaged log, or one that can't be written), `ui_actions.mjs` (names in the lists, *Changes to shared work*), `test_kept.py` (each case's own log) | SO-07 |
 | SHR-5 Saves whole or not at all (D57) | `test_history.py` (a disk that is full while writing, flushing or replacing; four saves of one new name at once; a map saved again before it is replaced or deleted; names of 100 letters of any script), `ui_actions.mjs` (a map a teammate saves while the question is open) | |
+| SHR-6 Several analysts at once (D60) | `test_perf.py` (four new filters at once and what others wait meanwhile, the times under the map beside two searches) | |
 | INT-S2 Save and restore sessions | `test_sessions.py`; `ui_actions.mjs` (shared and as a file; an opened map's own marks), `ui_marks.mjs` (filters, marks and queries saved; version 1 maps; Share), `ui_smoke.mjs` (the URL) | XB-01 (dialogs and files in other browsers), SO-07 (kept across a redeploy) |
 | INT-S3 Export (JSON maps, CSV) | `test_marks.py` (`/api/export`, its limit); `ui_marks.mjs` (two CSV files, quoting, no formulas); `ui_actions.mjs` (map files) | XB-01 step 7b |
 | FIL-1 IP exclude list | `test_api.py`, `test_query.py`; `ui_smoke.mjs`, `ui_actions.mjs` | SO-02 |
@@ -666,6 +668,7 @@ stand-in for Security Onion) and `ui_mtls.mjs` (the container). *Manual* names t
 | SEC-3, SEC-4 Locked and pinned dependencies (D24) | `test_supply_chain.py` | |
 | SEC-5 Signed releases (D24, D57) | actionlint (CI lint job); `test_supply_chain.py` (every check of CI comes first) | Not yet run on a real tag |
 | SEC-6 Limits on requests, errors in JSON (D57) | `test_history.py` (a body too big, sent whole and in chunks; a map too deep; a full exclude list; an unknown address, a method not allowed, a crash), `test_query.py` (5,000 excludes are one clause); `ui_actions.mjs` (long filter lists go in the body) | |
+| SEC-7 Evidence written by an attacker (D60) | `test_hostile.py` (file names that aren't text, or hold line breaks and orders to the terminal; half characters; endless lines, with the memory they take; zones of addresses), `test_raw_evidence.py` (damaged at random), `test_dhcp.py`, `test_sources.py` (inputs that took long); `ui_marks.mjs` (names in the page and the report), `ui_case.mjs` (CSV and *Copy*) | |
 | EVA-1 Measured on injected chains, with floors; other attackers; paths where nobody attacked | `test_detection.py` (`measure.py` on the synthetic cases; what is not found yet is an expected failure) | |
 | EVA-2 Measured on public data | `test_lanl.py` (the loader on files written in LANL's format) | DATA-01 |
 | D3 Edge click / right-click | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | XB-01 (other browsers) |
@@ -694,7 +697,7 @@ Not built, so nothing to test: ING-S1 (out of scope), ING-S3, GRA-S1, ATK-2 and 
 One row per run of a manual test, newest first: the test, the date, ThreatBridge's version
 (`GET /api/config` → `version`), where it ran (the environment and anything particular about
 it), P or F, and for an F what was seen or the issue filed. Measurements go into
-[RESULTS.md](RESULTS.md). A requirement whose notes say *Not yet tried on a real case* is
+[RESULTS.md](RESULTS.md). None has been run yet (2026-12-25). A requirement that is *Unverified* for want of real evidence is
 covered once a test that exercises it on real evidence is listed here as P.
 
 | Test | Date | Version | Environment | Result | Notes |

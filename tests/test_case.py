@@ -1003,6 +1003,21 @@ def test_inside_hosts_that_talked_to_an_address(tmp_path):
     assert len(r["hosts"]) == 2 and [e["target"] for e in r["connections"]] == ["10.0.0.5"]
 
 
+def test_a_search_for_a_large_network_draws_only_so_many_connections(tmp_path, monkeypatch):
+    """One for a /8 drew 9,967. A host whose connections would be too many is listed, for the analyst to add."""
+    monkeypatch.setattr("threatbridge.app.MAX_CONTACT_CONNECTIONS", 3)
+    cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False, exclude_file=str(tmp_path / "ex.json"))
+    # Two connections, both ways; then two more, which are one too many; then one.
+    flows = [flow("10.0.0.5", OUT1, 443, T), flow(OUT1, "10.0.0.5", 443, T + 1), flow("10.0.0.6", OUT1, 443, T + 2),
+             flow("10.0.0.6", OUT2, 443, T + 3), flow("10.0.0.7", OUT2, 443, T + 4), flow("10.0.0.8", OUT2, 443, T + 5)]
+    c = create_app(cfg, CaseBackend(cfg, flows=flows)).test_client()
+    drawn = lambda query: [(e["source"], e["target"]) for e in c.get(f"/api/contacts?target=203.0.113.0/24{query}").get_json()["connections"]]  # noqa: E731
+    assert drawn("") == [(OUT1, "10.0.0.5"), ("10.0.0.5", OUT1), ("10.0.0.7", OUT2)]
+    assert drawn("&limit=2") == [(OUT1, "10.0.0.5"), ("10.0.0.5", OUT1)]                  # of the first two hosts, still
+    r = c.get("/api/contacts?target=203.0.113.0/24").get_json()
+    assert ([h["ip"] for h in r["hosts"]], r["truncated"]) == (["10.0.0.5", "10.0.0.6", "10.0.0.7", "10.0.0.8"], False)
+
+
 def test_a_cut_list_of_hosts_that_talked_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr("threatbridge.app.MAX_CONTACTS", 1)
     r = contacts_client(tmp_path).get(f"/api/contacts?target={OUT1}").get_json()

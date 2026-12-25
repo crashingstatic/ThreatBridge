@@ -32,6 +32,16 @@ last hop.
 - **Marks say**: what the two marks tell. *In by*: when the attacker was in at the latest, as an
   alert does. *And active from then*: also that they could not have acted from the host before.
 
+## A real capture, read by tshark too
+
+2026-12-25: the traffic of a Linux container for 3.3 s while it installed a Python package and
+fetched four web sites, captured with dumpcap (pcapng; 1,214 packets, 8.75 MB). ThreatBridge's 21
+connections are tshark's 21 streams, the same in all ten values compared: protocol, both addresses
+and ports, packets, bytes, bytes sent, first and last time. All 14 pairs of a name and an address in
+the DNS answers are found. With a second copy 3.1 ms later, as another sensor would record it, the
+connections are the same. An excluded name hid the two addresses it was reached at. It holds no
+SMB, RDP or FTP, no attack and one inside host, so it says nothing about the searches.
+
 ## Synthetic case (CI)
 
 `python -m threatbridge.measure`; CI holds floors on it (`tests/test_detection.py`).
@@ -188,6 +198,6 @@ Not yet run: it needs the data downloaded.
 ## DARPA OpTC
 
 Not loaded. Its red-team ground truth is a written report (`OpTCRedTeamGroundTruth.pdf` in
-<https://github.com/FiveDirections/OpTC-data>), not labels, and its network flows are Zeek logs
-within about a terabyte of data, which the case backend doesn't read. A Zeek `conn.log` reader
-and labels transcribed from the report would come first.
+<https://github.com/FiveDirections/OpTC-data>), not labels: they would have to be transcribed from
+it first. Its network flows are Zeek logs, a format the case backend reads, within about a
+terabyte of data.

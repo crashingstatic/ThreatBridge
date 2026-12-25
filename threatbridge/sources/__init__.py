@@ -209,7 +209,8 @@ def read(found, dns=None, workers=1, stage=None, dhcp_observations=None, dhcp_tz
 
     def of_zeek(path):
         return shifts.get(("zeek", clocks.zeek_sensor(path)))
-    flows.extend(_corrected(f, of_zeek(f.source), partial(replace, f)) for f in logged)
+    logged = [_corrected(f, of_zeek(f.source), partial(replace, f)) for f in logged]
+    flows.extend(zeek.once(logged, lambda f: clocks.zeek_sensor(f.source)) if len(set(map(clocks.zeek_sensor, logs))) > 1 else logged)
     one_by_one("dhcp", "DHCP log", lambda path, tz, left: dhcp.read_file(path, tz, left, of_zeek(path)), dhcp_observations,
                dhcp_tz or dhcp.timezone_named("UTC"))
     if leases:

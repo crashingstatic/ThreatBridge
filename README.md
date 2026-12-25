@@ -70,7 +70,7 @@ Local mode serves plain HTTP, so it guards itself (D23):
   name they use in `TB_ALLOWED_HOSTS`; they still need the token.
 
 - **Inputs.** Packet captures in pcap (tcpdump) or pcapng (Wireshark) format, nfcapd files, Zeek logs, DHCP logs, and Windows Security event logs.
-  - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON. Other Zeek logs are skipped. Refused connections (`REJ`) stay off the map, as from captures. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
+  - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON. Other Zeek logs are skipped. Refused connections (`REJ`) stay off the map, as from captures. What two Zeek sensors both recorded is one flow. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
   - DHCP logs say which machine (MAC address, host name) held which address when: Windows DHCP server audit logs (`DhcpSrvLog-*.log`, written in the server's local time: set `TB_DHCP_TIMEZONE`, or the times are read as UTC, and a host's details and the report say so), ISC dhcpd leases files (`dhcpd.leases`, and `dhcpd6.leases` for clients whose identifier holds their MAC address), and Zeek's `dhcp.log` (tab-separated or JSON). DHCP messages in the captures count too, those between a relay and the server included. They are recognised by their content, whatever their names.
   - Windows Security event logs say which account made a connection: `.evtx` files (export one with `wevtutil epl Security Security.evtx`), or JSON lines of the same records as `evtx_dump` writes them. Read: network logons (4624, types 3, 8 and 10), logons with explicit credentials (4648), and Kerberos tickets (4768, 4769); not failed logons. The computer names in them are turned into addresses through `TB_HOSTS_FILE`, then the DHCP logs, then the capture's DNS answers.
     - An event that tells the client's port labels the flow from that port that was open at the time, or none. Any other labels the flow between its two ends that started within `TB_LOGON_TOLERANCE` (2 minutes) of it, on the port the event implies if there is one (SMB, RDP, WinRM, Kerberos, ...).
@@ -84,10 +84,10 @@ Local mode serves plain HTTP, so it guards itself (D23):
   - Most NetFlow records are one-way, and the two halves of a connection are joined. A two-way record (an IPFIX biflow, RFC 5103, or a Cisco NSEL record) counts both directions; it is taken as a whole connection, from the side the exporter put first.
 - **What can't be read is told, and stops nothing.** The status line counts it; the side panel (*Not read*), the report and `/api/config` list it: the file, why, and how many.
   - *Whole files and folders* (no permission, empty, an archive to unpack first, damaged from the start, `nfdump` missing): start-up names them and asks whether to go on. Where nobody can answer (a service), it stops, unless `--skip-unreadable` or `TB_SKIP_UNREADABLE=1` is set. A stray file that isn't evidence is listed without a question.
-  - *Parts of a file* (a damaged packet or log line, a capture or `.gz` cut off, an impossible time, a frame or link type that isn't read): skipped and counted. After damage in a capture, reading goes on at the next packets that make sense.
+  - *Parts of a file* (a damaged packet or log line, a capture or `.gz` cut off, an impossible time, a frame or link type that isn't read): skipped and counted. After damage in a capture, reading goes on at the next packets that make sense. A log line longer than 1,048,576 characters is skipped too, and a DHCP server's log or leases file of more than 268,435,456 isn't read, so that a small compressed file can't use all memory.
 - **One edge per connection,** from initiator to responder, like a Zeek conn record.
   - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. For 5 seconds after a RST, as in Zeek, whatever isn't a new SYN still belongs to it: data that was on its way, and further resets. UDP and ICMP end after 1 minute idle.
-  - The packets of all captures are taken in time order, so a connection that spans rotated files (`tcpdump -C` / `-G`), or that several sensors saw, is one flow. (A packet two sensors both saw counts twice.)
+  - The packets of all captures are taken in time order, so a connection that spans rotated files (`tcpdump -C` / `-G`), or that several sensors saw, is one flow. A packet two sensors both saw counts once: for each side of a connection, the sensor (or NetFlow exporter) that saw the most of it counts. Where each saw another part of one side, that is too few.
 - **Clocks that differ are corrected.** Where two sources (sensors, NetFlow exporters) saw the same TCP connections, three or more, the difference between their clocks is worked out from them, and one is corrected to the other. All times shown are then the reference's.
   - The status line counts what was corrected; the side panel (*Clocks*) and the report list each source, how far off it was and how many connections say so. The reference is the clock most sources agree with; nothing in the evidence tells which one is right.
   - Sources that share no connections can't be compared. The searches then allow two times to be up to 5 seconds the wrong way round (`TB_CLOCK_TOLERANCE`).
@@ -221,7 +221,7 @@ The searches are exact under that rule. An attacker may have reached a host at s
   - Nothing is written to the evidence directories, unless you put the database there. Keep the `--db` file with your working files. Next to it, `<file>.lock` lets several workers share it: one builds it, the others wait and reuse it.
   - A new one is built beside it (`<file>.new`) and takes its place when it is whole, so there must be room for both. A server that has the old one open goes on with the case it read.
 - **Loading time and memory in testing** (same test): the worst case is every flow between a different pair of hosts. A 93 MiB capture of 1.25M minimum-size packets took 36 s to build and 15 s to reopen with `--db`. Memory peaked at 2.0 GiB, with the case open twice (the test builds it, then reopens it beside the first).
-- **Don't load overlapping evidence.** A pcap and NetFlow of the same traffic are counted twice.
+- **Don't load the same traffic in two forms.** A connection in a pcap and in NetFlow or a Zeek log is counted twice.
 - **The command above serves plain HTTP on 127.0.0.1.** To share the map, run it under gunicorn with mutual TLS, as for Security Onion. Use `TB_BACKEND=case TB_CASE_PATHS=/cases/incident-42 TB_WORKERS=1`; each worker loads its own copy of the data (with `TB_CASE_DB` set, they share the parsed flows).
 
 ## Deploy on the Security Onion manager
@@ -426,7 +426,7 @@ mutmut run --max-children 4        # ~17 minutes; results in mutants/ (ignored b
 mutmut results                     # the survivors; `mutmut show <name>` for one
 ```
 
-On 2026-10-28: 8,130 of 8,656 mutants caught (93.9%). The 526 survivors were reviewed. None is a missing test that matters; they change:
+Last run on 2026-10-28, before beacons, DHCP logs, logon events, Zeek logs, clocks and most of what is shared were written: 8,130 of 8,656 mutants caught (93.9%). The figure says nothing about that later code, which was tested with faults planted by hand (`docs/FIX_PLAN.md`). The 526 survivors were reviewed. None is a missing test that matters; they change:
 
 - text only: log messages and their arguments, error message wording, SQL keyword case, command-line help;
 - performance only: caches, pruning in the path search, work skipped when the answer is already known, and whether files are read in worker processes or one at a time (both give the same flows, by design);
@@ -438,11 +438,11 @@ Run it again after changing the analysis or the readers, and look at the new sur
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every push and pull request:
+`.github/workflows/ci.yml` runs on every pull request, and on every push to `master`:
 
 | Job | Checks |
 |---|---|
-| Unit tests | pytest on Python 3.11 and 3.12, including reading a real nfcapd file (nfdump from apt), files read in parallel giving the same flows as one at a time, worker processes sharing files, the command line, SOC's Connect API against a stand-in, and the README, `docs/API.md`, the OpenAPI document, env example and SOC actions staying in step with the code; every API response the tests get is checked against the OpenAPI document |
+| Unit tests | pytest on Python 3.11, 3.12 and 3.13, including reading a real nfcapd file (nfdump from apt), files read in parallel giving the same flows as one at a time, worker processes sharing files, the command line, SOC's Connect API against a stand-in, and the README, `docs/API.md`, the OpenAPI document, env example and SOC actions staying in step with the code; every API response the tests get is checked against the OpenAPI document |
 | Performance | `TB_PERF=1 tests/test_perf.py`: 1.25M flows built within 5 minutes (PRF-1/2), and the interactive queries timed on a busy case (PRF-3) |
 | Lint | `shellcheck` on the `scripts/`, `deploy/` and `tests/` shell scripts, `actionlint` on the workflows, `pyflakes` on the Python |
 | Security scan | `pip-audit` on the locked packages the container installs (known-vulnerable dependencies), `bandit -ll` (medium+ Python security issues) |
