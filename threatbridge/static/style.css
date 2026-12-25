@@ -23,8 +23,8 @@ button, label.button { background: var(--hover); color: var(--text); border: 1px
   border-radius: 4px; padding: 6px 12px; cursor: pointer; font: inherit; }
 button:hover, label.button:hover { background: #36496b; }
 label.button input { display: none; }
-#go { background: #2f6fde; border-color: #2f6fde; }
-.brand { font-size: 15px; margin-right: 6px; align-self: center; }
+#go { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+.brand { font-size: 15px; margin: 0 6px 0 0; align-self: center; }
 #status-line { flex-basis: 100%; min-height: 1.4em; color: var(--muted); }
 #hidden-note { color: var(--warn); }
 #filter { width: 34ch; }
@@ -81,7 +81,8 @@ main { display: flex; flex: 1; min-height: 300px; }
 #strip tr[aria-selected="true"] { outline: 1px solid var(--muted); outline-offset: -1px; }
 #strip tbody tr:focus-visible, #strip-head button:focus-visible, #strip-toggle:focus-visible { outline: 1px solid var(--link); outline-offset: -1px; }
 #strip tr[aria-selected="true"] td:first-child { color: var(--text); }
-#strip tr.faded td { opacity: .45; }
+#strip tr.faded td, #strip tr.faded .address.only { color: var(--muted); }
+#strip tr.faded .sw, #strip tr.faded .lane { opacity: .45; }
 #strip .pair { display: flex; align-items: center; gap: 5px; }
 #strip .pair > * { flex: none; }
 #strip .pair .name { flex: 0 1 auto; display: flex; min-width: 2ch; overflow: hidden; font-weight: 600; }
@@ -137,7 +138,8 @@ main { display: flex; flex: 1; min-height: 300px; }
   border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .entries button { padding: 1px 8px; flex-shrink: 0; }
 .entries .resolved { display: block; color: var(--muted); font-size: 11px; }
-.entries li.path { cursor: pointer; display: block; word-break: normal; }
+.entries li.path { cursor: pointer; display: block; padding: 0; word-break: normal; }
+.entries li.path > div { padding: 3px 0; }
 .entries li.path:hover { background: var(--hover); }
 #exclude-list small { max-height: 9em; overflow-y: auto; }
 .entries li.path small { display: block; color: var(--muted); font-size: 11px; }
@@ -212,4 +214,4 @@ ol.flows .actions button { padding: 0 6px; font-size: 11px; }
 /* The keyboard (D33): where the focus is. */
 .menu li:focus { background: var(--hover); outline: none; }
 #cy:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
-.entries li.path:focus-visible, .session:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.entries li.path > :focus-visible, .session:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }

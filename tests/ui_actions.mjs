@@ -359,7 +359,7 @@ try {
   await page.click("#path-list li.more button");
   assert.equal(await page.locator("#path-list li.path").count(), 10);
   assert.equal(await page.locator("#path-list li.more").count(), 0);
-  assert.ok(await page.$eval("#path-list li.path:nth-child(5)", (li) => li === document.activeElement), "the first of them has the focus");
+  assert.ok(await page.$eval("#path-list li.path:nth-child(5)", (li) => li.firstChild === document.activeElement), "the first of them has the focus");
   assert.ok((await ids()).includes("10.0.2.2") && (await ids()).includes("10.0.2.10"), "paths add their hosts");
   assert.deepEqual(await othersSee("#compromised-list li"),
                    ["10.0.2.1 @ time unknown", "10.0.2.2 @ 2024-05-01T13:00:00.000Z"]);
@@ -1325,6 +1325,159 @@ try {
     const r = n.renderedPosition(), cy = window.threatbridge.cy;
     return r.x >= 0 && r.y >= 0 && r.x <= cy.width() && r.y <= cy.height();
   })), "Fit from the map's menu");
+
+  // 13e. The map from the keyboard, and to a screen reader (D33): the arrows select the nearest host that
+  // way, what is selected is told, and Escape is a click beside it. Hidden hosts are passed over.
+  const told = () => page.evaluate(() => ["map-size", "map-chosen"].map((id) => document.getElementById(id).textContent));
+  await map("10.0.0.9", "in");
+  await settled();
+  assert.deepEqual(await page.$eval("#cy", (x) => ["role", "aria-label", "aria-describedby"].map((a) => x.getAttribute(a))),
+                   ["application", "Map", "map-size map-chosen"]);
+  assert.equal(await page.locator("h1").count(), 1);
+  const hosts = (await ids()).filter((id) => !id.includes("->") && id !== "10.0.0.9");
+  assert.ok(hosts.length >= 2, `${hosts}`);
+  const [near, far] = hosts;
+  // near is to the right and a little down; far further right, and more down than right of the middle.
+  await cyEval(([a, b]) => {
+    const { cy } = window.threatbridge, put = (id, x, y) => cy.getElementById(id).position({ x, y });
+    put("10.0.0.9", 0, 0); put(a, 150, 60); put(b, 250, 260);
+    for (const n of cy.nodes()) if (![a, b, "10.0.0.9"].includes(n.id())) n.remove();
+    cy.$(":selected").unselect();
+    cy.fit(undefined, 60);
+  }, [near, far]);
+  await settled();
+  await page.waitForFunction(() => !window.threatbridge.listing());
+  assert.deepEqual(await told(), ["3 host(s), 2 connection(s)", ""]);
+  await page.focus("#cy");
+  const press = async (key) => { await page.keyboard.press(key); return selected(); };
+  assert.deepEqual(await press("ArrowUp"), ["10.0.0.9"], "nothing selected: the IOC host");
+  assert.equal((await told())[1], "10.0.0.9, fs01.corp.example, IOC host, 2 connection(s)");
+  assert.equal(await page.textContent("#detail-body dd"), "10.0.0.9");
+  assert.deepEqual(await press("ArrowUp"), ["10.0.0.9"], "none that way");
+  assert.deepEqual(await press("ArrowRight"), [near]);
+  assert.equal(await page.textContent("#detail-body dd"), near);
+  assert.deepEqual(await press("ArrowDown"), [far]);
+  assert.deepEqual(await press("ArrowUp"), [near], "not the one further up");
+  assert.deepEqual(await press("ArrowLeft"), ["10.0.0.9"]);
+  assert.deepEqual(await press("ArrowDown"), [far], "near is more to the side than down");
+  await press("ArrowUp");
+  await press("ArrowLeft");
+  await cyEval((id) => window.threatbridge.cy.getElementById(id).addClass("mark-hidden"), near);
+  assert.deepEqual(await press("ArrowRight"), ["10.0.0.9"], "far is more down than right, near is hidden");
+  await cyEval((id) => window.threatbridge.cy.getElementById(id).removeClass("mark-hidden"), near);
+  // One out of view comes to its middle.
+  await cyEval(() => { const { cy } = window.threatbridge; cy.zoom(1.5); cy.pan({ x: 20, y: 20 }); cy.panBy({ x: cy.width() - 60, y: 0 }); });
+  assert.deepEqual(await press("ArrowRight"), [near]);
+  assert.ok(await cyEval((id) => {
+    const { cy } = window.threatbridge, p = cy.getElementById(id).renderedPosition();
+    return Math.hypot(p.x - cy.width() / 2, p.y - cy.height() / 2) < 40;     // with its label, in the middle
+  }, near));
+  // From a connection, from its middle.
+  await cyEval((id) => { const { cy } = window.threatbridge; cy.$(":selected").unselect(); cy.getElementById(`${id}->10.0.0.9`).select(); }, near);
+  assert.deepEqual(await press("ArrowLeft"), ["10.0.0.9"]);
+  // Escape closes the menu a right click opened, and only that; then it clears what is selected and lit up.
+  await cyEval(() => { window.threatbridge.cy.fit(undefined, 60); });
+  const spot = await at("node[?root]", "node");
+  await page.mouse.click(spot.x, spot.y, { button: "right" });
+  await cyEval((id) => window.threatbridge.cy.getElementById(id).addClass("faded"), far);
+  assert.deepEqual([await menuHidden(), await press("Escape"), await menuHidden()], [false, ["10.0.0.9"], true]);
+  await page.mouse.click(spot.x, spot.y, { button: "right" });                 // the arrows go into it
+  for (const [key, item] of [["ArrowUp", "Add to shared exclude list"], ["ArrowDown", "Expand inbound: who connected to it (past)"]]) {
+    await page.keyboard.press(key);
+    assert.equal(await focused(), item);
+  }
+  await page.keyboard.press("Escape");
+  assert.deepEqual([await menuHidden(), await focused(), await selected()], [true, "cy", ["10.0.0.9"]]);
+  assert.deepEqual([await press("Escape"), await told()], [[], ["3 host(s), 2 connection(s)", ""]]);
+  assert.equal(await cyEval(() => window.threatbridge.cy.elements(".faded").length), 0);
+  await page.mouse.click(spot.x, spot.y);                                        // a click, then the keyboard
+  assert.deepEqual([await focused(), await press("ArrowRight")], ["cy", [near]]);
+
+  // 13f. A list drawn again keeps the keyboard's place: on the same button of the same entry, else on the
+  // entry now in its place, else on the field its entries come from.
+  const active = () => page.evaluate(() => { const a = document.activeElement; return a.getAttribute("aria-label") || a.textContent || a.id; });
+  await map("10.0.1.1", "out");
+  const busy = await at("edge", "edge");
+  await page.mouse.click(busy.x, busy.y);
+  await page.waitForSelector("#flows ol.flows li:nth-child(3) button.mark");
+  await settled();
+  const third = page.locator("#flows ol.flows li:nth-child(3) button.mark");
+  await third.focus();
+  assert.equal(await active(), "Mark compromised, flow of 2024-05-01T12:50:20.000Z");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll("#marked-flow-list li").length === 1);
+  await settled();
+  assert.equal(await active(), "Unmark, flow of 2024-05-01T12:50:20.000Z");
+  await page.locator("#flows .pager button >> text=Newer").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("#flows ol.flows").start > 1);
+  assert.equal(await active(), "Newer");
+  await page.locator("#flows .pager button >> text=Last").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => [...document.querySelectorAll("#flows .pager button")].pop().disabled);
+  assert.equal(await active(), "Older", "there is nothing newer");
+  // Marks: another analyst's change doesn't move it to another entry.
+  await page.click("#flows ol.flows li button.mark");
+  await page.waitForFunction(() => document.querySelectorAll("#marked-flow-list li").length === 2);
+  await page.focus("#marked-flow-list li button");
+  const kept = await page.getAttribute("#marked-flow-list li:nth-child(2) button", "aria-label");
+  for (const [n, then] of [[1, kept], [0, "Host to mark compromised"]]) {
+    await accepting(page, /^Unmark the flow /, () => page.keyboard.press("Enter"));
+    await page.waitForFunction((k) => document.querySelectorAll("#marked-flow-list li").length === k, n);
+    assert.equal(await active(), then);
+  }
+  const mark = (method, ip) => page.request[method](`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip } });
+  for (const ip of ["10.0.1.1", "10.0.1.7"]) await mark("post", ip);
+  await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 2);
+  await page.locator("#compromised-list li:has-text('10.0.1.7') button").focus();
+  await mark("post", "10.0.1.2");
+  await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 3);
+  assert.equal(await active(), "Remove 10.0.1.7 @ time unknown");
+  const left = async (n) => { await page.waitForFunction((k) => document.querySelectorAll("#compromised-list li").length === k, n); return active(); };
+  await accepting(page, /^Unmark 10\.0\.1\.7 /, () => page.keyboard.press("Enter"));
+  assert.match(await left(2), /^Remove 10\.0\.1\.[12] @/);
+  await accepting(page, /^Unmark /, () => page.keyboard.press("Enter"));
+  assert.match(await left(1), /^Remove 10\.0\.1\.[12] @/);
+  await accepting(page, /^Unmark /, () => page.keyboard.press("Enter"));
+  assert.equal(await left(0), "Host to mark compromised");
+  // The other lists: the shared exclude list, filters, saved maps.
+  for (const entry of ["192.0.2.1", "192.0.2.2"]) {
+    await page.fill("#exclude-input", entry);
+    await accepting(page, /^Add /, () => page.press("#exclude-input", "Enter"));
+    await page.waitForSelector(`#exclude-list li >> text=${entry}`);
+  }
+  await page.focus("#exclude-list li button");
+  for (const [n, then] of [[1, "Remove 192.0.2.2"], [0, "Entry for the shared exclude list"]]) {
+    await accepting(page, /^Remove /, () => page.keyboard.press("Enter"));
+    await page.waitForFunction((k) => document.querySelectorAll("#exclude-list li").length === k, n);
+    assert.equal(await active(), then);
+  }
+  const saves = await page.locator("#session-list li").count();
+  for (const name of ["keyboard 1", "keyboard 2"]) {
+    await page.fill("#session-name", name);
+    await page.press("#session-name", "Enter");
+    await page.waitForSelector(`#session-list li >> text=${name}`);
+  }
+  for (const [n, name] of [[1, "keyboard 1"], [0, "keyboard 2"]]) {
+    const next = await page.$eval(`#session-list li:has-text("${name}")`, (li) => (li.nextElementSibling || li.previousElementSibling)?.querySelector("button").getAttribute("aria-label") || "Map name");
+    await page.focus(`#session-list li:has-text('${name}') button`);
+    await accepting(page, /^Delete /, () => page.keyboard.press("Enter"));
+    await page.waitForFunction((k) => document.querySelectorAll("#session-list li").length === k, saves + n);
+    assert.equal(await active(), next);
+  }
+  for (const f of ["TCP", "dport == 8443"]) {
+    await page.fill("#filter", f);
+    await page.press("#filter", "Enter");
+    await page.waitForSelector(`#filter-list li >> text=${f}`);
+  }
+  await page.focus("#filter-list li:first-child button");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll("#filter-list li").length === 1);
+  assert.equal(await active(), "Remove the filter dport == 8443");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll("#filter-list li").length === 0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "filter");
+  await settled();
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("UI actions test passed");

@@ -128,9 +128,9 @@ try {
   assert.equal(await page.textContent("#detail-body dd"), "10.0.0.5");
   // The rows have their connections' colours: the one selected white, the earlier part violet.
   const look = (id) => row(id).evaluate((tr) => [tr.className, getComputedStyle(tr.querySelector(".bars")).fill,
-                                                 tr.querySelector(".unseen")?.textContent || ""]);
+                                                 [...tr.querySelectorAll(".unseen")].map((x) => x.textContent).join("")]);
   assert.deepEqual(await look(second), ["line-selected", "rgb(255, 255, 255)", ""]);
-  assert.deepEqual(await look(first), ["up", "rgb(145, 82, 255)", ", threat line: earlier"]);
+  assert.deepEqual(await look(first), ["up", "rgb(145, 82, 255)", " (outside), threat line: earlier"]);
   assert.deepEqual(await look(third), ["faded", "rgb(154, 167, 189)", ""]);
   await click(edge(third), "edge");
   assert.deepEqual(await selected(), [third]);
@@ -146,7 +146,9 @@ try {
   assert.deepEqual([await note(), await selected()], ["3", [third]]);
   await click(node("10.0.0.77"));
   assert.deepEqual([await note(), await order()], ["updates: 1 of 3", [third]]);
-  await page.click("#strip-every");
+  await page.focus("#strip-every");
+  await page.keyboard.press("Enter");                                         // the button goes: the focus is in the list
+  assert.ok((await order()).includes(await focused()));
   assert.deepEqual([await note(), (await order()).length, await page.locator("#strip-every").isHidden()], ["3", 3, true]);
   // Its background: nothing selected, every connection.
   await click(node("10.0.0.77"));
@@ -174,9 +176,16 @@ try {
   await waitStatus(/^Threat line through 10\.0\.0\.77 → 10\.0\.0\.9/);
   await listed();
   assert.deepEqual([await selected(), await focused()], [[third], third]);     // drawn again, it keeps the focus
+  const said = () => page.textContent("#map-chosen");
+  assert.equal(await said(), "10.0.0.77 to 10.0.0.9, HTTP, port 80, 1 flow(s), 5.3 GB");
   await page.keyboard.press("Shift+F10");
   assert.equal(await page.textContent("#menu li"), "10.0.0.77 ↔ 10.0.0.9");
+  await cyEval(() => window.threatbridge.cy.edges().first().toggleClass("route"));   // the rows are drawn again under it
+  await listed();
   await page.keyboard.press("Escape");
+  assert.equal(await focused(), third);                                         // back to the row
+  await cyEval(() => window.threatbridge.cy.edges().first().toggleClass("route"));
+  await listed();
   await row(first).click({ button: "right" });
   assert.equal(await page.textContent("#menu li"), "203.0.113.66 ↔ 10.0.0.5");
   await page.keyboard.press("Escape");
@@ -210,6 +219,7 @@ try {
   await page.press("#find-host", "Enter");
   await listed();
   assert.equal(await status(), "Selected 203.0.113.66");
+  assert.equal(await said(), "203.0.113.66, login.microsoft.com.evil.example, outside address, 1 connection(s)");
   const details = await page.$$eval("#detail-body dl > *", (l) => l.map((x) => x.textContent));
   assert.deepEqual(details.slice(0, 6), ["Host", "203.0.113.66", "Names", "login.microsoft.com.evil.example (DNS), x.example (DNS)", "Outside address", "yes"]);
   // In the list the end stays readable, too, however narrow its column.
@@ -284,7 +294,9 @@ try {
   await listed();
   assert.equal((await order())[0], "10.70.2.120->10.0.0.9");
   assert.equal(sent.at(-1).edges[0].source, "10.70.2.120");
-  await page.click("#strip-more");
+  await page.focus("#strip-more");
+  await page.keyboard.press("Enter");
+  assert.ok((await order()).includes(await focused()));
   await listed();
   assert.deepEqual([(await order()).length, sent.at(-1).edges.length, await page.locator("#strip-more").isHidden()], [620, 620, true]);
   // The connection clicked on the map has its row scrolled to.

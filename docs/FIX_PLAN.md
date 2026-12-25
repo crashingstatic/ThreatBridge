@@ -379,7 +379,7 @@ under the analyst's pointer; hosts that come back can be outside the view; after
 stay tiny. (Changing *Window* left suspect lines from the old Window: done with 31.)
 Hosts removed from the map can come back when anything is marked.
 
-**46. Keyboard and screen readers (medium, medium).** A connection can't be selected from the keyboard, and a screen
+**46. Keyboard and screen readers (medium, medium) — done, 2026-12-25.** A connection can't be selected from the keyboard, and a screen
 reader gets nothing from the map. The strip (34) solves most of it.
 
 **47. Peers by volume (medium, medium).** "Top 50" of the file server's clients left out the one that read 4.7 GB. *Fix:* a

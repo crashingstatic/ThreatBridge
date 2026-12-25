@@ -10,7 +10,7 @@
 </head>
 <body>
   <header id="toolbar">
-    <strong class="brand">ThreatBridge</strong>
+    <h1 class="brand">ThreatBridge</h1>
     <label>Host / IOC IP <input id="ip" placeholder="10.0.0.5" autocomplete="off" spellcheck="false"></label>
     <label>Anchor time (UTC) <input id="ts" placeholder="2024-05-01T12:00:00Z (blank = now)" spellcheck="false"></label>
     <label>Direction
@@ -48,7 +48,8 @@
   <main>
     <div id="stage">
       <div id="unseen" role="status" hidden><span id="unseen-count"></span> <button id="unseen-fit" type="button">Fit</button></div>
-      <div id="cy" tabindex="0" aria-label="Map"></div>
+      <div id="cy" tabindex="0" role="application" aria-label="Map" aria-describedby="map-size map-chosen"></div>
+      <span id="map-size" class="unseen">empty</span> <span id="map-chosen" class="unseen" role="status"></span>
       <section id="strip" aria-label="Connections in time order" hidden>
         <div id="strip-size" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="strip"
              aria-label="Height of the connection list"></div>

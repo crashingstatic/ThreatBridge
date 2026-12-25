@@ -140,7 +140,7 @@
   function listEntry(text, note, label, action) {
     const span = el("span", {}, ...withTimes(text));
     if (note) span.append(el("small", { className: "resolved", textContent: note }));
-    return el("li", {}, span, button(label, action));
+    return el("li", {}, span, button(label, action, { ariaLabel: `${label} ${text}` }));
   }
 
   const hintItem = (text) => el("li", { className: "hint", textContent: text });
@@ -173,6 +173,22 @@
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); action(); }
     });
     return node;
+  }
+
+  // Draw part of the page again without losing the keyboard's place in it (D33): the same button of the same
+  // entry; the entry gone, the one now in its place; none left, the field its entries come from.
+  function keepFocus(root, redraw) {
+    const at = document.activeElement;
+    if (at === root || !root.contains(at)) { redraw(); return; }
+    const stops = () => [...root.querySelectorAll("button:enabled, a[href], [tabindex='0']")];
+    const entryOf = (x) => x.closest("li")?.textContent;
+    const was = stops(), place = was.indexOf(at), entry = entryOf(at), label = at.textContent;
+    const nth = was.filter((x) => entryOf(x) === entry).indexOf(at);
+    redraw();
+    const now = stops(), same = now.filter((x) => entryOf(x) === entry), part = root.closest(".part");
+    const near = (list, i) => list[Math.max(0, Math.min(i, list.length - 1))];
+    (same.find((x) => x.textContent === label) || near(same, nth) || near(now, place) ||
+     (part ? part.querySelector("input") || part.querySelector("summary") : $("filter"))).focus();
   }
 
   // The analyst's time range (toolbar): sent with every query, which it limits. Blank = open.
@@ -344,7 +360,7 @@
     $("unseen-count").textContent = `${unseen.size} host(s) outside the view`;
   }
   cy.on("viewport", () => tellUnseen());
-  $("unseen-fit").addEventListener("click", () => fitView());
+  $("unseen-fit").addEventListener("click", () => { fitView(); $("cy").focus(); });      // the button goes
   // Before the map's size changes; call what it returns after. The whole map stays in view if it was;
   // if the analyst had zoomed in, what is in the middle stays there.
   function holdView() {
@@ -1261,8 +1277,10 @@
       if (actions) li.append(actions);
       return li;
     }));
-    section.replaceChildren(el("h3", { textContent: "Flows, oldest first" }), pager, list);
-    list.scrollTop = stay;             // a flow marked in the middle of it stays under the pointer
+    keepFocus(section, () => {
+      section.replaceChildren(el("h3", { textContent: "Flows, oldest first" }), pager, list);
+      list.scrollTop = stay;             // a flow marked in the middle of it stays under the pointer
+    });
   }
 
   // A flow's own actions: mark it compromised (D15), and in Security Onion mode its packets.
@@ -1272,7 +1290,7 @@
     if (key) {
       const marked = markedFlows.has(flowKey(key));
       span.append(button(marked ? "Unmark" : "Mark compromised", () => (marked ? confirmUnmarkFlow(key) : markFlow(key)),
-                         { className: "mark" }));
+                         { className: "mark", ariaLabel: `${marked ? "Unmark" : "Mark compromised"}, flow of ${f.start}` }));
     }
     if (f.id && cfg.soc_pivots !== false) {
       if (f.soc_pcap) {
@@ -1292,17 +1310,27 @@
   }
 
   // ---- context menu ---------------------------------------------------------
-  function hideMenu() { menu.hidden = true; menu.replaceChildren(); }
+  function hideMenu() { menu.hidden = true; menu.replaceChildren(); menuFrom = null; }
+
+  let menuFrom = null;             // what had the focus when the menu was opened from the keyboard
+
+  // Close the menu, and give the focus back to what had it: the map, or a row of the list.
+  function leaveMenu() {
+    const from = menuFrom;
+    hideMenu();
+    if (from) ((from.dataset.edge ? rowOf(from.dataset.edge) : from.isConnected && from !== document.body && from) || $("cy")).focus();
+  }
 
   // A menu at (x, y). Opened from the keyboard, its first item has the focus; the arrow keys,
-  // Home and End move it, Enter or Space chooses, Escape closes and gives the map the focus back.
+  // Home and End move it, Enter or Space chooses, Escape closes it.
   function showMenu(x, y, items, fromKeyboard) {
+    menuFrom = fromKeyboard ? document.activeElement : null;
     menu.replaceChildren(...items.map((it) => {
       if (it === "-") return el("li", { className: "sep", role: "separator" });
       if (it.title) return el("li", { className: "title", textContent: it.title });
       const li = el("li", { textContent: it.label, tabIndex: -1 });
       li.setAttribute("role", "menuitem");
-      li.addEventListener("click", () => { hideMenu(); Promise.resolve(it.action()).catch(fail); });
+      li.addEventListener("click", () => { leaveMenu(); Promise.resolve(it.action()).catch(fail); });
       return li;
     }));
     menu.hidden = false;
@@ -1324,8 +1352,8 @@
       items[at].click();
     } else if (e.key === "Escape" || e.key === "Tab") {
       e.preventDefault();
-      hideMenu();
-      $("cy").focus();
+      e.stopPropagation();
+      leaveMenu();
     }
   });
 
@@ -1401,8 +1429,9 @@
   }
 
   // ---- the keyboard (D33): the selected host or connection's menu with the context-menu key or
-  // Shift+F10. Enter on the map expands the selected host, as a double click does, and traces the
-  // selected connection. Find host selects a host.
+  // Shift+F10. On the map the arrow keys select the next host that way, Enter expands the selected
+  // host, as a double click does, and traces the selected connection, and Escape is a click beside
+  // them. Find host selects a host. Connections are in the list under the map.
   const typing = (t) => t && (t.closest("input, textarea, select") || t.isContentEditable);
   document.addEventListener("keydown", (e) => {
     if (!(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) || typing(e.target) || !menu.hidden) return;
@@ -1425,7 +1454,46 @@
     const p = chosen.isNode() ? chosen.renderedPosition() : chosen.renderedMidpoint();
     (chosen.isNode() ? hostMenu : connectionMenu)(chosen, box.left + p.x, box.top + p.y, true);
   });
+  const WAYS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+  // The host nearest to what is selected, that way: at most as far to the side as along. With nothing
+  // selected, the IOC host.
+  function hostTowards([x, y]) {
+    const hosts = cy.nodes().not(".mark-hidden"), from = cy.$(":selected").not(".mark-hidden").first();
+    if (from.empty()) return hosts.filter("[?root]").nonempty() ? hosts.filter("[?root]").first() : hosts.first();
+    const at = from.isNode() ? from.position() : from.midpoint(), off = (n) => [n.position("x") - at.x, n.position("y") - at.y];
+    const there = hosts.not(from).filter((n) => {
+      const [dx, dy] = off(n), along = dx * x + dy * y;
+      return along > 0 && Math.abs(dx * y - dy * x) <= along;
+    });
+    return there.empty() ? there : there.min((n) => Math.hypot(...off(n))).ele;
+  }
+
+  function chooseHost(n) {
+    cy.$(":selected").unselect();
+    n.select();
+    const p = n.renderedPosition();
+    if (p.x < 0 || p.y < 0 || p.x > cy.width() || p.y > cy.height()) cy.center(n);
+    n.emit("tap");
+  }
+
+  // Cytoscape takes the focus from the page when the map is clicked: the keyboard goes on from there.
+  cy.on("tap cxttap", (evt) => { if (evt.originalEvent) $("cy").focus({ preventScroll: true }); });
   $("cy").addEventListener("keydown", (e) => {
+    if (!menu.hidden) {                    // opened with the mouse: the arrows go into it
+      const items = menu.querySelectorAll("[role=menuitem]");
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      menuFrom = $("cy");
+      items[e.key === "ArrowDown" ? 0 : items.length - 1].focus();
+      return;
+    }
+    if (WAYS[e.key] && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      const n = hostTowards(WAYS[e.key]);
+      if (n.nonempty()) chooseHost(n);
+      return;
+    }
+    if (e.key === "Escape") { cy.$(":selected").unselect(); clearHighlight(); return; }
     if (e.key !== "Enter") return;
     const chosen = cy.$(":selected").not(".mark-hidden").first();
     if (chosen.empty()) return;
@@ -1442,10 +1510,8 @@
                (m) => named(m).some((name) => name.startsWith(want))]
       .map((fits) => shown.filter(fits).first()).find((found) => found.nonempty()) || cy.collection();
     if (n.empty()) { setStatus(`${text} is not on the map`); return; }
-    cy.$(":selected").unselect();
-    n.select();
     cy.center(n);
-    nodeDetails(n);
+    chooseHost(n);
     $("cy").focus();
     setStatus(`Selected ${n.id()}`);
   }
@@ -1549,7 +1615,7 @@
   let listTimer = null;
   const listDue = () => { if (!listTimer) listTimer = setTimeout(drawList, 40); };
   cy.on("add remove data class", "edge", listDue);
-  cy.on("data", "node", listDue);
+  cy.on("add remove data", "node", listDue);
 
   function drawList() {
     clearTimeout(listTimer);
@@ -1558,6 +1624,7 @@
     const mine = host ? every.filter((r) => r.ends.some((x) => x.ip === list.host)) : every;
     const rows = list.all ? mine : mine.slice(0, LIST_SHOWN);
     const n = (v) => v.toLocaleString("en-US");
+    tellSize(every.length);
     $("strip-note").textContent = host ? `${shortName(host) || list.host}: ${n(mine.length)} of ${n(every.length)}` : n(every.length);
     $("strip-every").hidden = !host;
     $("strip-more").hidden = rows.length === mine.length;
@@ -1584,7 +1651,8 @@
   function listRow(r) {
     const end = (x) => [el("span", { className: "sw outside", hidden: !x.outside }),
                         el("span", { className: x.outside ? "name end" : "name" }, el("span", { textContent: x.name })),
-                        el("span", { className: x.name ? "address" : "address only", textContent: x.ip })];
+                        el("span", { className: x.name ? "address" : "address only", textContent: x.ip }),
+                        ...(x.outside ? [el("span", { className: "unseen", textContent: " (outside)" })] : [])];
     const pair = el("div", { className: "pair" }, ...end(r.ends[0]), el("span", { textContent: "→" }), ...end(r.ends[1]));
     if (LOOKS[r.look]) pair.append(el("span", { className: "unseen", textContent: `, ${LOOKS[r.look]}` }));
     const tr = el("tr", { className: [r.look, r.faded ? "faded" : ""].join(" ").trim(), tabIndex: -1 },
@@ -1693,8 +1761,28 @@
       else if (edge.empty() || !edge.connectedNodes().some((n) => n.id() === list.host)) list.host = null;
       if (list.host !== was) { list.all = false; drawList(); }
       showChosen(true);
+      tellChosen();
     });
   });
+
+  // What a screen reader is told (D33): the size of the map, and the host or connection selected.
+  function tellSize(connections) {
+    const hosts = cy.nodes().not(".mark-hidden").length;
+    $("map-size").textContent = hosts ? `${hosts} host(s), ${connections} connection(s)` : "empty";
+  }
+  function tellChosen() {
+    const chosen = cy.$(":selected").not(".mark-hidden"), d = chosen.length === 1 && chosen.data();
+    let said = [];
+    if (d && chosen.isNode()) {
+      said = [d.id, ...(d.names || []).slice(0, 1).map((x) => x.name), d.root && "IOC host", d.outside && "outside address",
+              compromised.has(d.id) && "compromised", `${chosen.connectedEdges().not(".mark-hidden").length} connection(s)`];
+    } else if (d) {
+      const look = Object.keys(LOOKS).find((c) => chosen.hasClass(c));
+      said = [`${d.source} to ${d.target}`, d.protocols.map(protocolName).join(" and "), d.ports.length && `port ${d.ports.join(", ")}`,
+              `${d.count} flow(s)`, volume(d.bytes), LOOKS[look]];
+    }
+    $("map-chosen").textContent = said.filter((t) => t).join(", ");
+  }
 
   // The selected connection's row.
   function showChosen(scroll) {
@@ -1762,8 +1850,9 @@
     list.by = by;
     drawList();
   });
-  $("strip-every").addEventListener("click", () => { list.host = null; drawList(); });
-  $("strip-more").addEventListener("click", () => { list.all = true; drawList(); });
+  const toRow = () => ($("strip-rows").querySelector("tr[tabindex='0']") || $("strip-body")).focus();    // the button goes
+  $("strip-every").addEventListener("click", () => { list.host = null; drawList(); toRow(); });
+  $("strip-more").addEventListener("click", () => { list.all = true; drawList(); toRow(); });
 
   // ---- its size
   try {
@@ -1832,8 +1921,9 @@
 
   function renderFilters() {
     keepWorking();
-    $("filter-list").replaceChildren(...filters.map((f) => el("li", {}, el("span", { textContent: f }),
-      button("×", () => removeFilter(f), { title: `Remove the filter ${f}` }))));
+    const items = filters.map((f) => el("li", {}, el("span", { textContent: f }),
+      button("×", () => removeFilter(f), { title: `Remove the filter ${f}`, ariaLabel: `Remove the filter ${f}` })));
+    keepFocus($("filter-list"), () => $("filter-list").replaceChildren(...items));
   }
 
   async function addFilter(text) {
@@ -1883,10 +1973,11 @@
 
   function renderExcludes(r) {
     count("excludes", r.entries.length);
-    $("exclude-list").replaceChildren(...r.entries.map((entry) => {
+    const items = r.entries.map((entry) => {
       const resolved = (r.resolved || {})[entry];
       return listEntry(entry, resolved && resolutionText(resolved), "Remove", () => removeExclude(entry));
-    }));
+    });
+    keepFocus($("exclude-list"), () => $("exclude-list").replaceChildren(...items));
   }
 
   // Excluded for everyone: the hosts it stands for leave the map, and the paths are found again.
@@ -2047,14 +2138,16 @@
 
   function renderCompromised(rows) {
     count("compromised-section", rows.length);
-    $("compromised-list").replaceChildren(...rows.map((h) => {
+    const hosts = rows.map((h) => {
       const through = h.count - (h.direct ? 1 : 0);
       return listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`,
                        through && `${h.direct ? "marked, and " : ""}through ${through} marked flow(s)`,
                        "Remove", () => confirmUnmark(h.ip));
-    }));
-    $("marked-flow-list").replaceChildren(...marks.flows.map((f) => listEntry(
-      `${f.src} → ${f.dst} @ ${f.start}`, `${f.proto} ${f.sport} → ${f.dport}`, "Remove", () => confirmUnmarkFlow(f))));
+    });
+    const flows = marks.flows.map((f) => listEntry(
+      `${f.src} → ${f.dst} @ ${f.start}`, `${f.proto} ${f.sport} → ${f.dport}`, "Remove", () => confirmUnmarkFlow(f)));
+    keepFocus($("compromised-list"), () => $("compromised-list").replaceChildren(...hosts));
+    keepFocus($("marked-flow-list"), () => $("marked-flow-list").replaceChildren(...flows));
   }
 
   // A change to the marks: written to the shared list, or, with an opened map, to its own.
@@ -2456,14 +2549,15 @@
     const hosts = [p.hops[0].source, ...p.hops.map((h) => h.target)];
     // In spans: a timestamp wraps as a whole.
     const [first, last] = [p.hops[0], p.hops[p.hops.length - 1]].map((h) => el("span", { textContent: h.time }));
-    const li = el("li", { className: "path", textContent: hosts.join(" → ") }, el("small", {}, first, " → ", last));
-    if (p.hops[0].called_back) li.append(el("small", { textContent: callBack(p.hops[0]) }));
+    const entry = el("div", { textContent: hosts.join(" → ") }, el("small", {}, first, " → ", last));
+    const li = el("li", { className: "path" }, entry);
+    if (p.hops[0].called_back) entry.append(el("small", { textContent: callBack(p.hops[0]) }));
     const accounts = pathAccounts(p);
     if (accounts) {
-      li.append(accounts);
+      entry.append(accounts);
       if (accounts.querySelector(".changed")) li.classList.add("account-change");
     }
-    clickable(li, () => {
+    clickable(entry, () => {
       focus(pathElements(p));
       setStatus(`${what} ${hosts[0]} → ${hosts[hosts.length - 1]}, ${p.hops.length} hop(s)`);
       showPathTimeline(p, what);
@@ -2517,7 +2611,7 @@
     count("paths", "");
     const li = hintItem(why);
     if (again) li.append(" ", button(again, () => refreshPaths(false, true)));
-    $("path-list").replaceChildren(li);
+    keepFocus($("path-list"), () => $("path-list").replaceChildren(li));
   }
 
   const PATHS_SHOWN = 3;            // of each pair of hosts, until the analyst asks for the rest
@@ -2533,19 +2627,19 @@
     drawingTheirs = !pathsOurs;
     try { drawPaths(paths, "attack"); } finally { drawingTheirs = false; }
     if (paths.length) relayout(!pathsOurs);
-    const ul = $("path-list");
-    ul.replaceChildren(...r.pairs.flatMap((pair) => {
+    const entries = r.pairs.flatMap((pair) => {
       const head = el("li", { className: "pair" }, el("span", { textContent: `${pair.from} → ${pair.to}: ` +
         (pair.truncated ? `first ${pair.paths.length} paths` : `${pair.paths.length} path(s)`) }));
       if (pair.truncated) head.append(button("Show all", () => findRoutesBetween(pair.from, pair.to)));
       const id = `${pair.from}->${pair.to}`, items = pair.paths.map((p) => pathItem(p, "Attack path"));
       if (items.length <= PATHS_SHOWN + 1 || openPairs.has(id)) return [head, ...items];
       const rest = items.splice(PATHS_SHOWN), more = el("li", { className: "more" });
-      more.append(button(`${rest.length} more`, () => { openPairs.add(id); more.replaceWith(...rest); rest[0].focus(); }));
+      more.append(button(`${rest.length} more`, () => { openPairs.add(id); more.replaceWith(...rest); rest[0].firstChild.focus(); }));
       return [head, ...items, more];
-    }));
-    if (!r.pairs.length && compromised.size > 1) ul.append(hintItem("No time-consistent path between the marked hosts."));
-    if (r.absent.length) ul.append(hintItem(absentText(r.absent)));
+    });
+    if (!r.pairs.length && compromised.size > 1) entries.push(hintItem("No time-consistent path between the marked hosts."));
+    if (r.absent.length) entries.push(hintItem(absentText(r.absent)));
+    keepFocus($("path-list"), () => $("path-list").replaceChildren(...entries));
     const more = r.pairs.some((pair) => pair.truncated) ? "+" : "";
     count("paths", compromised.size > 1 ? `${paths.length.toLocaleString("en-US")}${more}` : "");
     if (!quiet) setStatus(`${paths.length}${more} attack path(s) between ${compromised.size} compromised host(s)`);
@@ -2656,7 +2750,7 @@
       if (shown.length < rows.length) li.append(button("Show all", () => flaggedList(id, rows, total, note, true)));
       items.push(li);
     }
-    $(id).replaceChildren(...items);
+    keepFocus($(id), () => $(id).replaceChildren(...items));
   }
 
   async function loadFlagged() {
@@ -3335,12 +3429,13 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   function renderSessions(list) {
     count("sessions", list.length);
     const ul = $("session-list");
-    ul.replaceChildren(...list.map((saved) => {
+    const items = list.map((saved) => {
       const li = listEntry(saved.name, `saved ${saved.saved}`, "Delete", () => deleteSession(saved.name));
       li.firstChild.className = "session";     // click the name to open it
       clickable(li.firstChild, () => openSession(saved.name).catch(fail));
       return li;
-    }));
+    });
+    keepFocus(ul, () => ul.replaceChildren(...items));
   }
 
   // Saved for everyone; a name already taken is replaced only once the analyst agrees.

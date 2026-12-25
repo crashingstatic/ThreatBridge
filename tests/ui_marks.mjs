@@ -723,7 +723,9 @@ try {
     assert.ok(gone.length > 0);
     assert.equal(await note(), `${gone.length} host(s) outside the view`);
     await shot("unseen");
-    await page.click("#unseen-fit");
+    await page.focus("#unseen-fit");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "cy", "the button goes");
     assert.equal(await note(), null);
     assert.deepEqual(await outside(), []);
     const whole = await view();
@@ -813,6 +815,14 @@ try {
     await markOwn(F);
     await page.waitForSelector("#path-list li.path");
     assert.equal(await page.textContent("#paths-count"), "1");
+    // Listed again for another analyst's mark, the entry with the focus keeps it (D33).
+    await page.focus("#path-list li.path [role=button]");
+    const entry = () => page.evaluate(() => document.activeElement.textContent), had = await entry();
+    await theirs("post", Y);
+    await page.waitForFunction(() => document.getElementById("paths-count").textContent !== "1");
+    assert.equal(await entry(), had);
+    await theirs("delete", Y);
+    await page.waitForFunction(() => document.getElementById("paths-count").textContent === "1");
     assert.ok(!(await nodeIds()).includes(B));
     assert.deepEqual(await cyEval(() => window.threatbridge.cy.edges(".attack").map((e) => e.id())), [`${A}->${X}`]);
     await page.fill("#route-src", A);

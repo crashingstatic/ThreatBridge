@@ -252,7 +252,7 @@ try {
   assert.ok(tsv.slice(1).every((r) => r.length === 15 && r[0] === r[5] && r.slice(11, 14).join() === "80,40,40"), "bytes as plain numbers");
   await shot("attack-path");
   // A path from the keyboard (D33): Enter on the entry.
-  await page.locator("#path-list li.path").nth(0).focus();
+  await page.locator("#path-list li.path [role=button]").nth(0).focus();
   await page.keyboard.press("Enter");
   assert.equal(await page.textContent("#detail-body .timeline-title"), "Attack path 203.0.113.66 → 10.0.0.5 → 10.0.0.20");
 
@@ -454,7 +454,10 @@ try {
   assert.deepEqual(await beaconItems(), [23, "To inside hosts", "20 of 1,500Show all"]);
   await page.locator("#beacon-list li").last().scrollIntoViewIfNeeded();
   await shot("beacons-cut");
-  await page.locator("#beacon-list li button", { hasText: "Show all" }).click();
+  await page.locator("#beacon-list li button", { hasText: "Show all" }).focus();
+  const following = await page.locator("#beacon-list li").count() - 1;            // where "Show all" is now
+  await page.keyboard.press("Enter");
+  assert.ok(await page.$eval(`#beacon-list li:nth-child(${following + 1}) button`, (b) => b === document.activeElement));
   assert.deepEqual(await beaconItems(), [1403, "To inside hosts", "1,400 of 1,500"]);
   await page.unroute("**/api/flagged*");
   // Enter in the time range lists those active in it.
