@@ -270,6 +270,7 @@ class Peer(Shape):
 class Beacon(Shape):
     src: str
     dst: str
+    outside: bool = Field(description="whether dst is outside internal_nets")
     dport: Optional[int]
     proto: str
     flows: int
@@ -284,6 +285,7 @@ class Beacon(Shape):
 class LongPair(Shape):
     src: str
     dst: str
+    outside: bool = Field(description="whether dst is outside internal_nets")
     flows: int = Field(description="its long flows")
     longest: float = Field(description="seconds")
     first_seen: Time = Field(description="the first long flow's start")
@@ -293,21 +295,25 @@ class LongPair(Shape):
 class Flagged(Shape):
     model_config = example({
         "start": None, "end": None, "beacon_score": 0.8, "beacon_min": 10, "long_connection": 3600.0,
-        "beacons": [{"src": "10.8.0.5", "dst": "198.51.100.9", "dport": 443, "proto": "tcp", "flows": 30,
+        "beacons": [{"src": "10.8.0.5", "dst": "198.51.100.9", "outside": True, "dport": 443, "proto": "tcp", "flows": 30,
                      "first_seen": "2024-05-01T13:23:20.000Z", "last_seen": "2024-05-01T13:52:21.000Z",
                      "interval": 60.012, "jitter": 0.0512, "size_jitter": 0.0, "score": 0.9462}],
-        "long": [{"src": "10.8.0.6", "dst": "198.51.100.10", "flows": 1, "longest": 7250.0,
+        "beacons_total": 1,
+        "long": [{"src": "10.8.0.6", "dst": "198.51.100.10", "outside": True, "flows": 1, "longest": 7250.0,
                   "first_seen": "2024-05-01T13:40:00.000Z", "last_seen": "2024-05-01T13:40:00.000Z"}],
-        "truncated": False})
+        "long_total": 1, "truncated": False})
     start: Optional[Time] = Field(description="the time range; null: open")
     end: Optional[Time]
     beacon_score: float
     beacon_min: int
     long_connection: float = Field(description="seconds")
     beacons: list[Beacon] = Field(description=(
-        "beacons active in the time range, best first; scored on all the case's flows, so filters don't change them"))
+        "beacons active in the time range, those to outside addresses first, then best first; scored on all the "
+        "case's flows, so filters don't change them"))
+    beacons_total: int = Field(description="how many there are, listed or not")
     long: list[LongPair] = Field(description="host pairs with long flows open in the time range that pass the "
-                                             "filters, the longest first")
+                                             "filters, those to outside addresses first, then the longest first")
+    long_total: int = Field(description="how many there are, listed or not")
     truncated: bool = Field(description="whether either list stops at limit")
 
 

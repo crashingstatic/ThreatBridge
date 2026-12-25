@@ -399,12 +399,14 @@ try {
   // Beacons and long connections (ATK-12): listed, added from the list, marked halfway along the
   // connection, and described in its details.
   const entries = (id) => page.$$eval(`#${id} li`, (l) => l.map((x) => x.innerText.split("\n")));
-  // The 120 connections ten seconds apart are a beacon too, and a more regular one: first.
+  // The 120 connections ten seconds apart are a beacon too, and a more regular one, but it stays inside.
   const beacons = await entries("beacon-list");
-  assert.deepEqual(beacons.map((e) => e[0]), ["10.0.1.1 → 10.0.1.2", "10.8.0.5 → 198.51.100.9"]);
-  assert.equal(beacons[0][1], "every 10 s (±0%) to 8443/tcp, 120 flows, score 1.00");
+  assert.deepEqual(beacons.map((e) => e[0]),
+                   ["To outside addresses", "10.8.0.5 → 198.51.100.9", "To inside hosts", "10.0.1.1 → 10.0.1.2"]);
   assert.match(beacons[1][1], /^every (5[4-9]|6[0-6]) s \(±\d+%\) to 443\/tcp, 30 flows, score 0\.9\d$/);
-  assert.deepEqual(await entries("long-list"), [["10.8.0.6 → 198.51.100.10", "1 long flow(s), the longest 2 h", "Add"]]);
+  assert.equal(beacons[3][1], "every 10 s (±0%) to 8443/tcp, 120 flows, score 1.00");
+  assert.deepEqual(await entries("long-list"), [["To outside addresses"],
+                                                ["10.8.0.6 → 198.51.100.10", "1 long flow(s), the longest 2 h", "Add"]]);
   await page.locator("#beacon-list li", { hasText: "10.8.0.5" }).locator("button").click();
   await waitStatus(/^Added 10\.8\.0\.5 → 198\.51\.100\.9$/);
   await page.locator("#long-list li button").click();
@@ -420,6 +422,25 @@ try {
     const dt = [...d.querySelectorAll("dt")].find((x) => x.textContent === "Beacon");
     return dt.nextElementSibling.textContent;
   }), /^every (5[4-9]|6[0-6]) s \(±\d+%\) to 443\/tcp, 30 flows, score 0\.9\d$/);
+
+  // More than 20: the first 20 and how many there are, and the rest when asked for. More than the
+  // server lists: it says so then, too.
+  await page.route("**/api/flagged*", async (route) => {
+    const response = await route.fetch();
+    const r = await response.json();
+    const out = r.beacons.find((b) => b.outside);
+    const beacons = [...Array(1400).keys()].map((i) => Object.assign({}, out, { src: `10.8.${i >> 8}.${i & 255}`, outside: i < 15 }));
+    return route.fulfill({ response, json: Object.assign(r, { beacons, beacons_total: 1500 }) });
+  });
+  await page.goto(BASE);
+  const beaconItems = () => page.$$eval("#beacon-list li", (l) => [l.length, l[16].textContent, l.at(-1).textContent]);
+  await page.waitForSelector("#beacon-list li >> text=20 of 1,500");
+  assert.deepEqual(await beaconItems(), [23, "To inside hosts", "20 of 1,500Show all"]);
+  await page.locator("#beacon-list li").last().scrollIntoViewIfNeeded();
+  await shot("beacons-cut");
+  await page.locator("#beacon-list li button", { hasText: "Show all" }).click();
+  assert.deepEqual(await beaconItems(), [1403, "To inside hosts", "1,400 of 1,500"]);
+  await page.unroute("**/api/flagged*");
 
   // Refused connections: counted, off the map, and shown when a filter asks for them.
   await page.goto(BASE);

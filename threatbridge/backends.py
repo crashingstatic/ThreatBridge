@@ -821,26 +821,29 @@ class CaseBackend:
         hi = end.timestamp() if end else float("inf")
         return [_holding(h) for h in self.leases.get(ip, []) if h[3] <= hi and (h[4] is None or h[4] >= lo)]
 
-    def flagged(self, start, end, exclude, limit, scope=None):
+    def flagged(self, start, end, inside, exclude, limit, scope=None):
         """Beacons (beacons.py; active in [start, end], None: open) and host pairs with long flows
-        (open in it, passing the filters), each at most `limit`, leaving out excluded hosts.
+        (open in it, passing the filters), leaving out excluded hosts; those to addresses not
+        `inside` first; each at most `limit`, with how many there are (D44).
         Beacon scores are of all the case's flows: filters don't change them."""
         lo = start.timestamp() - TIME_SLACK if start else float("-inf")
         hi = end.timestamp() + TIME_SLACK if end else float("inf")
-        excluded, f = _Excluded(exclude), self.flags
-        found = [row for row in self.store.beacons(lo, hi, f["beacon_min"], f["beacon_score"], 4 * limit + 1)
-                 if row[0] not in excluded and row[1] not in excluded]
-        beacons = [{"src": src, "dst": dst, "dport": dport, "proto": proto, "flows": n,
+        excluded, inside, f = _Excluded(exclude), _Excluded(inside), self.flags
+
+        def kept(rows):
+            return sorted((r for r in rows if r[0] not in excluded and r[1] not in excluded), key=lambda r: r[1] in inside)
+        found = kept(self.store.beacons(lo, hi, f["beacon_min"], f["beacon_score"]))
+        beacons = [{"src": src, "dst": dst, "outside": dst not in inside, "dport": dport, "proto": proto, "flows": n,
                     "first_seen": fmt_time(_utc(first)), "last_seen": fmt_time(_utc(last)),
                     "interval": round(interval, 3), "jitter": round(jitter, 4), "size_jitter": round(size_jitter, 4),
                     "score": score}
                    for src, dst, dport, proto, n, first, last, interval, jitter, size_jitter, score in found[:limit]]
-        pairs = [row for row in self.store.long_connections(f["long"], lo, hi, self._where(scope), 4 * limit + 1)
-                 if row[0] not in excluded and row[1] not in excluded]
-        long_ = [{"src": src, "dst": dst, "flows": n, "longest": round(longest, 3),
+        pairs = kept(self.store.long_connections(f["long"], lo, hi, self._where(scope)))
+        long_ = [{"src": src, "dst": dst, "outside": dst not in inside, "flows": n, "longest": round(longest, 3),
                   "first_seen": fmt_time(_utc(first)), "last_seen": fmt_time(_utc(last))}
                  for src, dst, n, longest, first, last in pairs[:limit]]
-        return {"beacons": beacons, "long": long_, "truncated": len(found) > limit or len(pairs) > limit}
+        return {"beacons": beacons, "beacons_total": len(found), "long": long_, "long_total": len(pairs),
+                "truncated": len(found) > limit or len(pairs) > limit}
 
     def contacts(self, addresses, network, start, end, inside, exclude, limit, cap, scope=None):
         """The inside hosts that exchanged flows with any of `addresses`, or with any host in

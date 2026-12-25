@@ -261,24 +261,24 @@ class FlowStore:
         query = f"SELECT f.src, f.dst, f.start_ts, f.end_ts FROM flow AS f WHERE {sql}"   # nosec B608 (_where)
         return self._db().execute(query, params)
 
-    def beacons(self, lo, hi, min_connections, min_score, limit):
+    def beacons(self, lo, hi, min_connections, min_score):
         """The scored groups (beacons.py) with at least `min_connections` flows and a score of at
         least `min_score`, active within [lo, hi], best first: (src, dst, dport, proto, flows,
         first start, last start, interval, jitter, size jitter, score)."""
         return self._db().execute(
             "SELECT src, dst, dport, proto, connections, first_ts, last_ts, interval, jitter, size_jitter, score "
             "FROM beacon WHERE connections >= ? AND score >= ? AND last_ts >= ? AND first_ts <= ? "
-            "ORDER BY score DESC, connections DESC, src, dst, dport LIMIT ?",
-            (min_connections, min_score, max(lo, -_FAR), min(hi, _FAR), limit)).fetchall()
+            "ORDER BY score DESC, connections DESC, src, dst, dport",
+            (min_connections, min_score, max(lo, -_FAR), min(hi, _FAR))).fetchall()
 
-    def long_connections(self, seconds, lo, hi, where, limit):
+    def long_connections(self, seconds, lo, hi, where):
         """Host pairs with flows lasting at least `seconds` that were open in [lo, hi] and pass
         `where`, the longest first: (src, dst, such flows, longest, first start, last start)."""
         sql, params = _where(where)
         query = ("SELECT f.src, f.dst, count(*), max(f.end_ts - f.start_ts), min(f.start_ts), max(f.start_ts) "  # nosec B608 (_where)
                  f"FROM flow AS f WHERE f.end_ts - f.start_ts >= ? AND f.end_ts >= ? AND f.start_ts <= ? AND ({sql}) "
-                 "GROUP BY f.src, f.dst ORDER BY max(f.end_ts - f.start_ts) DESC, f.src, f.dst LIMIT ?")
-        return self._db().execute(query, (seconds, max(lo, -_FAR), min(hi, _FAR), *params, limit)).fetchall()
+                 "GROUP BY f.src, f.dst ORDER BY max(f.end_ts - f.start_ts) DESC, f.src, f.dst")
+        return self._db().execute(query, (seconds, max(lo, -_FAR), min(hi, _FAR), *params)).fetchall()
 
     def flows_between(self, src, dst, lo, hi):
         """(start, sport, dport, proto) of every flow src -> dst that started in [lo, hi] and

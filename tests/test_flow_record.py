@@ -156,7 +156,7 @@ def test_beacons_and_logons_ignore_what_never_got_through(tmp_path):
     flows = [Flow(A, OUTSIDE, 50000 + i, 443, "tcp", T + 60 * i, T + 60 * i, 2, 80, "x", "ssl", "refused") for i in range(40)]
     store = FlowStore(str(tmp_path / "case.db"))
     store.write(flows, {}, [])
-    assert store.beacons(0, 1e18, 1, 0, 9) == [] and store.flows_between(A, OUTSIDE, 0, 1e18) == []
+    assert store.beacons(0, 1e18, 1, 0) == [] and store.flows_between(A, OUTSIDE, 0, 1e18) == []
     assert store.stats() == (0, None, None) and store.stopped() == {"refused": 40, "denied": 0}
 
 

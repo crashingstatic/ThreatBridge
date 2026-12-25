@@ -1880,20 +1880,36 @@
   const beaconText = (b) => `every ${duration(b.interval)} (±${Math.round(b.jitter * 100)}%) to ` +
     `${b.dport == null ? b.proto : `${b.dport}/${b.proto}`}, ${b.flows} flows, score ${b.score.toFixed(2)}`;
 
+  const FLAGGED_SHOWN = 20;      // of each list, until the analyst asks for all
+
+  // One of the two lists, as sent: those to outside addresses, then those to inside hosts (D44).
+  // `note(row)` says why it is listed.
+  function flaggedList(id, rows, total, note, all) {
+    const shown = all ? rows : rows.slice(0, FLAGGED_SHOWN);
+    const n = (v) => v.toLocaleString("en-US");
+    const part = (name, outside) => {
+      const mine = shown.filter((r) => r.outside === outside);
+      return mine.length ? [el("li", { className: "pair", textContent: name }), ...mine.map((r) => listEntry(
+        `${r.src} → ${r.dst}`, note(r), "Add", () => addFlaggedConnection(r.src, r.dst, r.first_seen, r.last_seen)))] : [];
+    };
+    const items = [...part("To outside addresses", true), ...part("To inside hosts", false)];
+    if (!total) items.push(hintItem("None"));
+    if (shown.length < total) {
+      const li = hintItem(`${n(shown.length)} of ${n(total)}`);
+      if (shown.length < rows.length) li.append(button("Show all", () => flaggedList(id, rows, total, note, true)));
+      items.push(li);
+    }
+    $(id).replaceChildren(...items);
+  }
+
   async function loadFlagged() {
     if (!cfg.flagged) return;
-    const r = await ask("/api/flagged", withRange(new URLSearchParams({ limit: "200" })));
+    const r = await ask("/api/flagged", withRange(new URLSearchParams({ limit: cfg.limits.flagged })));
     flagged = { beacons: new Map(), long: new Map() };
     for (const b of r.beacons) if (!flagged.beacons.has(`${b.src}->${b.dst}`)) flagged.beacons.set(`${b.src}->${b.dst}`, b);
     for (const p of r.long) flagged.long.set(`${p.src}->${p.dst}`, p);
-    const add = (src, dst, from, to) => addFlaggedConnection(src, dst, from, to);
-    $("beacon-list").replaceChildren(...(r.beacons.length ? r.beacons.map((b) => listEntry(
-      `${b.src} → ${b.dst}`, beaconText(b), "Add", () => add(b.src, b.dst, b.first_seen, b.last_seen)))
-      : [hintItem("None")]));
-    $("long-list").replaceChildren(...(r.long.length ? r.long.map((p) => listEntry(
-      `${p.src} → ${p.dst}`, `${p.flows} long flow(s), the longest ${duration(p.longest)}`, "Add",
-      () => add(p.src, p.dst, p.first_seen, p.last_seen)))
-      : [hintItem("None")]));
+    flaggedList("beacon-list", r.beacons, r.beacons_total, beaconText);
+    flaggedList("long-list", r.long, r.long_total, (p) => `${p.flows} long flow(s), the longest ${duration(p.longest)}`);
     markFlags();
   }
 

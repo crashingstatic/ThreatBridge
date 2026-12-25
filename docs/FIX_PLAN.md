@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 and 2 are done, and items 23 to 28 and 30 of batch 3; 29 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 and 2 are done, and items 23 to 30 of batch 3; 31 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -292,7 +292,7 @@ D31 says so.
   marks ask once; other requests are answered while a search runs.
 - *Fix:* a search that checks whether it is still wanted, one cached answer per state, and fewer requests from the map.
 
-**29. The beacon list hides the beacon (high, medium).** `backends.py:711`, `static/app.js:1765`.
+**29. The beacon list hides the beacon (high, medium) — done, 2026-12-25.** `backends.py:711`, `static/app.js:1765`.
 - Excluded hosts are removed after the list is cut. Excluding one busy server gave an empty list while a
   perfect-score beacon was in the case.
 - The map asks for 200 and never says there were more.

@@ -39,7 +39,7 @@ MAX_WITHIN = 100_000  # intervals a flow list may be limited to (a kept connecti
 MAX_EXPORT = 200_000  # flows in an export
 MARKS_POLL = 5       # seconds between the map's checks for other analysts' marks (D15)
 MAX_CONTACTS = 1000  # inside hosts listed as having talked to an address (ATK-11)
-MAX_FLAGGED = 1000   # beacons, and pairs with long flows, listed at once (ATK-12)
+MAX_FLAGGED = 10_000   # beacons, and pairs with long flows, listed at once (ATK-12)
 MAX_MACHINES = 5000  # hosts asked about at once (ING-9)
 
 
@@ -435,7 +435,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         require("flagged")
         start, end = range_arg()
         limit = max(1, min(int_arg("limit", 100), MAX_FLAGGED))
-        res = backend.flagged(start, end, exclusions(), limit, scope_arg())
+        res = backend.flagged(start, end, internal_nets, exclusions(), limit, scope_arg())
         return jsonify(start=fmt_time(start) if start else None, end=fmt_time(end) if end else None,
                        beacon_score=flags["beacon_score"], beacon_min=flags["beacon_min"],
                        long_connection=flags["long"], **res)

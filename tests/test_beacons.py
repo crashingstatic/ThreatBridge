@@ -78,7 +78,7 @@ def test_a_case_lists_its_beacons_and_long_connections(tmp_path):
     assert [(b["src"], b["dst"], b["dport"], b["flows"]) for b in r["beacons"]] == [(INFECTED, C2, 443, 30)]
     b = r["beacons"][0]
     assert b["score"] >= 0.9 and b["interval"] == pytest.approx(60, rel=0.1) and b["first_seen"] == "2024-05-01T12:01:40.000Z"
-    assert r["long"] == [{"src": OTHER, "dst": "198.51.100.10", "flows": 2, "longest": 7250.0,
+    assert r["long"] == [{"src": OTHER, "dst": "198.51.100.10", "outside": True, "flows": 2, "longest": 7250.0,
                           "first_seen": "2024-05-01T12:00:50.000Z", "last_seen": "2024-05-01T14:30:00.000Z"}]
     assert r["truncated"] is False
     # The time range: a beacon active in it, long flows open in it.
@@ -92,7 +92,7 @@ def test_a_case_lists_its_beacons_and_long_connections(tmp_path):
     assert c.get("/api/flagged").get_json()["beacons"] == []
 
 
-def many(tmp_path, clients, server="10.0.0.9"):
+def many(tmp_path, clients, server="10.0.0.9", **settings):
     """A case where `clients` hosts poll one server to the second, and one jittered beacon
     scores below them all."""
     rng = random.Random(5)
@@ -100,17 +100,16 @@ def many(tmp_path, clients, server="10.0.0.9"):
              for i in range(clients) for k in range(10)]
     flows += [flow(INFECTED, C2, 443, t) for t in jittered(30, 60, 0.1, rng, T + 100)]
     cfg = Config(backend="case", live_dns=False, exclude_file=str(tmp_path / "ex.json"),
-                 compromised_file=str(tmp_path / "c.json"))
+                 compromised_file=str(tmp_path / "c.json"), **settings)
     return create_app(cfg, CaseBackend(cfg, flows=sorted(flows, key=lambda f: f.start))).test_client()
 
 
 def test_a_cut_list_says_so(tmp_path):
     c = many(tmp_path, 12)
     r = c.get("/api/flagged?limit=12").get_json()
-    assert len(r["beacons"]) == 12 and INFECTED not in {b["src"] for b in r["beacons"]}       # it came 13th
-    assert r["truncated"] is True
+    assert len(r["beacons"]) == 12 and r["beacons_total"] == 13 and r["truncated"] is True
     r = c.get("/api/flagged?limit=13").get_json()
-    assert r["beacons"][-1]["src"] == INFECTED and r["truncated"] is False
+    assert len(r["beacons"]) == r["beacons_total"] == 13 and r["truncated"] is False
 
 
 def test_excluded_hosts_take_no_place_in_the_list(tmp_path):
@@ -119,11 +118,41 @@ def test_excluded_hosts_take_no_place_in_the_list(tmp_path):
     assert [b["src"] for b in c.get("/api/flagged?limit=5").get_json()["beacons"]] == [INFECTED]
 
 
-@pytest.mark.xfail(strict=True, reason="docs/FIX_PLAN.md item 29: cut before the excluded hosts are left out")
 def test_however_many_flows_are_excluded_the_rest_is_listed(tmp_path):
     c = many(tmp_path, 30)
     c.post("/api/excludes", json={"entry": "10.0.0.9"}, headers=WRITE)
-    assert [b["src"] for b in c.get("/api/flagged?limit=5").get_json()["beacons"]] == [INFECTED]
+    r = c.get("/api/flagged?limit=5").get_json()
+    assert [b["src"] for b in r["beacons"]] == [INFECTED] and r["beacons_total"] == 1 and not r["truncated"]
+
+
+def test_outside_destinations_come_first(tmp_path):
+    # D44. Of the flows that recur, those that leave the network matter most, however regular the
+    # rest: here the control server's beacon has the lowest score of 31.
+    c = many(tmp_path, 30)
+    r = c.get("/api/flagged?limit=3").get_json()
+    assert [(b["dst"], b["outside"]) for b in r["beacons"]] == [(C2, True)] + [("10.0.0.9", False)] * 2
+    assert r["beacons"][0]["score"] < r["beacons"][1]["score"]
+    assert (r["beacons_total"], r["truncated"]) == (31, True)
+    # What is inside is a setting.
+    c = many(tmp_path, 3, internal_nets=["198.51.100.0/24"])
+    assert [(b["dst"], b["outside"]) for b in c.get("/api/flagged").get_json()["beacons"]] == \
+        [("10.0.0.9", True)] * 3 + [(C2, False)]
+
+
+def test_long_connections_are_cut_after_excluding_and_outside_first(tmp_path):
+    flows = [flow(f"10.1.0.{i}", "10.0.0.9", 445, T, T + 20000 + i) for i in range(1, 31)]
+    flows += [flow(INFECTED, C2, 443, T, T + 5000), flow(INFECTED, "198.51.100.8", 443, T, T + 4000),
+              flow(OTHER, "10.0.0.7", 22, T, T + 6000)]
+    cfg = Config(backend="case", live_dns=False, exclude_file=str(tmp_path / "ex.json"),
+                 compromised_file=str(tmp_path / "c.json"))
+    c = create_app(cfg, CaseBackend(cfg, flows=flows)).test_client()
+    listed = lambda q: [(p["dst"], p["longest"], p["outside"]) for p in c.get("/api/flagged" + q).get_json()["long"]]  # noqa: E731
+    assert listed("?limit=3") == [(C2, 5000.0, True), ("198.51.100.8", 4000.0, True), ("10.0.0.9", 20030.0, False)]
+    r = c.get("/api/flagged?limit=3").get_json()
+    assert (r["long_total"], r["beacons_total"], r["truncated"]) == (33, 0, True)
+    c.post("/api/excludes", json={"entry": "10.0.0.9"}, headers=WRITE)
+    assert listed("?limit=3") == [(C2, 5000.0, True), ("198.51.100.8", 4000.0, True), ("10.0.0.7", 6000.0, False)]
+    assert c.get("/api/flagged?limit=3").get_json()["truncated"] is False
 
 
 def test_the_settings_decide_what_is_listed(tmp_path):
