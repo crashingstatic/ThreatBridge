@@ -7,7 +7,7 @@ import { accepting, clickMap, exclude, finish, launch, unexclude } from "./ui_he
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
-const { browser, page, errors, at, answer } = await launch({ base: BASE });
+const { browser, page, errors, at, answer, settled } = await launch({ base: BASE });
 
 const cyEval = (fn, arg) => page.evaluate(fn, arg);
 const classes = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).classes(), id);
@@ -447,6 +447,7 @@ try {
   await page.fill("#filter", "refused");
   await page.press("#filter", "Enter");
   await waitStatus(/^Re-ran 1 of 1 query with 1 filter\(s\): 2 host\(s\), 1 connection\(s\)/);
+  await settled();
   const refused = await at("edge#10\\.7\\.0\\.1-\\>10\\.7\\.0\\.2", "edge");
   await page.mouse.click(refused.x, refused.y);
   await page.waitForFunction(() => document.querySelectorAll("#flows ol.flows li").length === 3);

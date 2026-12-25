@@ -4,8 +4,8 @@ import ssl
 
 bind = f"0.0.0.0:{os.environ.get('TB_PORT', '5443')}"
 workers = int(os.environ.get("TB_WORKERS", "2"))
-threads = 4
-timeout = 120  # exact rarest-peer scans can take a while on busy hosts
+threads = 16   # a long search keeps one; the others go on answering
+timeout = 120  # a worker that shows no sign of life for this long is replaced. It is no limit on requests.
 wsgi_app = "threatbridge.app:create_app()"
 accesslog = "-"
 

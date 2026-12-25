@@ -187,6 +187,10 @@ The searches are exact under that rule. An attacker may have reached a host at s
   - A path may start with a call back (above): the list says so, as *X connected to A*. It is shown for every connection into A that isn't on a path to A already.
   - Every path counts, not just the best one. The side panel groups them by pair of hosts and lists the first 10 of each, shortest first; *Show all* opens the rest in *Paths between two hosts*.
   - Click a path in the side panel to focus on it.
+- **Searches have no time limit.** "No path" means there is none.
+  - A search ends when it is done, or when nobody waits for it: *Cancel*, closing the map, or a newer search stops it on the server within a second. The same search asked for by two analysts is made once.
+  - A search that didn't finish says *The search stopped early*. If the attack paths between marked hosts would take more than 5 minutes, the side panel says how long, with a button to search anyway.
+  - With the default 6 hops, the slowest pair of hosts found in testing took 3.4 s (300,000 connections). More hops take longer: with 20, a dense network can keep a search busy for minutes.
 - **Paths between two hosts: side panel, or right-click a host → *Find paths from / to this host*.**
   - For example: 10.4.0.2 is compromised, and later 10.5.0.3, on another subnet, matches a different IOC. Enter both and the map draws, in pink, every way an attacker on 10.4.0.2 could have reached 10.5.0.3 over connections in the evidence.
   - A path never visits a host twice. Each is listed with one chain of moves that proves it: the earliest arrival, and before each hop the latest move that leads to it. A connection that was open already says since when.
@@ -194,8 +198,8 @@ The searches are exact under that rule. An attacker may have reached a host at s
   - Shortest paths first, up to 500 (`TB_MAX_PATHS`). When there are more, the panel says so; narrow them with the Window, the hop limit, the time range or the exclude list.
 - **Timing in testing** (`TB_PERF=1 pytest -s tests/test_perf.py`, also run in CI) on an office-like week: 1M flows, 2,500 hosts, three servers everyone talks to, and one connection with 100k flows.
   - Expanding the busiest host took 0.2 s, and the last page of that connection's flows 0.2 s.
-  - A threat line through that connection took 0.8 s; the first 500 paths between two busy hosts, 0.6 s.
-  - Attack paths among the ten busiest hosts took 0.4 s. With a time on each they took 3.1 s, recomputed in the background while the map stays usable.
+  - A threat line through that connection took 0.8 s; the first 500 paths between two busy hosts, 0.1 s.
+  - Attack paths among the ten busiest hosts took 0.3 s. With a time on each they took 2.2 s, recomputed in the background while the map stays usable. Among 40 ordinary hosts, with both times on each and a 1-hour Window, 2.5 minutes.
   - The first query with a new filter builds a graph of the flows that pass it: 3.8 s when nearly all 1M do, 0.4 s for one port. Later queries with it reuse that graph (the last 4 are kept). Working out what the marks keep of a 300-connection map took 0.8 s (1.2 s with a filter).
 - **Storage.** The flows go into a SQLite file. The map and searches use a graph holding one edge per host pair, with the start and end times of that pair's flows.
   - Without `--db` (`TB_CASE_DB`) the file is temporary. With it, the case reopens without re-reading the evidence until a file is added or changed.

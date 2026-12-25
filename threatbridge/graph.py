@@ -15,6 +15,8 @@ from operator import gt
 
 import networkx as nx
 
+from .work import check
+
 INF = float("inf")
 
 
@@ -26,6 +28,7 @@ def build_graph(flows):
         ends[(src, dst)].append(end if end > start else start)
     g = nx.DiGraph()
     for pair, times in starts.items():
+        check()
         g.add_edge(*pair, **_edge(times, ends[pair]))
     return g
 

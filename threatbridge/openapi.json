@@ -1661,7 +1661,7 @@
   "/api/paths": {
    "get": {
     "summary": "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair.",
+    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true searches anyway.",
     "parameters": [
      {
       "name": "src",
@@ -1692,6 +1692,18 @@
       "in": "query",
       "description": "when the attacker was in on dst by: the path reaches it by then",
       "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "go_on",
+      "in": "query",
+      "description": "search even if it will take more than 5 minutes (a 409 otherwise)",
+      "schema": {
+       "enum": [
+        "true",
+        "false"
+       ],
        "type": "string"
       }
      },
@@ -1766,6 +1778,9 @@
      "401": {
       "$ref": "#/components/responses/E401"
      },
+     "409": {
+      "$ref": "#/components/responses/E409"
+     },
      "421": {
       "$ref": "#/components/responses/E421"
      },
@@ -1779,7 +1794,7 @@
    },
    "post": {
     "summary": "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair.",
+    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true searches anyway.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -1821,6 +1836,9 @@
      },
      "403": {
       "$ref": "#/components/responses/E403"
+     },
+     "409": {
+      "$ref": "#/components/responses/E409"
      },
      "421": {
       "$ref": "#/components/responses/E421"
@@ -2503,7 +2521,7 @@
     }
    },
    "E409": {
-    "description": "a map is already saved under that name",
+    "description": "a map is already saved under that name; or (paths) the search would take more than 5 minutes, and go_on wasn't given",
     "content": {
      "application/json": {
       "schema": {
@@ -3675,6 +3693,10 @@
      "error": {
       "description": "e.g. invalid IP address: 'nope'",
       "type": "string"
+     },
+     "seconds": {
+      "description": "/api/paths, with a 409: how long the search would take",
+      "type": "integer"
      }
     },
     "required": [
@@ -6651,6 +6673,16 @@
       ]
      },
      "dst_time": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     },
+     "go_on": {
       "anyOf": [
        {
         "type": "string"

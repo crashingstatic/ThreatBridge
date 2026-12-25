@@ -20,8 +20,10 @@ Every query takes `scope`: None for every flow, or a Scope when the analyst appl
 Times are ISO-8601 UTC strings.
 """
 import fcntl
+import functools
 import hashlib
 import ipaddress
+import inspect
 import json
 import logging
 import os
@@ -30,7 +32,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -47,6 +49,7 @@ from .query import (Clause, ValidationError, bytes_each_way, es_details_body, es
 from .sources import clocks, dhcp, logons, netflow
 from .sources.unread import named
 from .store import FlowStore, NotAStore
+from .work import LONG, Answers
 
 log = logging.getLogger(__name__)
 SCAN_PAGE = 1000
@@ -61,7 +64,7 @@ TIME_SLACK = 0.001
 # 2026-11-25; D37). Building a case is projected from its first CHECK_AFTER seconds of reading:
 # the whole build takes up to BUILD_FACTOR times its reading (measured: 1.7 for a capture, 1.3
 # for a Zeek conn log).
-LONG_TASK = 300.0
+LONG_TASK = LONG
 CHECK_AFTER = 10.0
 BUILD_FACTOR = 1.7
 
@@ -492,6 +495,30 @@ def _seconds(agg):
     return value / 1000.0 if value is not None else None
 
 
+def _once(search):
+    """The same search asked for twice, also while it is being made, is made once (D43)."""
+    @functools.wraps(search)
+    def shared(self, *args, **kwargs):
+        asked = inspect.signature(search).bind(self, *args, **kwargs)
+        asked.apply_defaults()
+        key = repr((search.__name__, [_named(v) for v in asked.args[1:]]))
+        return self._searches.get(hashlib.blake2b(key.encode()).digest(), lambda: search(self, *args, **kwargs))
+    return shared
+
+
+def _named(value):
+    """What a search was asked with, so that it reads the same when it is the same."""
+    if isinstance(value, Scope):
+        return value.filter.text, _named(value.marked), _named(value.flags)
+    if isinstance(value, dict):
+        return sorted((str(k), _named(v)) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return [_named(v) for v in value]
+    if value is None or isinstance(value, (str, int, float, datetime, timedelta)):
+        return value
+    raise TypeError(f"a search asked with {type(value).__name__}")
+
+
 class CaseBackend:
     """Post-mortem: flows read from tcpdump and nfdump files.
 
@@ -501,6 +528,7 @@ class CaseBackend:
     """
 
     GRAPHS_KEPT = 4   # filtered graphs kept for reuse (D17)
+    ANSWERS_KEPT = 8  # the last searches' answers (D43)
 
     def __init__(self, cfg, flows=None, dns=None, progress=None, leases=None, events=None, confirm=None, go_on=None):
         """`confirm(seconds)`, if given, is asked whether to go on when building the case is
@@ -511,7 +539,7 @@ class CaseBackend:
         self.confirm, self.go_on = confirm, go_on
         self.read_as_utc = []                      # DHCP logs in a local time nobody named
         self._tmp = None
-        self._graphs, self._graphs_lock = OrderedDict(), threading.Lock()
+        self._graphs, self._searches = Answers(self.GRAPHS_KEPT), Answers(self.ANSWERS_KEPT)      # D43
         self._hashing, self._hashing_lock = None, threading.Lock()
         path = cfg.case_db
         if not path:
@@ -725,21 +753,22 @@ class CaseBackend:
         if scope is None:
             return self.graph, None
         where = self._where(scope, moving)
-        key = json.dumps(where)
-        with self._graphs_lock:
-            g = self._graphs.get(key)
-            if g is not None:
-                self._graphs.move_to_end(key)
-        if g is None:
+
+        def build():
             t = time.monotonic()
             g = build_graph(self.store.pairs(where))
             log.info("graph for the filter %s: %d host pairs in %.1fs", scope.filter.text,
                      g.number_of_edges(), time.monotonic() - t)
-            with self._graphs_lock:
-                self._graphs[key] = g
-                while len(self._graphs) > self.GRAPHS_KEPT:
-                    self._graphs.popitem(last=False)
-        return g, where
+            return g
+        return self._graphs.get(json.dumps(where), build), where
+
+    def searching(self):
+        """How many searches are being made."""
+        return self._searches.running()
+
+    def waiting(self):
+        """How many requests wait for one."""
+        return self._searches.waiting()
 
     # ---- queries ------------------------------------------------------------------------
 
@@ -929,6 +958,7 @@ class CaseBackend:
         case without one) and pass the filters."""
         return start, end, self.store.protocols(*_epochs((start, end)), self._where(scope))
 
+    @_once
     def threat_line(self, a, b, first, last, window, max_hops, exclude, max_hosts,
                     bounds=(None, None), scope=None, marks=None):
         """Hosts and hops time-consistent with the conversation a -> b (see analysis.py), using only
@@ -961,6 +991,7 @@ class CaseBackend:
         return {"nodes": _line_nodes(a, b, start, end, up, down), "edges": edges,
                 "truncated": up.truncated or down.truncated}
 
+    @_once
     def attack_paths(self, marks, window, max_hops, exclude, bounds=(None, None),
                      max_paths=None, scope=None):
         """Time-respecting paths between each pair of marked hosts (compromised.reached; see
@@ -973,6 +1004,7 @@ class CaseBackend:
         return {"pairs": [{"from": a, "to": b, "paths": self._paths(paths, flows, marks, where), "truncated": cut}
                           for a, b, paths, cut in found]}
 
+    @_once
     def paths_between(self, a, b, ta, tb, window, max_hops, exclude, bounds=(None, None),
                       max_paths=None, scope=None, marks=None):
         """Every time-respecting path from a to b (see analysis.paths_between): it leaves a at `ta` or
@@ -989,6 +1021,7 @@ class CaseBackend:
 
     # ---- marks: suspect flows (D16) and exports ------------------------------------------
 
+    @_once
     def suspects(self, edges, hosts, flows, window, max_hops, exclude, bounds=(None, None),
                  scope=None):
         """What the marks keep of the drawn connections `edges` ([(src, dst, lo, hi)], each with

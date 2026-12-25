@@ -34,6 +34,9 @@ what a schema can't say.
 - **DHCP times read as UTC (D27).** `case` in `GET /api/config` has `dhcp_read_as_utc`: the Windows
   DHCP logs whose local times were read as UTC because `TB_DHCP_TIMEZONE` isn't set. An addition, so
   `api_version` stays 1.
+- **Searches (D43).** `/api/paths` has no limit on steps or time: without paths, there are none. Closing the connection
+  ends a search. When the paths between the marked hosts would take more than 5 minutes to find, it answers 409 with
+  `seconds`, how long; `go_on=true` searches anyway. `truncated` now only ever means that there are more paths than listed.
 - **Clocks (D42).** `case` in `GET /api/config` has `clocks`: each source of the evidence, whether its
   clock was the reference, how far it was behind (or ahead, less than 0), from how many shared connections, and whether its
   times were corrected; `limits.clocks` is how many it lists. `tolerance` is how many seconds the wrong way round two

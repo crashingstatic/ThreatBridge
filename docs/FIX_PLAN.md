@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 and 2 are done, and items 23 to 26 and 30 of batch 3; 27 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 and 2 are done, and items 23 to 28 and 30 of batch 3; 29 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -280,11 +280,11 @@ attacker's host, so the map never leads to the victim.
   share none: the setting applies.
 - *Fix:* measure and correct per source; else one tolerance for every comparison.
 
-**27. "No path" when the search gave up (high, small).** `analysis.py:340`, `static/app.js:1677`, `:1731`. A real
+**27. "No path" when the search gave up (high, small) — done, 2026-12-25.** `analysis.py:340`, `static/app.js:1677`, `:1731`. A real
 six-hop chain among 60,000 connections: the map said "No time-consistent path between the marked hosts".
 - *Fix:* the search runs to its end or until Cancel; if anything else cuts it short, say "The search stopped early".
 
-**28. A few marks can take the service down (high, medium).** `analysis.py`, `gunicorn.conf.py:8`. On 60,000
+**28. A few marks can take the service down (high, medium) — done, 2026-12-25.** `work.py`. `analysis.py`, `gunicorn.conf.py:8`. On 60,000
 connections, two marks took 5 s and four took 31 s. Cancel stops only the browser. After four cancelled
 searches, a server with one worker didn't answer for 40 s. The 120 s timeout doesn't stop a request, though
 D31 says so.

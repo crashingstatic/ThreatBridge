@@ -15,7 +15,7 @@ import { accepting, checkpoint, clickMap, exclude, finish, keepMap, launch, open
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 // The errors this test provokes on purpose (HTTP 400, 409 and 502, an aborted request) are expected.
-const { browser, ctx, page, errors, at, answer, unused } = await launch({ base: BASE, expected: /status of (400|409|502)|ERR_FAILED/ });
+const { browser, ctx, page, errors, at, answer, unused, settled } = await launch({ base: BASE, expected: /status of (400|409|502)|ERR_FAILED/ });
 
 const cyEval = (fn, arg) => page.evaluate(fn, arg);
 const ids = () => cyEval(() => window.threatbridge.cy.nodes().map((n) => n.id()).sort());
@@ -528,11 +528,69 @@ try {
   await waitStatus(/^Cancelled$/);
   assert.ok(!(await statusIs("error")));
   await page.waitForFunction(() => document.getElementById("busy").hidden);
+  assert.equal(await page.textContent("#route-summary"), "10.0.2.1 to 10.0.2.2: the search stopped early.");
+  assert.equal(await page.locator("#route-list li").count(), 0, "not that there is no path");
   await page.unroute("**/api/paths?*");
   await clearRouteFields();
 
-  // 11b. A threat line follows the Window and the time range, and says when it was cut short.
+  // 11a. The attack paths (D43). Marks made in quick succession are searched once.
   await page.fill("#range-from", "");                          // set from the URL in step 9
+  const searches = [];
+  const search = (r) => { if (/\/api\/paths\?/.test(r.url())) searches.push(r); };
+  page.on("request", search);
+  const markByForm = async (ip) => {
+    await page.fill("#compromised-ip", ip);
+    await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/compromised") && r.request().method() === "POST"),
+                       page.click("#compromised-form button")]);
+  };
+  await markByForm("10.0.2.1");
+  await markByForm("10.0.2.2");
+  await settled();
+  assert.equal(searches.length, 1, "two marks, one search");
+  await waitStatus(/^10\+ attack path\(s\) between 2 compromised host\(s\)$/);
+  const pathsBefore = await page.$$eval("#path-list li", (l) => l.length);
+  const says = (text) => page.waitForFunction((t) => document.getElementById("path-list").textContent === t, text);
+  // A slow one takes the old list and the red lines away; a newer one takes its place, and ends it.
+  await page.route("**/api/paths?*", () => {}, { times: 1 });
+  await page.press("#window", "Enter");
+  await says("Searching…");
+  assert.ok(!(await attackDrawn()), "no paths of a search before");
+  const ended = page.waitForEvent("requestfailed", (r) => r === searches[1]);
+  await page.press("#window", "Enter");
+  await ended;
+  await settled();
+  assert.equal(await page.$$eval("#path-list li", (l) => l.length), pathsBefore);
+  assert.ok(await attackDrawn() && !(await statusIs("error")));
+  // Cancelled, it says so, not that there is no path.
+  await page.route("**/api/paths?*", () => {}, { times: 1 });
+  await page.press("#window", "Enter");
+  await page.waitForFunction(() => !document.getElementById("busy").hidden);
+  await page.click("#cancel");
+  await says("The search stopped early. Search again");
+  await waitStatus(/^Cancelled$/);
+  await page.click("#path-list button");
+  await settled();
+  assert.equal(await page.$$eval("#path-list li", (l) => l.length), pathsBefore);
+  // One that would take very long says how long first (D37), and goes on only when asked to.
+  await page.route("**/api/paths?*", (r) => r.fulfill({ status: 409, json: { error: "too long", seconds: 1500 } }), { times: 1 });
+  await page.press("#window", "Enter");
+  await says("The search would take about 25 min. Search anyway");
+  await waitStatus(/^Attack paths not searched: that would take about 25 min$/);
+  await page.locator("#paths").scrollIntoViewIfNeeded();
+  await shot("long-search");
+  assert.ok(!searches.at(-1).url().includes("go_on") && !(await statusIs("error")));
+  await page.click("#path-list button");
+  await settled();
+  assert.ok(searches.at(-1).url().includes("go_on=true"));
+  assert.equal(await page.$$eval("#path-list li", (l) => l.length), pathsBefore);
+  page.off("request", search);
+  for (const ip of ["10.0.2.1", "10.0.2.2"]) {
+    await accepting(page, new RegExp(`^Unmark ${esc(ip)}`), () => page.click(`#compromised-list li:has-text('${ip} ') button`));
+    await page.waitForSelector(`#compromised-list li:has-text('${ip} ')`, { state: "detached" });
+  }
+  await settled();
+
+  // 11b. A threat line follows the Window and the time range, and says when it was cut short.
   await map("10.0.0.9", "in");
   const lineSays = async (text) => {
     const e = await at(edge("10.0.0.5", "10.0.0.9"), "edge");
@@ -615,6 +673,7 @@ try {
   await accepting(page, /^Discard this map \(\d+ hosts?\) and open "incident 42"\?$/,
                   () => page.keyboard.press("Enter"));
   await waitStatus(/^Opened "incident 42" \(saved .*\): \d+ host\(s\), \d+ connection\(s\)$/);
+  await settled();
   assert.deepEqual(await elements(), before);
   assert.deepEqual(await settings(), savedSettings);
   assert.deepEqual(await view(), savedView);
@@ -631,6 +690,7 @@ try {
   assert.deepEqual(doc.queries.map((q) => q.op), ["root", "threatline"]);
   await openFile(page, "incident.json", doc);
   await waitStatus(/^Opened incident\.json: /);
+  await settled();
   assert.deepEqual(await elements(), before);
   await openFile(page, "notes.json", "not a map");
   await waitStatus(/^notes\.json is not a ThreatBridge map$/);
@@ -641,6 +701,7 @@ try {
   delete noView.view;                                          // no view saved: fit the map
   await openFile(page, "no-view.json", noView);
   await waitStatus(/^Opened no-view\.json: /);
+  await settled();
   // Only what a map holds is taken from a file: hosts need a name, connections two known ends.
   // A host saved without a place goes next to the host it is connected to (D29): below it.
   await openFile(page, "odd.json", { version: 1,
@@ -650,6 +711,7 @@ try {
               protocols: ["quic", 7, "x".repeat(41), ""] },
             { source: "10.0.0.1", target: "nowhere" }, { source: 1, target: 2 }] });
   await waitStatus(/^Opened odd\.json: 2 host\(s\), 1 connection\(s\)$/);
+  await settled();
   assert.deepEqual(await cyEval(() => {
     const cy = window.threatbridge.cy, e = cy.edges()[0];
     return [e.id(), e.data("count"), e.data("ports"), e.data("direction"), e.data("label"), e.data("protocols"),
@@ -661,6 +723,7 @@ try {
   // Without a name, the file is named after the IOC host, or "map" for an empty map.
   await openFile(page, "incident.json", doc);
   await waitStatus(/^Opened incident\.json: /);
+  await settled();
   await page.fill("#session-name", "");
   let [named] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
   assert.equal(named.suggestedFilename(), "threatbridge-10.0.0.9.json");
@@ -673,6 +736,7 @@ try {
   // stays as it was, and the attack paths come from the map's marks.
   await openFile(page, "incident.json", doc, { asks: false });              // no map to discard
   await waitStatus(/^Opened incident\.json: /);
+  await settled();
   assert.equal(await page.textContent("#local-marks-name"), "incident.json");
   assert.ok(await page.locator("#local-marks").isVisible());
   await page.fill("#compromised-ip", "203.0.113.66");
@@ -693,6 +757,7 @@ try {
   assert.ok(!(await attackDrawn()));
   await openFile(page, "with-paths.json", pathsDoc);              // its marks, so its paths, come back
   await waitStatus(/^Opened with-paths\.json: /);
+  await settled();
   await page.waitForFunction(() => window.threatbridge.cy.edges(".attack").nonempty());
   assert.equal(await page.locator("#compromised-list li").count(), 2);
   await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('10.0.0.20') button"));
@@ -712,6 +777,7 @@ try {
   await waitStatus(new RegExp(`^Deleted the saved map "${esc(markup)}"$`));
   await openFile(page, "markup.json", { version: 1, nodes: [{ id: markup, position: { x: 0, y: 0 } }], edges: [] });
   await waitStatus(/^Opened markup\.json: 1 host\(s\), 0 connection\(s\)$/);
+  await settled();
   const mp = await cyEval((id) => {
     const p = window.threatbridge.cy.getElementById(id).renderedPosition(), b = document.getElementById("cy").getBoundingClientRect();
     return { x: p.x + b.left, y: p.y + b.top };
@@ -883,6 +949,7 @@ try {
   await sleep(400);                                // the working map is kept 300 ms after the last change
   await page.reload();
   await waitStatus(/^Restored the map: 4 host\(s\), 3 connection\(s\)$/);
+  await settled();
   assert.deepEqual(await placesNow(), beforeReload);
   assert.deepEqual(await pinnedNow(), ["10.0.0.5"], "still the one dragged");
   // The bare address starts afresh.

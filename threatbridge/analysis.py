@@ -25,6 +25,7 @@ from collections import namedtuple
 from dataclasses import dataclass, field
 
 from .graph import closed_during, first_open, last_open, runs
+from .work import check, project
 
 INF = float("inf")
 
@@ -188,6 +189,7 @@ def _layer(g, delta, rule, forward, blocked, record):
     for it}). With `record`, the runs of every hop found go into it (see spread)."""
     found, best = {}, {}
     for x, intervals in delta.items():
+        check()
         if x not in g:
             continue
         for y, edge in (g._succ[x] if forward else g._pred[x]).items():
@@ -263,7 +265,55 @@ def suspects(g, marks, window, max_hops, blocked=frozenset(), bounds=(-INF, INF)
 
 # ---- every path between two hosts: attack paths -------------------------------------------
 
-MAX_STEPS = 500_000   # hops tried per search, so a pathological graph can't hang a request
+# How many reasons for a dead end are remembered per host and number of hops. More only cost time.
+MAX_REASONS = 32
+
+
+class _Target:
+    """What the searches for paths to one host share: the hosts that might still reach it in time
+    (`into`: Reach), who to go to next, and the dead ends found so far."""
+
+    def __init__(self, g, b, into):
+        self.g, self.b, self.into = g, b, into
+        self.nexts = {}
+        # (host, hops left): {hosts: when leaving `host` can't lead to b in exactly that many hops,
+        # for a path that has been at all of `hosts`}.
+        self.dead = {}
+
+    def onward(self, x, left, calls=None):
+        """[(host, whether it is a call back, edge)]: where a path at `x` may go with `left` hops still
+        to take, this one included; in a fixed order, so that a capped list doesn't depend on the
+        order the evidence was read in. calls: who called x."""
+        out = self.nexts.get((x, left))
+        if out is None:
+            out = self.nexts[(x, left)] = self._near(self.g._succ[x], left, False)
+        return out + self._near(calls, left, True) if calls else out
+
+    def _near(self, edges, left, back):
+        if left == 1:
+            return [(self.b, back, edges[self.b])] if self.b in edges and self.b in self.into.hops else []
+        hops = self.into.hops
+        return sorted(((y, back, e) for y, e in edges.items() if y != self.b and hops.get(y, INF) < left),
+                      key=lambda n: n[0])
+
+    def alive(self, x, left, leave, been):
+        """(`leave` without the times known to lead nowhere, the hosts that is because of)."""
+        why = set()
+        for hosts, gone in self.dead.get((x, left), {}).items():
+            if hosts <= been:
+                rest = subtract(leave, gone)
+                if rest != leave:
+                    leave = rest
+                    why |= hosts
+                    if not leave:
+                        break
+        return leave, why
+
+    def nowhere(self, x, left, leave, why):
+        known = self.dead.setdefault((x, left), {})
+        why = frozenset(why)
+        if why in known or len(known) < MAX_REASONS:
+            known[why] = merge(known.get(why, []) + leave)
 
 
 def spread_into(g, b, marks, max_hops, blocked=frozenset(), slack=0.0, bounds=(-INF, INF)):
@@ -284,6 +334,7 @@ def spread_into(g, b, marks, max_hops, blocked=frozenset(), slack=0.0, bounds=(-
     spare = max_hops * slack
     latest, heap = {b: deadline}, [(-deadline, b)]
     while heap:
+        check()
         t, y = heapq.heappop(heap)
         t = -t
         if t < latest[y]:
@@ -315,74 +366,83 @@ def _hops_to(g, b, max_hops, blocked):
 
 
 def paths_between(g, a, b, marks, window, max_hops, blocked=frozenset(), slack=0.0,
-                  bounds=(-INF, INF), max_paths=None, into_b=None, calls=None):
+                  bounds=(-INF, INF), max_paths=None, target=None, calls=None):
     """Every path a -> ... -> b, no host twice, whose hops chain under the time rule: the first
     leaves a when the attacker was active on it (marks[a].since; None: any time), the last reaches
     b by the time they were in (marks[b].by; None: any time). marks: {host: Mark}, those of
     other hosts on the way included; a and b count as marked.
-    into_b: spread_into() for b, to share between searches towards the same b.
+    target: path_target() for b, to share between searches towards the same b with the same marks.
     calls: {host: edge}, the flows to a, one edge for each host that called it; the first hop
     may be a call back over one of them.
 
-    Returns ([[Hop, ...], ...], truncated). Paths come shortest first, then by arrival at b.
-    Each is shown by one chain of moves: the earliest arrival at b, and before each hop the
-    latest move that leads to it. truncated: stopped at max_paths or MAX_STEPS.
+    Returns ([[Hop, ...], ...], whether there are more than max_paths). Paths come shortest first,
+    then by arrival at b. Each is shown by one chain of moves: the earliest arrival at b, and before
+    each hop the latest move that leads to it.
+
+    Nothing else ends the search early. It is quick because it goes down each dead end once: when
+    leaving a host at some times led nowhere, that is remembered, with the hosts on the path that
+    were in the way, and holds for every later path that has been at them too.
     """
     if a == b or a not in g or b not in g or a in blocked or b in blocked:
         return [], False
     marks = {a: Mark(), b: Mark(), **(marks or {})}
     rule = _Rule(window, _stays(marks, slack), slack)
-    if into_b is None:
-        into_b = spread_into(g, b, marks, max_hops, blocked, slack, bounds)
-    found, steps = [], 0
-    nexts = {}
-
-    def onward(x):
-        # x's successors that can still reach b, in a fixed order: computed once per host, so
-        # a hub with many dead-end peers is scanned once, and a capped list doesn't depend on
-        # the order the evidence was read in. Out of a, who called it too.
-        if x not in nexts:
-            nexts[x] = sorted(((y, False, e) for y, e in g._succ[x].items() if y in into_b.hops), key=lambda n: n[0])
-            if x == a:
-                nexts[x] += sorted(((y, True, e) for y, e in (calls or {}).items() if y in into_b.hops), key=lambda n: n[0])
-        return nexts[x]
+    if target is None:
+        target = path_target(g, b, marks, max_hops, blocked, slack, bounds)
+    allowed_into = target.into.allowed
+    found = []
 
     class Stop(Exception):
         pass
 
-    def search(x, leave, hosts, entered, length):
+    def search(leave, hosts, entered, left):
         # leave: when hosts[-1] can be left; entered[i]: hop i's edge, whether it is a call back,
-        # and the times it could be made at.
-        nonlocal steps
-        left = length - (len(hosts) - 1)              # hops still to take, including this one
-        for y, back, edge in onward(x):
-            if y in hosts:                            # (blocked hosts never reach b)
+        # and the times it could be made at; left: hops still to take. Returns None if there was a
+        # path, else the hosts already on this one that were in the way.
+        check()
+        x, been, why, any_path = hosts[-1], frozenset(hosts), set(), False
+        for y, back, edge in target.onward(x, left, None if entered else calls):
+            if y in been:                             # (blocked hosts never reach b)
+                why.add(y)
                 continue
-            if (y == b) != (left == 1) or into_b.hops.get(y, INF) > left - 1:
-                continue                # b not reached in exactly `length` hops, or not in time
-            steps += 1
-            if steps > MAX_STEPS:
-                raise Stop
-            allowed = intersect(leave, into_b.allowed[y])
+            allowed = intersect(leave, allowed_into[y])
             arrivals = _found(edge, allowed, window)
             if not arrivals:
                 continue
             taken = entered + [(edge, back, allowed)]
-            if y == b:
+            if left == 1:
+                any_path = True
                 found.append(_chain(hosts + [b], taken, rule))
                 if max_paths and len(found) > max_paths:
                     raise Stop
                 continue
-            search(y, _clip(merge(rule.leave(y, arrivals)), bounds), hosts + [y], taken, length)
+            onward, known = target.alive(y, left - 1, _clip(merge(rule.leave(y, arrivals)), bounds), been)
+            why |= known
+            if onward:
+                reason = search(onward, hosts + [y], taken, left - 1)
+                if reason is None:
+                    any_path = True
+                else:
+                    why |= reason
+        if any_path:
+            return None
+        why.discard(x)
+        target.nowhere(x, left, leave, why)
+        return why
 
-    truncated = False
+    more = False
     try:
         for length in range(1, max_hops + 1):     # shortest first, so a cut keeps those
-            search(a, _clip([(rule.stays[a], INF)], bounds), [a], [], length)
+            search(_clip([(rule.stays[a], INF)], bounds), [a], [], length)
     except Stop:
-        truncated = True
+        more = True
     found.sort(key=lambda p: (len(p), p[-1].time, [(h.dst, h.back) for h in p]))
-    return found[:max_paths] if max_paths else found, truncated
+    return found[:max_paths] if max_paths else found, more
+
+
+def path_target(g, b, marks, max_hops, blocked=frozenset(), slack=0.0, bounds=(-INF, INF)):
+    """What paths_between() needs to know of b, for one or more searches with the same marks."""
+    return _Target(g, b, spread_into(g, b, marks, max_hops, blocked, slack, bounds))
 
 
 def _chain(hosts, entered, rule):
@@ -402,17 +462,18 @@ def _chain(hosts, entered, rule):
 def attack_paths(g, marks, window, max_hops, blocked=frozenset(), slack=0.0, bounds=(-INF, INF),
                  max_paths=None):
     """The paths between each ordered pair of marked hosts (see paths_between). marks: {host:
-    Mark}. Returns [(a, b, [[Hop, ...], ...], truncated), ...] for the pairs with paths;
+    Mark}. Returns [(a, b, [[Hop, ...], ...], whether there are more), ...] for the pairs with paths;
     max_paths per pair."""
     out = []
     usable = [h for h in sorted(marks) if h in g and h not in blocked]
     calls = {h: called(g, marks, h, blocked, slack, bounds) for h in usable}
-    for b in usable:
-        into_b = spread_into(g, b, marks, max_hops, blocked, slack, bounds)
-        for a in usable:
-            paths, cut = paths_between(g, a, b, marks, window, max_hops, blocked, slack, bounds, max_paths, into_b, calls[a])
+    for i, b in enumerate(usable):
+        target = path_target(g, b, marks, max_hops, blocked, slack, bounds)
+        for j, a in enumerate(usable):
+            project(i * len(usable) + j, len(usable) ** 2)
+            paths, more = paths_between(g, a, b, marks, window, max_hops, blocked, slack, bounds, max_paths, target, calls[a])
             if paths:
-                out.append((a, b, paths, cut))
+                out.append((a, b, paths, more))
     out.sort(key=lambda pair: pair[:2])
     return out
 

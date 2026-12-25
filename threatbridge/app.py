@@ -3,13 +3,14 @@ import argparse
 import logging
 import os
 import secrets
+import sqlite3
 import sys
 
 from flask import Flask, Response, g, jsonify, request, send_from_directory
 
 from . import __version__
 from . import compromised as compromised_mod
-from . import filters, protocols, sessions as sessions_mod
+from . import filters, protocols, sessions as sessions_mod, work
 from .backends import ES_MAX_RESULTS, MAX_CLOCKS, MAX_UNREAD, BackendError, CaseBackend, Scope, Stopped, make_backend
 from .communityid import community_id
 from .compromised import CompromisedStore, parse_marks, reached
@@ -126,6 +127,13 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         except ValueError:
             raise ValidationError(f"{name} must be an integer")
 
+    def flag_arg(name):
+        """An optional true or false; false when absent."""
+        value = args().get(name) or "false"
+        if value not in ("true", "false"):
+            raise ValidationError(f"{name} must be true or false")
+        return value == "true"
+
     def time_arg(name):
         """An optional time parameter: a datetime, or None when absent or blank."""
         value = (args().get(name) or "").strip()
@@ -204,6 +212,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             raise NotSupported(f"not available with the {cfg.backend} backend; "
                                "load evidence files with --case")
 
+    sys.setswitchinterval(work.TURN)
     app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
     if local is not None:
         install_local(app, local)     # first: before any other check
@@ -218,6 +227,18 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             return jsonify(error="missing X-ThreatBridge header"), 403
         return None
 
+    @app.before_request
+    def _begin():
+        # Both servers tell which connection a request came over: its end is how Cancel arrives (D43).
+        connection = request.environ.get("gunicorn.socket") or request.environ.get("werkzeug.socket")
+        g.doing = work.doing(work.Work(connection))
+        g.doing.__enter__()
+
+    @app.teardown_request
+    def _end(_):
+        if "doing" in g:
+            g.pop("doing").__exit__(None, None, None)
+
     @app.after_request
     def _headers(resp):
         resp.headers["Content-Security-Policy"] = (
@@ -229,6 +250,18 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     for error, status in ((ValidationError, 400), (NotFound, 404), (Conflict, 409), (NotSupported, 501)):
         app.register_error_handler(error, lambda e, status=status: (jsonify(error=str(e)), status))
+
+    @app.errorhandler(work.Unwanted)
+    @app.errorhandler(sqlite3.OperationalError)
+    def _unwanted(e):
+        if not work.unwanted(e):
+            raise e
+        log.info("%s %s stopped: nobody waits for the answer", request.method, request.path)
+        return "", 499             # as nginx logs it; there is nobody to read it
+
+    @app.errorhandler(work.TooLong)
+    def _too_long(e):
+        return jsonify(error=str(e), seconds=round(e.seconds)), 409
 
     @app.errorhandler(StoreError)
     def _store_error(e):
@@ -540,6 +573,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         a = args()
         window, hops, bounds = window_arg(a.get("window")), hops_arg(), range_arg()
         scope = scope_arg()
+        work.current().patient = flag_arg("go_on")
         if not (a.get("src") or a.get("dst")):
             return jsonify(**backend.attack_paths(reached(*marks_arg()), window, hops, exclusions(),
                                                   bounds, PATHS_PER_PAIR, scope=scope))

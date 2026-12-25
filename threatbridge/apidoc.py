@@ -59,6 +59,7 @@ Value = Union[str, float]           # a query's parameter in a POST body: text o
 class Error(Shape):
     """What went wrong; the status says what kind of error."""
     error: str = Field(description="e.g. invalid IP address: 'nope'")
+    seconds: int = Field(None, description="/api/paths, with a 409: how long the search would take")
 
 
 class Health(Shape):
@@ -1014,6 +1015,7 @@ class PathsQuery(BaseModel):
     dst: str = Field(None, description="to this host")
     src_time: str = Field(None, description="when the attacker was active on src from: the first hop leaves it then or later")
     dst_time: str = Field(None, description="when the attacker was in on dst by: the path reaches it by then")
+    go_on: Literal["true", "false"] = Field(None, description="search even if it will take more than 5 minutes (a 409 otherwise)")
     window: Window = None
     hops: Hops = None
     range_from: RangeFrom = None
@@ -1141,10 +1143,13 @@ ENDPOINTS = {
             "A 400 says when there are no flows from a to b in that time.")),
     "api_paths": Endpoint(
         "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-        Union[PathsBetween, AttackPaths], PathsQuery, errors=(400, 500, 501), description=(
+        Union[PathsBetween, AttackPaths], PathsQuery, errors=(400, 409, 500, 501), description=(
             "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths "
             "between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, "
-            "those of its marks), the first limits.paths_per_pair per pair.")),
+            "those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends "
+            "when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths "
+            "between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true "
+            "searches anyway.")),
     "api_suspect": Endpoint(
         "What the marks keep of the drawn connections (D16, case backend)", Suspects, body=MarkedQuery,
         errors=(400, 500, 501)),
@@ -1182,7 +1187,8 @@ ERRORS = {
     401: "local mode: the request carries no valid login token (cookie or Authorization: Bearer)",
     403: "a write without the X-ThreatBridge header",
     404: "no such saved map",
-    409: "a map is already saved under that name",
+    409: ("a map is already saved under that name; or (paths) the search would take more than 5 minutes, "
+          "and go_on wasn't given"),
     500: "a shared file (exclude list, marks, saved map) is not valid JSON; it is left for someone to fix",
     501: ("this needs another backend (threat lines, paths and suspect connections: the case backend; PCAP "
           "downloads: Security Onion with a SOC API client)"),

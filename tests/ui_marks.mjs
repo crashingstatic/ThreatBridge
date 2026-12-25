@@ -11,7 +11,7 @@ import { accepting, checkpoint, clickMap, finish, keepMap, launch, openFile } fr
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 // The invalid filter this test types is answered with HTTP 400, on purpose.
-const { browser, ctx, page, errors, at, answer, unused } = await launch({ base: BASE, expected: /status of 400/ });
+const { browser, ctx, page, errors, at, answer, unused, settled } = await launch({ base: BASE, expected: /status of 400/ });
 
 const E = "10.9.0.1", A = "10.9.0.2", X = "10.9.0.3", B = "10.9.0.4", C = "10.9.0.5", F = "10.9.0.6", Y = "10.9.0.7";
 const R1 = "10.9.1.1", R2 = "10.9.1.2";
@@ -22,7 +22,6 @@ const classes = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).c
 const style = (id, prop) => cyEval(([i, p]) => window.threatbridge.cy.getElementById(i).style(p), [id, prop]);
 const waitStatus = (re) => page.waitForFunction(
   (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
-const settled = () => page.waitForFunction(() => !window.threatbridge.settling());
 const status = () => page.textContent("#status");
 const hiddenNote = async () => { await settled(); return page.textContent("#hidden-note"); };
 const hidden = () => cyEval(() => window.threatbridge.cy.elements(".mark-hidden").map((e) => e.id()).sort());
@@ -156,6 +155,7 @@ try {
   // stays with no connection; F goes. The hosts still on the map keep their places (FIL-S7, INT-10).
   await typeFilter("NOT RDP");
   await waitStatus(/^Re-ran 3 of 3 queries with 1 filter\(s\): 8 host\(s\), 5 connection\(s\)$/);
+  await settled();
   assert.equal(await page.inputValue("#filter"), "");
   assert.deepEqual(await listed("#filter-list li"), [["NOT RDP", "×"]]);
   assert.deepEqual(await edgeIds(), [`${A}->${X}`, `${A}->${Y}`, `${E}->${A}`, `${R1}->${R2}`, `${X}->${C}`].sort());
@@ -167,6 +167,7 @@ try {
   // Removing it brings the map back, with B's lines and what they hide.
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 3 of 3 queries with 0 filter\(s\): 9 host\(s\), 7 connection\(s\)$/);
+  await settled();
   assert.deepEqual(await edgeIds(), ALL);
   assert.equal(await hiddenNote(), "2 connection(s) hidden by marks");
 
@@ -176,15 +177,18 @@ try {
   await page.selectOption("#protocol", "ssl");
   await page.click("#apply-protocol");
   await waitStatus(/^Re-ran 2 of 3 queries with 1 filter\(s\): 2 host\(s\), 0 connection\(s\); 1 found nothing that passes them$/);
+  await settled();
   assert.deepEqual(await listed("#filter-list li"), [["TLS", "×"]]);
   assert.equal(await page.inputValue("#protocol"), "");
   assert.deepEqual(await nodeIds(), [A, B]);           // the IOC host, and B for its mark
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 3 of 3 queries with 0 filter\(s\)/);
+  await settled();
 
   // Clear resets only the preview (INT-5).
   await typeFilter("port 445 OR port 443 OR port 3389 OR port 22 OR port 80 OR port 53");
   await waitStatus(/^Re-ran 3 of 3 queries with 1 filter\(s\): 9 host\(s\), 7 connection\(s\)$/);
+  await settled();
   await page.selectOption("#protocol", "smb");
   assert.ok((await classes(`${A}->${X}`)).includes("proto-hit"));
   await page.click("#clear");
@@ -194,6 +198,7 @@ try {
   assert.deepEqual(await edgeIds(), ALL);
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 3 of 3 queries with 0 filter\(s\)/);
+  await settled();
 
   // Export CSV: the marked hosts, and the marked and suspect flows on the map (INT-S3). A note
   // is quoted as CSV needs, and never read as a formula.
@@ -378,6 +383,7 @@ try {
   // changes only them, until shared; sharing asks first (D19, INT-9).
   await typeFilter("NOT DNS");
   await waitStatus(/^Re-ran 3 of 3 queries with 1 filter\(s\)/);
+  await settled();
   await page.fill("#session-name", "story");
   await page.click("#session-form button");
   await waitStatus(/^Saved the map "story" for everyone$/);
@@ -388,6 +394,7 @@ try {
   assert.deepEqual(saved.map.queries.map((q) => q.op), ["root", "threatline", "routes"]);
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 3 of 3 queries with 0 filter\(s\)/);
+  await settled();
   // Opening a saved map over a map worked on asks first (D32): Cancel keeps it.
   const workedOn = await nodeIds();
   let openAsked = null;
@@ -398,6 +405,7 @@ try {
   await accepting(page, /^Discard this map \(\d+ hosts?\) and open "story"\?$/,
                   () => page.click("#session-list .session >> text=story"));
   await waitStatus(/^Opened "story" \(saved .*\): /);
+  await settled();
   assert.deepEqual(await listed("#filter-list li"), [["NOT DNS", "×"]]);
   assert.ok(await page.locator("#local-marks").isVisible());
   await page.fill("#compromised-ip", Y);
@@ -432,6 +440,7 @@ try {
   await checkpoint(page, "marks-1");
   await page.reload();
   await waitStatus(/^Restored the map: /);
+  await settled();
   assert.ok(await page.locator("#local-marks").isVisible());
   assert.match(await page.textContent("#local-marks-name"), /^"story" \(saved /);
   assert.deepEqual((await listed("#compromised-list li")).sort(), OWN);
@@ -444,6 +453,7 @@ try {
   await accepting(page, /^Discard this map \(\d+ hosts?\) and open "story"\?$/,
                   () => page.click("#session-list .session >> text=story"));
   await waitStatus(/^Opened "story"/);
+  await settled();
   assert.ok(await page.locator("#local-marks").isVisible());
   await clickMap(page);
   await waitStatus(/^10\.9\.0\.2: showing/);
@@ -462,12 +472,14 @@ try {
             { source: A, target: Y, direction: "out", count: 2, ports: [53, 80], protocols: ["dns", "http"], first_seen: T2,
               last_seen: T3 }] }, { asks: false });                          // the map shown is as Map drew it
   await waitStatus(/^Opened v1\.json: 3 host\(s\), 2 connection\(s\)$/);
+  await settled();
   assert.equal(await page.locator("#compromised-list li").count(), 0);
   await page.fill("#compromised-ip", Y);
   await page.click("#compromised-form button");
   await page.waitForSelector(`#compromised-list li >> text=${Y} @ time unknown`);
   await typeFilter("SMB");
   await waitStatus(/^Re-ran 5 of 5 queries with 1 filter\(s\): 3 host\(s\), 1 connection\(s\)$/);
+  await settled();
   assert.deepEqual(await nodeIds(), [A, X, Y]);          // Y, marked, stays with no connection
   await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${Y}') button`));
   await page.waitForFunction(() => window.threatbridge.cy.nodes().length === 2);   // then it goes (C2)
@@ -507,16 +519,19 @@ try {
   await accepting(page, /^Remove 10\.9\.0\.3 and its \d+ connections? /, () => menu(node(X), "Remove from map"));
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 7 of 7 queries with 0 filter\(s\)/);
+  await settled();
   // The expansion brought C back; removing X took its connections (the attack path between the
   // marked A and X draws X again).
   assert.ok((await nodeIds()).includes(C) && (await nodeIds()).includes(Y));
   assert.deepEqual(await edgeIds(), [`${A}->${X}`, `${A}->${Y}`]);
   await openFile(page, "v2.json", Object.assign({}, v2, { queries: [...v2.queries, { op: "something new" }] }));
   await waitStatus(/^Opened v2\.json: /);
+  await settled();
   assert.deepEqual(await listed("#marked-flow-list li"), [[`${A} → ${X} @ ${T1}`, "tcp 50151 → 445", "Remove"]]);
   assert.deepEqual(await listed("#filter-list li"), [["SMB", "×"]]);
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 6 of 6 queries/);             // a query it doesn't know does nothing
+  await settled();
   await clickMap(page);
   await waitStatus(/^10\.9\.0\.2: showing/);
 
@@ -579,6 +594,7 @@ try {
   await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
   await openFile(page, "times.json", times);
   await waitStatus(/^Opened times\.json: /);
+  await settled();
   assert.deepEqual((await listed("#compromised-list li")).map((l) => l[0]),
                    [`${B} @ ${FIVE}, active from ${FIVE}`, `${C} @ 2024-05-01T13:00:00.000Z`]);
   await page.fill("#compromised-ip", F);

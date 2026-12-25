@@ -345,10 +345,44 @@ def test_a_path_needs_an_order():
     assert paths_between(build_graph([f("a", "b", 2), f("b", "c", 1)]), "a", "c", None, None, W, 6) == ([], False)
 
 
-def test_step_budget_cuts_the_search(monkeypatch):
-    monkeypatch.setattr(analysis, "MAX_STEPS", 1)          # one hop tried: a -> d
-    paths, cut = paths_between(ROUTES, "a", "d", 0, None, W, 6)
-    assert cut and [hosts(p) for p in paths] == [["a", "d"]]
+def layers(width, late):
+    """a -> every host of four layers, each to every host of the next -> x -> b, `late` after x was reached."""
+    rows = [[f"{r}{i:02d}" for i in range(width)] for r in "pqrs"]
+    flows = [f("a", y, 1) for y in rows[0]] + [f(x, "x", 5) for x in rows[3]] + [f("x", "b", 5 + late)]
+    return flows + [f(x, y, t + 2) for t, (one, two) in enumerate(zip(rows, rows[1:])) for x in one for y in two]
+
+
+def test_the_search_runs_to_its_end_down_each_dead_end_once(monkeypatch):
+    # D43. 160,000 ways lead to x, which came to b too late: the old search gave up on the way
+    # there, and said there was no path. Now none is said to be there only when that is so.
+    looked, found = [], analysis._found
+    monkeypatch.setattr(analysis, "_found", lambda *a: looked.append(1) or found(*a))
+    g = build_graph(layers(20, late=11))
+    assert paths_between(g, "a", "b", 0, None, 10, 6) == ([], False)
+    assert len(looked) < 3 * g.number_of_edges()
+    g = build_graph(layers(20, late=11) + [f("late", "x", 6), f("a", "late", 5)])
+    paths, cut = paths_between(g, "a", "b", 0, None, 10, 6)
+    assert [hosts(p) for p in paths] == [["a", "late", "x", "b"]] and not cut
+
+
+def test_a_dead_end_holds_only_for_paths_that_were_at_the_hosts_in_the_way():
+    # From y only x leads on. After a -> x -> y that is a dead end; after a -> y it isn't.
+    g = build_graph([f("a", "x", 1), f("x", "y", 2), f("a", "y", 2), f("y", "x", 3), f("x", "b", 4)])
+    assert [hosts(p) for p in paths_between(g, "a", "b", 0, None, W, 4)[0]] == [["a", "x", "b"], ["a", "y", "x", "b"]]
+
+
+def test_a_dead_end_holds_only_for_the_times_it_was_left_at():
+    # y -> z is made at 100 only. Reached at 2 with a window of 10, y leads nowhere; at 95 it does.
+    g = build_graph([f("a", "x", 1), f("x", "y", 2), f("a", "w", 90), f("w", "y", 95), f("y", "z", 100), f("z", "b", 101)])
+    assert [hosts(p) for p in paths_between(g, "a", "b", 0, None, 10, 6)[0]] == [["a", "w", "y", "z", "b"]]
+
+
+def test_what_one_search_learns_of_a_target_serves_the_next():
+    g, marks = build_graph(layers(5, late=9)), {"b": Mark(), "a": Mark(), "p01": Mark()}
+    target = analysis.path_target(g, "b", marks, 6)
+    for a, n in (("a", 625), ("p01", 125), ("a", 625)):
+        shared = analysis.paths_between(g, a, "b", marks, 10, 6, target=target)
+        assert shared == analysis.paths_between(g, a, "b", marks, 10, 6) and len(shared[0]) == n
 
 
 @pytest.mark.parametrize("seed", range(30))
@@ -703,6 +737,39 @@ def test_marking_more_never_hides_a_connection(first):
             return {x for x in flows for kind in found
                     if any(lo <= x.end and x.start <= hi for lo, hi in kind.get((x.src, x.dst), []))}
         assert kept(marks) <= kept(more), (seed, kept(marks) - kept(more))
+
+
+def orders_with_paths(times, a, b, names, window, max_hops):
+    """Every order of hosts from a to b along which connections, each over at once ({(src, dst): times}), follow
+    one another within the window."""
+    out = set()
+
+    def go(order, arrivals):
+        for y in sorted(set(names) - set(order)):
+            nxt = {t for t in times.get((order[-1], y), ()) if arrivals is None or any(s <= t <= s + window for s in arrivals)}
+            if nxt and y == b:
+                out.add(order + y)
+            elif nxt and len(order) < max_hops:
+                go(order + y, nxt)
+    go(a, None)
+    return out
+
+
+@pytest.mark.parametrize("first", range(0, 160, 20))
+def test_long_paths_among_few_hosts_match_every_order_tried(first):
+    # Few hosts, many connections, up to six hops: what is in the way is mostly where a path has
+    # been already (D43).
+    for seed in range(first, first + 20):
+        rng = random.Random(seed)
+        names, window = "abcdefgh"[:rng.randint(6, 8)], float(rng.choice([5, 30, 30]))
+        flows = [f(*rng.sample(names, 2), float(rng.randint(0, 40))) for _ in range(rng.randint(30, 80))]
+        times = {}
+        for x in flows:
+            times.setdefault((x.src, x.dst), []).append(x.start)
+        found = {(a, b): paths for a, b, paths, _ in analysis.attack_paths(build_graph(flows), {"a": Mark(), "b": Mark()}, window, 6)}
+        for a, b in ("ab", "ba"):
+            paths = ["".join(hosts(p)) for p in found.get((a, b), []) if not p[0].back]
+            assert len(paths) == len(set(paths)) and set(paths) == orders_with_paths(times, a, b, names, window, 6), (seed, a, b)
 
 
 def brute_reach(flows, origin, t0, window, max_hops):

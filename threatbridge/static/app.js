@@ -172,9 +172,9 @@
   }
 
   // The response read as `read` ("json" or "blob"); an error answer becomes an Error with
-  // the server's message and the HTTP status.
-  async function request(url, opts, read) {
-    const controller = new AbortController();
+  // the server's message, the HTTP status and, of a search that would take very long, how long.
+  // Aborted, it ends on the server, too (D43).
+  async function request(url, opts, read, controller = new AbortController()) {
     if (!inFlight.size) { busySince = Date.now(); busyTimer = setInterval(showBusy, 250); }
     inFlight.add(controller);
     try {
@@ -182,7 +182,8 @@
       if (!r.ok) {
         let body = null;
         try { body = await r.json(); } catch (_) { /* not JSON */ }
-        throw Object.assign(new Error((body && body.error) || `HTTP ${r.status}`), { status: r.status });
+        throw Object.assign(new Error((body && body.error) || `HTTP ${r.status}`),
+                            { status: r.status, seconds: body && body.seconds });
       }
       return await r[read]();
     } catch (err) {
@@ -194,18 +195,27 @@
     }
   }
 
-  const getJSON = (url, opts) => request(url, opts, "json");
+  const getJSON = (url, opts, controller) => request(url, opts, "json", controller);
 
   // A query about the map's data, with the analyst's filters (D17). An opened map's own marks
   // (D19), and `extra` fields, go in a POST; otherwise a GET says it all.
-  function ask(path, params, extra) {
+  function ask(path, params, extra, controller) {
     if (localMap || extra) {
       const body = Object.assign(Object.fromEntries(params.entries()), extra || {}, { filters });
       if (localMap) body.marks = marks;
-      return getJSON(path, { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) });
+      return getJSON(path, { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) }, controller);
     }
     for (const f of filters) params.append("filter", f);
-    return getJSON(`${path}?${params}`);
+    return getJSON(`${path}?${params}`, undefined, controller);
+  }
+
+  // The same, where only the latest answer counts: asking again gives up the request before it.
+  const latest = {};    // what is asked -> its AbortController
+  const giveUp = (what) => { if (latest[what]) latest[what].abort(); };
+  function askLatest(what, path, params, extra) {
+    giveUp(what);
+    latest[what] = new AbortController();
+    return ask(path, params, extra, latest[what]);
   }
 
   $("cancel").addEventListener("click", () => { for (const c of inFlight) c.abort(); });
@@ -668,7 +678,7 @@
       queries.push(q);
       const res = await rootWith(q, true);
       rememberInUrl(res.ip);
-      await refreshPaths(true);
+      refreshPaths(true).catch(fail);
       await loadFlagged();
     } catch (err) { fail(err); }
   }
@@ -731,7 +741,7 @@
     relayout();
     settle();
     fitView();
-    await refreshPaths(true);
+    refreshPaths(true).catch(fail);
     await loadFlagged();
     await refreshHiding();
     setStatus(`Re-ran ${log.length - skipped} of ${log.length} quer${log.length === 1 ? "y" : "ies"} with ` +
@@ -1489,7 +1499,7 @@
   }
 
   // Whether the hiding is still being worked out (the map may yet be laid out again).
-  window.threatbridge.settling = () => hidingWaiting || hidingBusy > 0;
+  window.threatbridge.settling = () => hidingWaiting || hidingBusy > 0 || pathsBusy !== null;
 
   cy.on("add remove", "edge", () => { if (cfg.suspects) hidingDue(); });
   cy.on("add", "edge", (evt) => { evt.target.toggleClass("marked", markedPairs.has(evt.target.id())); });
@@ -1498,11 +1508,14 @@
     if (!cfg.suspects) return;
     const asked = ++hidingAsked;
     const edges = cy.edges();
+    giveUp("suspect");
     if (edges.empty() || !cy.nodes().some((n) => compromised.has(n.id()))) { applyHiding(null); return; }
     hidingBusy += 1;
     try {
-      const r = await ask("/api/suspect", windowParams(), { edges: drawn(edges) });
+      const r = await askLatest("suspect", "/api/suspect", windowParams(), { edges: drawn(edges) });
       if (asked === hidingAsked) applyHiding(r.edges);
+    } catch (err) {
+      if (asked === hidingAsked) throw err;            // else a newer request took its place
     } finally {
       hidingBusy -= 1;
     }
@@ -1707,15 +1720,54 @@
     return li;
   }
 
-  // Re-run after every change to compromised hosts or excludes; draws the paths in red.
-  // The server sends the first few paths per pair of hosts; "Show all" lists the rest.
-  let pathsAsked = 0;   // answers to calls before the latest are out of date
-  async function refreshPaths(quiet) {
+  // Re-run after every change to compromised hosts or excludes, in the background; draws the
+  // paths in red. The server sends the first few paths per pair of hosts; "Show all" lists the rest.
+  let pathsBusy = null;     // the search under way (a promise), until its answer is shown
+  let pathsMissing = null;  // why the list isn't the answer; null if it is
+  async function refreshPaths(quiet, goOn) {
     if (!cfg.analysis) return;
-    const asked = ++pathsAsked;
-    const r = await ask("/api/paths", windowParams());
-    if (asked !== pathsAsked) return;
+    giveUp("paths");
+    const mine = pathsBusy = searchPaths(quiet, goOn, () => mine === pathsBusy);
+    try { await mine; } finally { if (mine === pathsBusy) pathsBusy = null; }
+  }
+
+  async function searchPaths(quiet, goOn, wanted) {
+    await sleep(100);                    // marks made in quick succession are searched once
+    if (!wanted()) return;
+    const slow = setTimeout(() => { if (wanted()) noPaths("Searching…"); }, 1000);
+    const params = windowParams();
+    if (goOn) params.set("go_on", "true");
+    let r;
+    try {
+      r = await askLatest("paths", "/api/paths", params);
+    } catch (err) {
+      if (!wanted()) return;             // a newer search took its place
+      if (err.seconds) {
+        noPaths(`The search would take about ${duration(err.seconds)}.`, "Search anyway");
+        setStatus(`Attack paths not searched: that would take about ${duration(err.seconds)}`);
+        return;
+      }
+      noPaths("The search stopped early.", "Search again");
+      throw err;
+    } finally {
+      clearTimeout(slow);
+    }
+    if (wanted()) showPaths(r, quiet);
+  }
+
+  // No list of paths, and why; with a button that searches, however long it takes.
+  function noPaths(why, again) {
+    shownPaths = null;
+    pathsMissing = why;
+    drawPaths([], "attack");
+    const li = hintItem(why);
+    if (again) li.append(" ", button(again, () => refreshPaths(false, true)));
+    $("path-list").replaceChildren(li);
+  }
+
+  function showPaths(r, quiet) {
     shownPaths = r.pairs;
+    pathsMissing = null;
     const paths = r.pairs.flatMap((pair) => pair.paths);
     drawPaths(paths, "attack");
     const ul = $("path-list");
@@ -1769,6 +1821,7 @@
     await routesWith(q, true);
   }
 
+  let routesAsked = 0;
   // Every path between two hosts, drawn and listed. With `say`, the paths are focused on and
   // the status bar tells how many.
   async function routesWith(q, say) {
@@ -1777,9 +1830,22 @@
     if (q.src_time) params.set("src_time", q.src_time);
     if (q.dst_time) params.set("dst_time", q.dst_time);
     if (say) setStatus(`Finding every path from ${src} to ${dst}…`);
-    const r = await ask("/api/paths", params);
-    drawPaths(r.paths, "route");
     const ul = $("route-list");
+    shownRoutes = null;
+    drawPaths([], "route");
+    ul.replaceChildren();
+    $("route-summary").textContent = "";
+    const asked = ++routesAsked;
+    let r;
+    try {
+      r = await askLatest("routes", "/api/paths", params);
+    } catch (err) {
+      if (asked !== routesAsked) return;                // a newer search took its place
+      $("route-summary").textContent = `${src} to ${dst}: the search stopped early.`;
+      throw err;
+    }
+    if (asked !== routesAsked) return;
+    drawPaths(r.paths, "route");
     shownRoutes = r;
     ul.replaceChildren(...r.paths.map((p) => pathItem(p, "Path")));
     if (!r.paths.length) ul.append(hintItem("No time-consistent path."));
@@ -2044,7 +2110,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const attack = (shownPaths || []).filter((pair) => pair.paths.length);
     sections.push({ title: "Attack paths", parts: attack.length ? attack.flatMap((pair) => [
       { text: `${pair.from} → ${pair.to}: ` + (pair.truncated ? `the first ${pair.paths.length} paths` : `${pair.paths.length} path(s)`) },
-      ...pathParts(pair.paths, "Attack path")]) : [none] });
+      ...pathParts(pair.paths, "Attack path")]) : [pathsMissing ? { text: pathsMissing } : none] });
     if (shownRoutes && shownRoutes.paths.length) {
       sections.push({ title: "Paths between two hosts", parts: [
         { text: `${shownRoutes.src} → ${shownRoutes.dst}: ` + (shownRoutes.truncated
@@ -2143,6 +2209,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
         }
       }
       const evidence = cfg.backend === "case" ? await hashedEvidence() : null;
+      if (pathsBusy) setStatus("Finding the attack paths for the report…");
+      while (pathsBusy) await pathsBusy.catch(() => {});
       setStatus("Writing the report…");
       const exported = await ask("/api/export", windowParams(), { edges: drawn(cy.edges()) });
       const stem = fileStem();
@@ -2240,7 +2308,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     restoreView(doc.view || {});
     const root = cy.nodes("[?root]");
     if (root.nonempty() && !restoring) rememberInUrl(root.id());
-    await refreshPaths(true);
+    refreshPaths(true).catch(fail);
     await refreshHiding();
     await loadFlagged();
     setStatus(`${restoring ? "Restored the map" : `Opened ${what}`}: ${cy.nodes().length} host(s), ` +

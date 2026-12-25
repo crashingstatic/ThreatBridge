@@ -19,6 +19,7 @@ from .model import STATES, Flow
 from .progress import QUIET, counted
 from .sources.clocks import Clock
 from .sources.unread import NotRead
+from .work import stoppable
 
 VERSION = "16"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
@@ -109,7 +110,7 @@ class NotAStore(Exception):
 def _connect(path, **options):
     conn = sqlite3.connect(path, **options)
     conn.create_function("ip_in_net", 2, in_network, deterministic=True)   # filters.py
-    return conn
+    return stoppable(conn)
 
 
 class FlowStore:

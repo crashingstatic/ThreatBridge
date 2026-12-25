@@ -54,9 +54,11 @@ export async function launch({ context = {}, expected = null, base = null } = {}
   const answer = (fn) => answers.push(fn);
   const unused = () => answers.splice(0).length;            // answers no question took, dropped
   // Marks may hide part of the map and lay it out again: positions are read once that settles.
+  // So are the attack paths, which are searched in the background (D43).
+  const settled = () => page.waitForFunction(() => !(window.threatbridge && window.threatbridge.settling &&
+                                                     window.threatbridge.settling()));
   const at = async (selector, kind) => {
-    await page.waitForFunction(() => !(window.threatbridge && window.threatbridge.settling &&
-                                       window.threatbridge.settling()));
+    await settled();
     return position(selector, kind);
   };
   // Cytoscape keeps where the map is on the page, and catches up only 100 ms after the map
@@ -68,7 +70,7 @@ export async function launch({ context = {}, expected = null, base = null } = {}
     const box = document.getElementById("cy").getBoundingClientRect();
     return { x: p.x + box.left, y: p.y + box.top, id: el.id() };
   }, [selector, kind]);
-  return { browser, ctx, page, errors, at, answer, unused };
+  return { browser, ctx, page, errors, at, answer, unused, settled };
 }
 
 async function saveCoverage(page, name) {
