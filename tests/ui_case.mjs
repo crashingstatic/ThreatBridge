@@ -441,6 +441,13 @@ try {
   await page.locator("#beacon-list li button", { hasText: "Show all" }).click();
   assert.deepEqual(await beaconItems(), [1403, "To inside hosts", "1,400 of 1,500"]);
   await page.unroute("**/api/flagged*");
+  // Enter in the time range lists those active in it.
+  await page.fill("#range-to", "2024-05-01T11:50:00Z");
+  await page.press("#range-to", "Enter");
+  await page.waitForFunction(() => document.getElementById("beacon-list").textContent === "None");
+  await page.fill("#range-to", "");
+  await page.press("#range-to", "Enter");
+  await page.waitForFunction(() => document.querySelectorAll("#beacon-list li").length === 4);
 
   // Refused connections: counted, off the map, and shown when a filter asks for them.
   await page.goto(BASE);

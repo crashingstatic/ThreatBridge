@@ -1034,27 +1034,36 @@ class CaseBackend:
         "called_back", whether it is there only because its source called a marked host the attacker
         was on), "hidden", or "unaffected" (no marked host in its part of the map)."""
         where = self._where(scope, moving=True)
-        lo_b, hi_b = _epochs(bounds)
-        drawn = {(src, dst) for src, dst, _, _ in edges}
-        marked = {pair: [(start, end) for _, start, end in found]
-                  for pair, found in self._marked(flows).items() if pair in drawn}
-        on_map = {h for pair in drawn for h in pair}
-        marks = {h: t for h, t in reached(hosts, flows).items() if h in on_map}
-        found = analysis.suspects(self._drawn(edges, marked, where, lo_b, hi_b), marks, window.total_seconds(),
-                                  max_hops, _Excluded(exclude), (lo_b, hi_b), self.slack)
-        part = _parts(on_map, drawn)
+        g, marks, marked = self._drawn(edges, hosts, flows, where, bounds)
+        found = analysis.suspects(g, marks, window.total_seconds(), max_hops, _Excluded(exclude), _epochs(bounds), self.slack)
+        pairs = {(src, dst) for src, dst, _, _ in edges}
+        part = _parts({h for pair in pairs for h in pair}, pairs)
         affected = {part[h] for h in marks}
         return {"edges": [self._kept(src, dst, found, marked.get((src, dst), []), where)
                           if part[src] in affected else {"source": src, "target": dst, "status": "unaffected"}
                           for src, dst, _, _ in edges]}
 
-    def _drawn(self, edges, marked, where, lo_b, hi_b):
-        """A graph of the flows on the drawn connections: open within each one's span and the time
-        range, and the marked ones on them."""
+    @_once
+    def joining(self, edges, hosts, flows, window, max_hops, exclude, bounds=(None, None), scope=None):
+        """The drawn connections `edges` (as suspects() takes them) that are on an attack path between
+        two of the marked hosts, over drawn connections only (D45)."""
+        g, marks, _ = self._drawn(edges, hosts, flows, self._where(scope, moving=True), bounds)
+        found = analysis.joining(g, marks, window.total_seconds(), max_hops, _Excluded(exclude), _epochs(bounds), self.slack)
+        return {"connections": [{"source": src, "target": dst} for src, dst in sorted(found)]}
+
+    def _drawn(self, edges, hosts, flows, where, bounds):
+        """(A graph of the flows on the drawn connections: open within each one's span and the time
+        range, and the marked ones on them; {marked host on the map: Mark}; {(src, dst): its marked
+        flows' spans})."""
+        lo_b, hi_b = _epochs(bounds)
         spans = {(src, dst, start, end) for src, dst, lo, hi in edges for start, end in
                  self.store.spans(src, dst, max(lo - TIME_SLACK, lo_b), min(hi + TIME_SLACK, hi_b), where)}
+        drawn = {(src, dst) for src, dst, _, _ in edges}
+        marked = {pair: [(start, end) for _, start, end in found]
+                  for pair, found in self._marked(flows).items() if pair in drawn}
         spans.update((src, dst, start, end) for (src, dst), found in marked.items() for start, end in found)
-        return build_graph(spans)
+        on_map = {h for pair in drawn for h in pair}
+        return build_graph(spans), {h: t for h, t in reached(hosts, flows).items() if h in on_map}, marked
 
     def _kept(self, src, dst, suspects, locked, where):
         """A drawn connection in a part of the map with a marked host: "kept", counting its suspect

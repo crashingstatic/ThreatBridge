@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 and 2 are done, and items 23 to 30 of batch 3; 31 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 3 are done; 32 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -303,7 +303,7 @@ D31 says so.
 **30. The first connection can be left out of paths (medium, small) — done with 23, 2026-12-25.** `backends.py:944`. With nanosecond times the
 start of the data is rounded past it: 12 of 40 captures.
 
-**31. Suspect stops meaning anything (medium, medium).** `static/app.js`. With one host marked and a 7-day Window,
+**31. Suspect stops meaning anything (medium, medium) — done, 2026-12-25.** `static/app.js`. With one host marked and a 7-day Window,
 40 of 40 drawn connections were suspect.
 - *Fix:* answer 3, after 23 to 25 and with item 4's numbers.
 
@@ -376,7 +376,7 @@ which case it came from.
 
 **45. The view moves, or doesn't, at the wrong time (medium, medium).** `static/app.js:1493`. A teammate's mark moves the map
 under the analyst's pointer; hosts that come back can be outside the view; after marks hide hosts the rest
-stay tiny. Changing *Window* leaves suspect lines from the old Window while the export uses the new one.
+stay tiny. (Changing *Window* left suspect lines from the old Window: done with 31.)
 Hosts removed from the map can come back when anything is marked.
 
 **46. Keyboard and screen readers (medium, medium).** A connection can't be selected from the keyboard, and a screen
@@ -459,7 +459,7 @@ times (`query.py:245`); two sensors count a connection twice.
 | 68 | **Slow readers.** Large DHCP files and long CNAME chains take time that grows with the square of their size. | small |
 | 69 | **Documents that aren't true.** `README.md`: line 107 (forged DNS), the 93.9% mutation figure (it predates the beacon, DHCP, logon and Zeek code), "every push" (CI runs on pull requests and `master`). D31's 120 s. `RESULTS.md` and D35: the case reader does read Zeek logs. `PILOT.md` leaves out Zeek's connection and DNS logs. EVA-2 is *Done* but was never run on the full data. Security Onion rows are *Done* but unverified. No manual test has a recorded result. Requirements are missing for hostile evidence and for several analysts at once. | medium |
 | 70 | **Memory and CI.** Each filter keeps its own graph, 198 to 697 MB after four (*from the last review, not run again*). CI doesn't test Python 3.13. | medium |
-| 71 | **Small map faults.** Changing the time range leaves the old beacon list. "Held by" lists one holding twice. A time typed without a zone asks a needless question outside UTC. If the browser suppresses questions, *Map* does nothing and says nothing. A search for a /8 can draw 9,967 connections (*reported*). | small |
+| 71 | **Small map faults.** (Changing the time range left the old beacon list: done with 31.) "Held by" lists one holding twice. A time typed without a zone asks a needless question outside UTC. If the browser suppresses questions, *Map* does nothing and says nothing. A search for a /8 can draw 9,967 connections (*reported*). | small |
 | 72 | **A connection two sensors saw has its packets and bytes counted twice** (known; `README.md` says so). Found with 26: if the second sensor saw only some of a beacon's connections, their sizes seem to vary and the beacon scores lower, or drops off the list. *Fix:* now that each capture's sensor is known, take the counts of the one that saw more. | medium |
 
 ---

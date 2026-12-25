@@ -79,7 +79,7 @@ class Limits(Shape):
         "Security Onion: how far into a connection's flows a page can reach (offset + limit); null: no bound"))
     filter_length: int = Field(description="characters in a filter expression")
     filter_depth: int = Field(description="nested parentheses or NOTs in a filter expression")
-    edges: int = Field(description="drawn connections sent to /api/suspect or /api/export")
+    edges: int = Field(description="drawn connections sent to /api/suspect, /api/joining or /api/export")
     within: int = Field(description="intervals in a flow list's within")
     export_flows: int = Field(description="flows in an export")
     marks: int = Field(description="hosts, and flows, in a list of marks")
@@ -544,6 +544,15 @@ class KeptEdge(Edge):
 
 class Suspects(Shape):
     edges: list[Union[KeptEdge, OtherEdge]] = Field(description="one per connection sent")
+
+
+class Joined(Shape):
+    source: str
+    target: str
+
+
+class Joining(Shape):
+    connections: list[Joined] = Field(description="those on an attack path, out of the ones sent")
 
 
 IN_BY = "when the attacker was in by"
@@ -1159,6 +1168,11 @@ ENDPOINTS = {
     "api_suspect": Endpoint(
         "What the marks keep of the drawn connections (D16, case backend)", Suspects, body=MarkedQuery,
         errors=(400, 500, 501)),
+    "api_joining": Endpoint(
+        "The drawn connections on an attack path between two marked hosts (D45, case backend)", Joining, body=MarkedQuery,
+        errors=(400, 500, 501), description=(
+            "Every path that /api/paths could list counts, over the connections sent only. On a map with "
+            "very many connections this can take longer than /api/suspect.")),
     "api_export": Endpoint(
         "The marked hosts, and the marked and suspect flows on the drawn connections", Export,
         body=MarkedQuery, errors=(400, 500, 502), description=(

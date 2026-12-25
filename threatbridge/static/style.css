@@ -99,13 +99,14 @@ ol.flows .actions button { padding: 0 6px; font-size: 11px; }
 .sw { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
 .sw.root { background: var(--root); border-radius: 0; transform: rotate(45deg) scale(.8); box-shadow: 0 0 0 1.5px #fff; } .sw.in { background: var(--in); } .sw.out { background: var(--out); }
 .sw.compromised { background: var(--compromised); box-shadow: 0 0 0 2px #ff8a8a; }
-.sw.marked-line, .sw.suspect-line { width: 18px; height: 4px; border-radius: 2px; box-shadow: 0 0 0 1px #ff8a8a; }
+.sw.marked-line, .sw.joining-line { width: 18px; height: 4px; border-radius: 2px; box-shadow: 0 0 0 1px #ff8a8a; }
 .sw.marked-line { background: var(--compromised); }
-.sw.suspect-line { background: repeating-linear-gradient(90deg, var(--compromised) 0 5px, transparent 5px 8px); }
+.sw.joining-line { background: repeating-linear-gradient(90deg, var(--compromised) 0 5px, transparent 5px 8px); }
+.sw.suspect-line { width: 18px; height: 3px; border-radius: 0; background: repeating-linear-gradient(90deg, #9aa7bd 0 5px, transparent 5px 8px); }
 .sw.called-line { width: 18px; height: 4px; border-radius: 0; position: relative; margin-left: 5px;
-  background: repeating-linear-gradient(90deg, var(--compromised) 0 5px, transparent 5px 8px); }
+  background: repeating-linear-gradient(90deg, #9aa7bd 0 5px, transparent 5px 8px); }
 .sw.called-line::before { content: ""; position: absolute; left: -5px; top: -2px; width: 6px; height: 6px;
-  border: solid var(--compromised); border-width: 0 0 1.5px 1.5px; transform: rotate(45deg); }
+  border: solid #9aa7bd; border-width: 0 0 1.5px 1.5px; transform: rotate(45deg); }
 .sw.attack, .sw.route, .sw.up, .sw.down { border-radius: 2px; height: 4px; }
 .sw.attack { background: var(--attack); } .sw.route { background: var(--route); }
 .legend > span[hidden] { display: none; }

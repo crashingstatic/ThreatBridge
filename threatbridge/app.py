@@ -592,6 +592,14 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         return jsonify(**backend.suspects(edges_arg(), hosts, flows, window_arg(args().get("window")),
                                           hops_arg(), exclusions(), range_arg(), scope=scope_arg()))
 
+    @app.post("/api/joining")
+    def api_joining():
+        """The drawn connections on an attack path between two marked hosts (D45)."""
+        require("suspects")
+        hosts, flows = marks_arg()
+        return jsonify(**backend.joining(edges_arg(), hosts, flows, window_arg(args().get("window")),
+                                         hops_arg(), exclusions(), range_arg(), scope=scope_arg()))
+
     @app.post("/api/export")
     def api_export():
         """The marked hosts, and the marked and suspect flows on the drawn connections."""

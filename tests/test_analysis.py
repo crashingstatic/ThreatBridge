@@ -714,6 +714,60 @@ def test_the_searches_match_brute_force(first):
             raise AssertionError(f"seed {seed}") from e
 
 
+@pytest.mark.parametrize("first", range(0, 3000, 300))
+def test_the_connections_between_marked_hosts_are_those_of_every_attack_path(first):
+    # D45: joining() looks for one path over each connection; attack_paths() lists them all.
+    for seed in range(first, first + 300):
+        rng = random.Random(seed)
+        names = "abcdefghi"[:rng.randint(3, 9)]
+        flows = []
+        for _ in range(rng.randint(3, rng.choice([18, 45]))):
+            t = float(rng.randint(0, 30))
+            flows.append(f(*rng.sample(names, 2), t, t + rng.choice([0, 0, 0, 1, 4, 12])))
+        some = lambda: rng.choice([None, None, float(rng.randint(0, 30))])  # noqa: E731
+        marks = {h: Mark(some(), some()) for h in rng.sample(names, rng.randint(2, min(5, len(names))))}
+        blocked = frozenset(rng.sample(names, rng.choice([0, 0, 0, 1])))
+        bounds, slack = rng.choice([(-INF, INF), (-INF, INF), (4.0, 25.0)]), rng.choice([0.0, 0.0, 1.0])
+        window, max_hops = float(rng.choice([1, 3, 8, 40])), rng.randint(1, 6)
+        g = build_graph(flows)
+        every = {(h.dst, h.src) if h.back else (h.src, h.dst)
+                 for _, _, paths, _ in analysis.attack_paths(g, marks, window, max_hops, blocked, slack, bounds)
+                 for p in paths for h in p}
+        assert analysis.joining(g, marks, window, max_hops, blocked, bounds, slack) == every, seed
+
+
+@pytest.mark.parametrize("seed", [2206, 13024, 15953, 17170, 4441, 6642, 7330, 7661, 215, 400, 439, 459])
+def test_connections_between_marked_hosts_where_paths_get_in_their_own_way(seed):
+    # Out of 30,000 such maps, some of the few on which forgetting one of the reasons for a dead end
+    # (a host the path has been at already) loses a connection.
+    rng = random.Random(seed)
+    names, n, window = "abcdefgh"[:rng.choice([7, 8])], rng.choice([30, 70]), rng.choice([8, 40])
+    g = build_graph([f(*rng.sample(names, 2), float(t)) for t in (rng.randint(0, 40) for _ in range(n))])
+    marks = {"a": Mark(), "b": Mark()}
+    assert analysis.joining(g, marks, window, 6) == {
+        (h.dst, h.src) if h.back else (h.src, h.dst)
+        for _, _, paths, _ in analysis.attack_paths(g, marks, window, 6) for p in paths for h in p}
+
+
+def test_connections_between_marked_hosts_on_a_busy_map(monkeypatch):
+    # A server that calls its 300 clients and is called by them all day: any two are joined
+    # through it, and no path goes to a third client and back. Listing the paths would take
+    # hours on the second: 40 hosts, each connected to every other.
+    day = [f("s", f"c{i:03d}", 60 * k + i / 10) for i in range(300) for k in range(10)] + \
+          [f(f"c{i:03d}", "s", 60 * k + 30 + i / 10) for i in range(300) for k in range(10)]
+    g, marks = build_graph(day), {"c000": Mark(), "c001": Mark()}
+    looked, runs = [], analysis._found
+    monkeypatch.setattr(analysis, "_found", lambda *a: looked.append(1) or runs(*a))
+    assert analysis.joining(g, marks, 86400, 6) == {("c000", "s"), ("s", "c001"), ("c001", "s"), ("s", "c000")}
+    assert len(looked) < 20_000                      # 5,684 connections looked at; trying each client, 540,000
+    monkeypatch.undo()
+    rng = random.Random(1)
+    g = build_graph([f(a, b, rng.uniform(0, 86400)) for a in range(40) for b in range(40) if a != b for _ in range(3)])
+    before = time.monotonic()
+    found = analysis.joining(g, {0: Mark(), 1: Mark()}, 86400, 6)
+    assert time.monotonic() - before < 30 and len(found) > 1200
+
+
 @pytest.mark.parametrize("first", range(0, 1000, 250))
 def test_marking_more_never_hides_a_connection(first):
     # Another host marked (when it was left isn't said), or the attacker known to be in on one

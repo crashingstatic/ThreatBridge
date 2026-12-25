@@ -200,6 +200,7 @@ def test_every_operation_answers_as_documented(tmp_path):
                      headers=WRITE).status_code == 200
     assert case.post("/api/compromised/flows", json=mark, headers=WRITE).status_code == 200
     assert case.post("/api/suspect", json={"edges": edges, "window": "1h"}, headers=WRITE).status_code == 200
+    assert case.post("/api/joining", json={"edges": edges, "window": "1h"}, headers=WRITE).status_code == 200
     assert case.post("/api/export", json={"edges": edges, "window": "1h"}, headers=WRITE).status_code == 200
     assert case.get("/api/paths").status_code == 200
     assert case.delete("/api/compromised/flows", json=mark, headers=WRITE).status_code == 200

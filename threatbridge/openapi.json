@@ -2347,6 +2347,57 @@
     }
    }
   },
+  "/api/joining": {
+   "post": {
+    "summary": "The drawn connections on an attack path between two marked hosts (D45, case backend)",
+    "description": "Every path that /api/paths could list counts, over the connections sent only. On a map with very many connections this can take longer than /api/suspect.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/write"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MarkedQuery"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Joining"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/E400"
+     },
+     "401": {
+      "$ref": "#/components/responses/E401"
+     },
+     "403": {
+      "$ref": "#/components/responses/E403"
+     },
+     "421": {
+      "$ref": "#/components/responses/E421"
+     },
+     "500": {
+      "$ref": "#/components/responses/E500"
+     },
+     "501": {
+      "$ref": "#/components/responses/E501"
+     }
+    }
+   }
+  },
   "/api/pcap": {
    "post": {
     "summary": "A Security Onion flow's packets, from its sensor through SOC",
@@ -5171,6 +5222,38 @@
     ],
     "type": "object"
    },
+   "Joined": {
+    "additionalProperties": false,
+    "properties": {
+     "source": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "target"
+    ],
+    "type": "object"
+   },
+   "Joining": {
+    "additionalProperties": false,
+    "properties": {
+     "connections": {
+      "description": "those on an attack path, out of the ones sent",
+      "items": {
+       "$ref": "#/components/schemas/Joined"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "connections"
+    ],
+    "type": "object"
+   },
    "KeptEdge": {
     "additionalProperties": false,
     "description": "A connection that carries marked or suspect flows: the counts, times, ports and protocols are\nthose flows' only.",
@@ -5343,7 +5426,7 @@
       "type": "integer"
      },
      "edges": {
-      "description": "drawn connections sent to /api/suspect or /api/export",
+      "description": "drawn connections sent to /api/suspect, /api/joining or /api/export",
       "type": "integer"
      },
      "within": {

@@ -584,6 +584,37 @@ try {
   assert.ok(searches.at(-1).url().includes("go_on=true"));
   assert.equal(await page.$$eval("#path-list li", (l) => l.length), pathsBefore);
   page.off("request", search);
+  // Ten paths are listed and drawn; the connections of the others are between the two marked hosts
+  // just the same, and dark red (D45).
+  await page.fill("#ip", "10.0.2.1");
+  await page.selectOption("#direction", "out");
+  await clickMap(page);
+  await settled();
+  await menu(node("10.0.2.2"), "Expand inbound: who connected to it (future)");
+  await page.waitForFunction(() => window.threatbridge.cy.edges().length === 24);
+  await settled();
+  const look = (id) => cyEval((i) => {
+    const e = window.threatbridge.cy.getElementById(i);
+    return [e.hasClass("attack"), e.hasClass("joining"), e.style("line-color"), e.style("line-style")];
+  }, id);
+  assert.deepEqual(await look("10.0.2.1->10.0.2.10"), [true, true, "rgb(255,77,94)", "dashed"]);
+  assert.deepEqual(await look("10.0.2.1->10.0.2.20"), [false, true, "rgb(180,35,42)", "dashed"]);
+  assert.deepEqual(await look("10.0.2.20->10.0.2.2"), [false, true, "rgb(180,35,42)", "dashed"]);
+  await shot("between-marked");
+  const between = await at(edge("10.0.2.1", "10.0.2.21"), "edge");
+  await page.mouse.click(between.x, between.y);
+  await page.waitForFunction(() => document.getElementById("detail-body").textContent
+    .includes("Suspect becauseon a path between compromised hosts"));
+  // That search cancelled, none is red, and the status line says why.
+  await page.route("**/api/joining*", () => {}, { times: 1 });
+  await page.press("#window", "Enter");
+  await page.waitForFunction(() => window.threatbridge.cy.edges(".joining").empty());
+  await page.click("#cancel");
+  await page.waitForFunction(() => document.getElementById("hidden-note").textContent
+    .endsWith("The search for paths between compromised hosts stopped early: none is red."));
+  await page.press("#window", "Enter");
+  await settled();
+  assert.ok((await look("10.0.2.20->10.0.2.2"))[1]);
   for (const ip of ["10.0.2.1", "10.0.2.2"]) {
     await accepting(page, new RegExp(`^Unmark ${esc(ip)}`), () => page.click(`#compromised-list li:has-text('${ip} ') button`));
     await page.waitForSelector(`#compromised-list li:has-text('${ip} ')`, { state: "detached" });

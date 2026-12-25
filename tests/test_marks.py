@@ -527,6 +527,37 @@ def test_suspect_connections(client):
     assert got[(E, A)]["status"] == "hidden" and got[(A, X)]["status"] == "kept"
 
 
+def test_connections_between_marked_hosts(client, tmp_path):
+    # D45. Of the suspect connections, those on an attack path between two marked hosts.
+    def joining(*marked, edges=EDGES, **extra):
+        body = {"edges": edges, "window": "1h", "marks": {"hosts": [{"ip": h} for h in marked], "flows": []}, **extra}
+        r = client.post("/api/joining", json=body, headers=WRITE)
+        assert r.status_code == 200, r.get_json()
+        return [(c["source"], c["target"]) for c in r.get_json()["connections"]]
+    assert joining() == joining(B) == []                                 # with one host marked, none
+    assert joining(E, B) == [(E, A), (A, X), (X, B)]                     # not X -> C, B -> F or A -> Y
+    assert joining(E, B, F) == [(E, A), (A, X), (X, B), (B, F)]
+    # As attack paths are: the Window, the time range, the hops, filters and the exclude list hold.
+    assert joining(E, B, window="4m") == joining(E, B, range_from="2024-05-01T12:04:00Z") == []
+    assert joining(E, B, hops=2) == joining(E, B, filters=["NOT SMB"]) == []
+    # So does what happened while a session was open, but outside the time range.
+    session = [{"source": A, "target": B, "from": iso(T), "to": iso(T + 7200)}]
+    c = create_app(Config(backend="case", live_dns=False, compromised_file=str(tmp_path / "s.json")), CaseBackend(
+        Config(backend="case"), flows=[replace(flow(A, B, T), end=T + 7200)])).test_client()
+    ask = {"edges": session, "marks": {"hosts": [{"ip": A, "time": iso(T)}, {"ip": B, "time": iso(T + 1800)}], "flows": []}}
+    for lo, n in ((T, 1), (T + 1700, 1), (T + 3600, 0)):                 # they were in on B by T + 1800
+        r = c.post("/api/joining", json=dict(ask, range_from=iso(lo)), headers=WRITE).get_json()
+        assert len(r["connections"]) == n, lo
+    # Only what is drawn is used.
+    assert joining(E, B, edges=[e for e in EDGES if (e["source"], e["target"]) != (A, X)]) == []
+    # The shared marks count when none are sent, those made by marking a flow too.
+    client.post("/api/compromised/flows", json=key(STORY[0]), headers=WRITE)
+    r = client.post("/api/joining", json={"edges": EDGES, "window": "1h"}, headers=WRITE).get_json()
+    assert r == {"connections": [{"source": STORY[0].src, "target": STORY[0].dst}]}
+    client.post("/api/excludes", json={"entry": A}, headers=WRITE)
+    assert joining(E, B) == []
+
+
 @pytest.mark.parametrize("body,error", [
     ({"edges": "x"}, "edges is a list of at most 20000 connections"),
     ({"edges": [{"source": A, "target": B}]}, "each connection is {source, target, from, to}"),

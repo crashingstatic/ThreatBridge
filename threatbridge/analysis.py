@@ -24,6 +24,8 @@ import heapq
 from collections import namedtuple
 from dataclasses import dataclass, field
 
+import networkx as nx
+
 from .graph import closed_during, first_open, last_open, runs
 from .work import check, project
 
@@ -128,18 +130,21 @@ class Reach:
 
 
 def spread(g, sources, window, max_hops, forward=True, blocked=frozenset(), max_hosts=None,
-           bounds=(-INF, INF), record=None, stays=None, slack=0.0):
+           bounds=(-INF, INF), record=None, stays=None, slack=0.0, layers=None):
     """Every host reachable from `sources` ({host: interval set}) under the time rule, within
     max_hops hops: forward along flows out of hosts, backward along flows into them.
 
     Layer k adds what k-hop chains reach. Each layer starts only from the time intervals the
     previous layer added, so a flow is looked at about once per search. With `record` (a
     dict), every hop of those chains goes into it: {(src, dst): [runs of the moments it was
-    made]}. `stays`: the marked hosts (_stays)."""
+    made]}. `stays`: the marked hosts (_stays). With `layers` (a list), what is allowed after
+    each number of hops goes into it: layers[k][host], for 0 to max_hops."""
     r = Reach(forward, {h: _clip(merge(iv), bounds) for h, iv in sources.items()})
     r.hops = {h: 0 for h in sources}
     rule = _Rule(window, stays or {}, slack)
     delta = dict(r.allowed)
+    if layers is not None:
+        layers[:] = [dict(r.allowed)] * (max_hops + 1)
     for k in range(1, max_hops + 1):
         found, best = _layer(g, delta, rule, forward, blocked, record)
         delta = {}
@@ -154,6 +159,8 @@ def spread(g, sources, window, max_hops, forward=True, blocked=frozenset(), max_
                 r.hops[y], r.via[y] = k, best[y]
             r.allowed[y] = merge(r.allowed.get(y, []) + new)
             delta[y] = new
+        if layers is not None:
+            layers[k:] = [dict(r.allowed)] * (max_hops + 1 - k)
         if not delta:
             break
     return r
@@ -269,32 +276,13 @@ def suspects(g, marks, window, max_hops, blocked=frozenset(), bounds=(-INF, INF)
 MAX_REASONS = 32
 
 
-class _Target:
-    """What the searches for paths to one host share: the hosts that might still reach it in time
-    (`into`: Reach), who to go to next, and the dead ends found so far."""
+class _DeadEnds:
+    """The dead ends that searches with the same goal found so far."""
 
-    def __init__(self, g, b, into):
-        self.g, self.b, self.into = g, b, into
-        self.nexts = {}
-        # (host, hops left): {hosts: when leaving `host` can't lead to b in exactly that many hops,
+    def __init__(self):
+        # (host, hops left): {hosts: when leaving `host` can't lead to the goal in that many hops,
         # for a path that has been at all of `hosts`}.
         self.dead = {}
-
-    def onward(self, x, left, calls=None):
-        """[(host, whether it is a call back, edge)]: where a path at `x` may go with `left` hops still
-        to take, this one included; in a fixed order, so that a capped list doesn't depend on the
-        order the evidence was read in. calls: who called x."""
-        out = self.nexts.get((x, left))
-        if out is None:
-            out = self.nexts[(x, left)] = self._near(self.g._succ[x], left, False)
-        return out + self._near(calls, left, True) if calls else out
-
-    def _near(self, edges, left, back):
-        if left == 1:
-            return [(self.b, back, edges[self.b])] if self.b in edges and self.b in self.into.hops else []
-        hops = self.into.hops
-        return sorted(((y, back, e) for y, e in edges.items() if y != self.b and hops.get(y, INF) < left),
-                      key=lambda n: n[0])
 
     def alive(self, x, left, leave, been):
         """(`leave` without the times known to lead nowhere, the hosts that is because of)."""
@@ -314,6 +302,32 @@ class _Target:
         why = frozenset(why)
         if why in known or len(known) < MAX_REASONS:
             known[why] = merge(known.get(why, []) + leave)
+
+
+class _Target(_DeadEnds):
+    """What the searches for paths to one host share: the hosts that might still reach it in time
+    (`into`: Reach), who to go to next, and the dead ends."""
+
+    def __init__(self, g, b, into):
+        super().__init__()
+        self.g, self.b, self.into = g, b, into
+        self.nexts = {}
+
+    def onward(self, x, left, calls=None):
+        """[(host, whether it is a call back, edge)]: where a path at `x` may go with `left` hops still
+        to take, this one included; in a fixed order, so that a capped list doesn't depend on the
+        order the evidence was read in. calls: who called x."""
+        out = self.nexts.get((x, left))
+        if out is None:
+            out = self.nexts[(x, left)] = self._near(self.g._succ[x], left, False)
+        return out + self._near(calls, left, True) if calls else out
+
+    def _near(self, edges, left, back):
+        if left == 1:
+            return [(self.b, back, edges[self.b])] if self.b in edges and self.b in self.into.hops else []
+        hops = self.into.hops
+        return sorted(((y, back, e) for y, e in edges.items() if y != self.b and hops.get(y, INF) < left),
+                      key=lambda n: n[0])
 
 
 def spread_into(g, b, marks, max_hops, blocked=frozenset(), slack=0.0, bounds=(-INF, INF)):
@@ -484,3 +498,160 @@ def called(g, marks, host, blocked=frozenset(), slack=0.0, bounds=(-INF, INF)):
     (_calls), as the paths from there to `host` have the rest."""
     others = {y: e for y, e in g._pred[host].items() if y != host and y not in blocked and y not in marks}
     return {**others, **{y: e for y, e in _calls(marks, host, slack, bounds, g, blocked).items() if y in marks}}
+
+
+# ---- the connections on a path between marked hosts ---------------------------------------
+
+def joining(g, marks, window, max_hops, blocked=frozenset(), bounds=(-INF, INF), slack=0.0):
+    """The connections {(src, dst)} on at least one attack path (attack_paths): on a way from one
+    marked host to another, no host twice. marks: {host: Mark}."""
+    ends = [h for h in sorted(marks) if h in g and h not in blocked]
+    return _Joining(g, ends, marks, window, max_hops, blocked, bounds, slack).find() if len(ends) > 1 else set()
+
+
+# One step a path may take: to `to` over `edge`, at `times`; pair: the edge's (src, dst). A call
+# back goes to the pair's src.
+_Step = namedtuple("_Step", "to edge times pair")
+
+
+class _Joining:
+    """joining()'s search. The paths themselves can be too many to list, so it looks for one path
+    over each connection. Where time alone rules a connection out, two spreads tell, from all marked
+    hosts and towards them; the search is for paths that would visit a host twice."""
+
+    def __init__(self, g, ends, marks, window, max_hops, blocked, bounds, slack):
+        self.max_hops, self.bounds, self.slack = max_hops, bounds, slack
+        self.rule = rule = _Rule(window, _stays(marks, slack), slack)
+        self.by = {h: INF if marks[h].by is None else marks[h].by + slack for h in ends}
+        self.active = active = {h: _clip([(rule.stays[h], INF)], bounds) for h in ends}
+        self.calls, start = {}, dict(active)          # {marked host: the calls back it may start with}
+        for a in ends:
+            for y, edge in sorted(called(g, marks, a, blocked, slack, bounds).items()):
+                arrivals = _found(edge, active[a], window)
+                if arrivals:
+                    self.calls.setdefault(a, []).append(_Step(y, edge, active[a], (y, a)))
+                    if y not in active:
+                        start[y] = start.get(y, []) + rule.leave(y, arrivals)
+        out_of, into, self.to_end = {}, {}, []
+        spread(g, start, window, max_hops, True, blocked, bounds=bounds, record=out_of, stays=rule.stays, slack=slack)
+        # to_end[k]: {host: when a hop into it may be made, to be at a marked one k hops on or sooner}.
+        spread(g, {h: [(-INF, self.by[h])] for h in ends}, window, max_hops, False, blocked, bounds=bounds,
+               record=into, stays=rule.stays, slack=slack, layers=self.to_end)
+        # What is in time for both is all a path can go over: a smaller graph.
+        self.g, self.steps = nx.DiGraph(), {}
+        for pair in sorted(out_of):
+            times = intersect(merge(out_of[pair]), merge(into.get(pair, [])))
+            if times:
+                x, y = pair
+                self.g.add_edge(x, y, **g._succ[x][y])
+                self.steps.setdefault(x, []).append(_Step(y, g._succ[x][y], times, pair))
+        self.dead, self.joined = _DeadEnds(), set()
+
+    def find(self):
+        for x in sorted(self.steps):
+            wanted = [s for s in self.steps[x] if s.pair not in self.joined]
+            if wanted:
+                self._over(x, wanted)
+        for a, steps in self.calls.items():
+            for step in steps:
+                self._follow(step, self.active[a], frozenset([a]), self.max_hops, [])
+        return self.joined
+
+    def _arrivals(self, step, leave, been, allowed):
+        """The runs of `step` made while its start may be left (`leave`) and its end entered
+        (`allowed`); none if the path has been there."""
+        times = [] if step.to in been else intersect(leave, intersect(step.times, allowed.get(step.to, [])))
+        return _found(step.edge, times, self.rule.window) if times else []
+
+    def _next(self, dead, step, arrivals, been, left):
+        """When the end of `step` may be left with `left` hops to go, but for the dead ends known, and
+        the hosts those are because of."""
+        return dead.alive(step.to, left, _clip(merge(self.rule.leave(step.to, arrivals)), self.bounds), been)
+
+    def _follow(self, step, leave, been, left, taken):
+        """Take `step`, and go on to a marked host the path hasn't been at: None if there is a way (its
+        connections are `joined` then), else the hosts in the way. left: hops to take, this one
+        included; taken: the connections before it."""
+        arrivals = self._arrivals(step, leave, been, self.to_end[left - 1])
+        if not arrivals:
+            return {step.to} & been
+        taken = taken + [step.pair]
+        if step.to in self.active and arrivals[0][0] <= self.by[step.to]:
+            self.joined.update(taken)
+            return None
+        leave, why = self._next(self.dead, step, arrivals, been, left - 1)
+        if leave:
+            check()
+            reasons = set()
+            for further in self.steps.get(step.to, ()):
+                reason = self._follow(further, leave, been | {step.to}, left - 1, taken)
+                if reason is None:
+                    return None
+                reasons |= reason
+            reasons.discard(step.to)
+            self.dead.nowhere(step.to, left - 1, leave, reasons)
+            why |= reasons
+        return why
+
+    def _over(self, x, wanted):
+        """Look for a path over each of the steps `wanted` out of x, from every marked host. One that
+        passes a marked host before x could have started there, so none has to."""
+        if x in self.active:
+            for step in wanted:
+                self._follow(step, self.active[x], frozenset([x]), self.max_hops, [])
+            return
+        dead, towards, known = _DeadEnds(), None, 0     # (dead ends hold as fewer steps are still wanted)
+        while wanted:
+            if len(wanted) <= known / 2 or towards is None:       # what was in time for more steps still serves
+                towards, known = self._towards(x, wanted), len(wanted)
+            if not any(self._reach(x, wanted, towards, dead, self.steps.get(a, []) + self.calls.get(a, []),
+                                   self.active[a], frozenset([a]), self.max_hops, []) is None for a in self.active):
+                return
+            wanted = [s for s in wanted if s.pair not in self.joined]
+
+    def _towards(self, x, wanted):
+        """[{host: when a hop into it may be made, to go on over one of the steps `wanted` out of x and be
+        at a marked host in time, at most k hops on}] for each k below max_hops."""
+        off = {x, *self.active, *([wanted[0].to] if len(wanted) == 1 else [])}
+        allowed, delta, layers = {}, {}, [{}]
+        for k in range(1, self.max_hops):
+            found, _ = _layer(self.g, delta, self.rule, False, off, None)
+            out = [r for s in wanted for r in
+                   _found(s.edge, intersect(s.times, self.to_end[k - 1].get(s.to, [])), self.rule.window)]
+            if out:
+                found[x] = self.rule.enter(x, merge(out))
+            delta = {}
+            for y, intervals in found.items():
+                new = subtract(_clip(merge(intervals), self.bounds), allowed.get(y, []))
+                if new:
+                    allowed[y] = merge(allowed.get(y, []) + new)
+                    delta[y] = new
+            layers.append(dict(allowed))
+        return layers
+
+    def _reach(self, x, wanted, towards, dead, steps, leave, been, left, taken):
+        """Go on over one of `steps` to x, `left` hops to take: None once that led to paths over some of
+        the steps `wanted` out of x, else the hosts in the way."""
+        check()
+        why = set()
+        for step in steps:
+            arrivals = self._arrivals(step, leave, been, towards[left - 1])
+            if not arrivals:
+                why |= {step.to} & been
+                continue
+            onward, known = self._next(dead, step, arrivals, been, left - 1)
+            why |= known
+            if not onward:
+                continue
+            been_, taken_ = been | {step.to}, taken + [step.pair]
+            if step.to == x:
+                each = [self._follow(s, onward, been_, left - 1, taken_) for s in wanted]
+                reasons = None if None in each else set().union(*each)
+            else:
+                reasons = self._reach(x, wanted, towards, dead, self.steps.get(step.to, ()), onward, been_, left - 1, taken_)
+            if reasons is None:
+                return None
+            reasons.discard(step.to)
+            dead.nowhere(step.to, left - 1, onward, reasons)
+            why |= reasons
+        return why

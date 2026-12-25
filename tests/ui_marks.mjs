@@ -36,7 +36,6 @@ const menu = async (selector, item, kind) => {
 };
 const shared = async () => (await (await page.request.get(`${BASE}/api/compromised`)).json());
 const shot = (name) => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png` });
-const DARK_RED = "rgb(180,35,42)";
 const ALL = [`${A}->${X}`, `${A}->${Y}`, `${B}->${F}`, `${E}->${A}`, `${R1}->${R2}`, `${X}->${B}`, `${X}->${C}`].sort();
 const typeFilter = async (text) => {
   await page.fill("#filter", text);
@@ -71,26 +70,37 @@ try {
   assert.deepEqual(await edgeIds(), ALL);
   assert.equal(await hiddenNote(), "");
 
-  // Marking B: only the line into it (E -> A -> X -> B) and on from it (B -> F) stay, dashed
-  // dark red, outlined light red. X -> C and A -> Y are hidden, and C and Y with them; the
+  // Marking B: only the line into it (E -> A -> X -> B) and on from it (B -> F) stay, dashed. With
+  // one host marked, none is red (D45). X -> C and A -> Y are hidden, and C and Y with them; the
   // other part of the map is left as it is (ATK-7, INT-7).
+  const before = await style(`${A}->${X}`, "line-color");
   await menu(node(B), "Mark compromised (time unknown)");
   await page.waitForSelector(`#compromised-list li >> text=${B} @ time unknown`);
   assert.equal(await hiddenNote(), "2 connection(s) hidden by marks");
   assert.deepEqual(await hidden(), [`${A}->${Y}`, `${X}->${C}`, C, Y].sort());
   for (const id of [`${E}->${A}`, `${A}->${X}`, `${X}->${B}`, `${B}->${F}`]) {
     assert.ok((await classes(id)).includes("suspect"), id);
-    assert.deepEqual([await style(id, "line-style"), await style(id, "line-color"), await style(id, "line-outline-color")],
-                     ["dashed", DARK_RED, "rgb(255,138,138)"], id);
+    assert.deepEqual([await style(id, "line-style"), await style(id, "line-outline-width")], ["dashed", "0px"], id);
+    assert.ok(!(await classes(id)).includes("joining"), id);
   }
+  assert.equal(await style(`${A}->${X}`, "line-color"), before);
   assert.ok(!(await classes(`${R1}->${R2}`)).includes("suspect"));
   assert.equal(await style(`${X}->${C}`, "display"), "none");
   // Hidden connections leave the protocol drop-down too.
   assert.deepEqual(await page.$$eval("#protocol option", (l) => l.map((o) => o.value)), ["", "rdp", "smb", "ssh", "ssl"]);
   // The legend says what each line is.
-  assert.deepEqual(await page.$$eval(".legend > span", (l) => l.map((x) => x.textContent.trim()).slice(3, 6)),
-                   ["compromised", "marked connection", "suspect connection"]);
+  assert.deepEqual(await page.$$eval(".legend > span", (l) => l.map((x) => x.textContent.trim()).slice(3, 7)),
+                   ["compromised", "marked connection", "suspect, on a path between compromised hosts", "suspect"]);
   await shot("marked-host");
+  // Enter in the Window works it out anew. Each step came 5 minutes after the one before: with 4,
+  // only X -> B leads to B.
+  await page.fill("#window", "4m");
+  await page.press("#window", "Enter");
+  assert.equal(await hiddenNote(), "4 connection(s) hidden by marks");
+  assert.ok((await hidden()).includes(`${E}->${A}`) && (await hidden()).includes(`${A}->${X}`));
+  await page.fill("#window", "1h");
+  await page.press("#window", "Enter");
+  assert.equal(await hiddenNote(), "2 connection(s) hidden by marks");
 
   // A single-flow connection's menu marks its flow: A -> X turns solid, and A and X are
   // marked through it, reached at its start. From A and X, A -> Y and X -> C came after:
@@ -105,6 +115,10 @@ try {
   // On the attack paths now between A, X and B, it is drawn in their red; solid, as marked.
   assert.equal(await style(`${A}->${X}`, "line-color"), "rgb(255,77,94)");
   assert.equal(await style(`${X}->${B}`, "line-style"), "dashed");
+  // The connections between the marked hosts are red; those that only lead to or from one aren't.
+  assert.deepEqual(await cyEval(() => window.threatbridge.cy.edges(".joining").map((e) => e.id()).sort()),
+                   [`${A}->${X}`, `${X}->${B}`]);
+  assert.equal(await style(`${E}->${A}`, "line-outline-width"), "0px");
   assert.deepEqual(await listed("#compromised-list li"), [
     [`${B} @ time unknown`, "Remove"],
     [`${A} @ 2024-05-01T12:06:40.000Z`, "through 1 marked flow(s)", "Remove"],

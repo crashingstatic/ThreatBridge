@@ -39,6 +39,7 @@ what a schema can't say.
   `seconds`, how long; `go_on=true` searches anyway. `truncated` now only ever means that there are more paths than listed.
 - **Beacons and long connections (D44).** `/api/flagged` lists those to outside addresses first. Each entry has `outside`,
   and the answer `beacons_total` and `long_total`, how many there are. `limits.flagged` is 10,000.
+- **Connections between marked hosts (D45).** `POST /api/joining`, an addition.
 - **Clocks (D42).** `case` in `GET /api/config` has `clocks`: each source of the evidence, whether its
   clock was the reference, how far it was behind (or ahead, less than 0), from how many shared connections, and whether its
   times were corrected; `limits.clocks` is how many it lists. `tolerance` is how many seconds the wrong way round two
@@ -173,6 +174,7 @@ Threat lines and paths (case backend):
 | `/api/threatline` | GET, POST | Hosts and hops time-consistent with a conversation |
 | `/api/paths` | GET, POST | Every time-respecting path between two hosts, or between the marked hosts |
 | `/api/suspect` | POST | What the marks keep of the drawn connections |
+| `/api/joining` | POST | The drawn connections on an attack path between two marked hosts |
 | `/api/export` | POST | The marked hosts, and the marked and suspect flows on the drawn connections |
 
 Shared lists:
@@ -231,6 +233,9 @@ suspect flow is `hidden`; one that does is `kept`, with the
 counts, times, ports and protocols of those flows only, and `within`, the intervals in which they
 fit, which `POST /api/flows` takes to list them. `POST /api/export` gives the same flows, and every
 marked host, for a CSV export.
+
+`POST /api/joining` takes the same request, and says which of those connections are on an attack path between
+two marked hosts, over the connections sent only (D45). It counts every path, not only those `/api/paths` lists.
 
 ## The map document
 

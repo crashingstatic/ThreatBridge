@@ -8,7 +8,8 @@ python -m threatbridge.measure
 """
 import pytest
 
-from threatbridge import measure
+from threatbridge import analysis, measure
+from threatbridge.analysis import Mark
 
 # First measured: suspect hops 24/24, at most 239 suspect hosts of 525 active; path hops 18/18,
 # every chain listed; chain hosts on the threat line 24/30 (the C2 address is reached only by
@@ -42,6 +43,24 @@ def test_the_analyst_is_not_pointed_at_everything(results):
     assert max(r["paths"]["hosts"] for _, r in results) <= CEILINGS["path_hosts"], table
     assert max(r["line"]["hosts"] for _, r in results) <= CEILINGS["line_hosts"], table
     assert all(r[m]["seconds"] <= CEILINGS["seconds"] for _, r in results for m in ("suspects", "paths", "line")), table
+
+
+def test_few_connections_are_red_and_the_attackers_are_among_them():
+    # D45, with the first and the last host marked and each host's 50 busiest connections drawn.
+    case, found = measure.synthetic()
+    g = case.graph
+    for chain in found:
+        route = [chain.entry[0], *(d for _, d, _, _ in chain.hops)]
+        drawn = {(s, d) for s, d, _, _ in chain.hops}
+        for h in route:
+            drawn |= {(h, y) for y in sorted(g[h], key=lambda y: -len(g[h][y]["starts"]))[:50]}
+            drawn |= {(x, h) for x in sorted(g.pred[h], key=lambda x: -len(g[x][h]["starts"]))[:50]}
+        on_map = g.edge_subgraph(drawn).copy()
+        marks = {route[0]: Mark(chain.entry[1]), route[-1]: Mark(chain.hops[-1][3])}
+        red = analysis.joining(on_map, marks, 86400, 6, slack=measure.TIME_SLACK)
+        lines, back = analysis.suspects(on_map, marks, 86400, 6, slack=measure.TIME_SLACK)
+        assert {(s, d) for s, d, _, _ in chain.hops} <= red <= {**lines, **back}.keys()
+        assert len(red) <= 10 and len({**lines, **back}) >= 60, (chain.name, len(red), len(lines))
 
 
 def test_both_kinds_of_chain_and_a_busy_background(results):

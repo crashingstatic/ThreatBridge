@@ -50,21 +50,24 @@
           "target-arrow-shape": "triangle", "arrow-scale": 0.9, label: "data(label)",
           "font-size": 8, color: "#8a94a6", "text-rotation": "autorotate", "text-background-color": "#11151c",
           "text-background-opacity": 0.8, "text-background-padding": 1 } },
-      { selector: "edge[direction = 'in']", style: { "line-color": COLORS.in, "target-arrow-color": COLORS.in } },
-      { selector: "edge[direction = 'out']", style: { "line-color": COLORS.out, "target-arrow-color": COLORS.out } },
+      { selector: "edge[direction = 'in']", style: {
+          "line-color": COLORS.in, "target-arrow-color": COLORS.in, "source-arrow-color": COLORS.in } },
+      { selector: "edge[direction = 'out']", style: {
+          "line-color": COLORS.out, "target-arrow-color": COLORS.out, "source-arrow-color": COLORS.out } },
       { selector: "node[?compromised]", style: {
           "background-color": COLORS.compromised, "border-width": 3, "border-color": COLORS.outline } },
-      // Marked connections (solid) and suspect ones (dashed): dark red, outlined light red (D16).
-      // An attack path or a path between two hosts keeps its own colour, dashed or solid as above.
-      { selector: "edge.marked, edge.suspect", style: {
+      // Marked connections are solid, suspect ones dashed (D16). Marked ones, and those on a path
+      // between compromised hosts (D45), are dark red, outlined light red. An attack path or a path
+      // between two hosts keeps its own colour, dashed or solid as above.
+      { selector: "edge.marked, edge.joining", style: {
           width: "mapData(logCount, 0, 4, 3, 8)", "line-color": COLORS.compromised,
-          "target-arrow-color": COLORS.compromised, "line-outline-width": 1.5, "line-outline-color": COLORS.outline,
-          "z-index": 9 } },
+          "target-arrow-color": COLORS.compromised, "source-arrow-color": COLORS.compromised,
+          "line-outline-width": 1.5, "line-outline-color": COLORS.outline, "z-index": 9 } },
       { selector: "edge.suspect", style: { "line-style": "dashed", "line-dash-pattern": [10, 6] } },
       { selector: "edge.marked", style: { "line-style": "solid" } },
       // One that is there because its source called a compromised host: a hollow arrow back to it (D16).
       { selector: "edge.called-back, edge.attack-back, edge.route-back", style: {
-          "source-arrow-shape": "triangle", "source-arrow-fill": "hollow", "source-arrow-color": COLORS.compromised } },
+          "source-arrow-shape": "triangle", "source-arrow-fill": "hollow" } },
       // Attack paths, paths between two hosts, and the threat line through a clicked edge.
       { selector: "edge.attack", style: {
           "line-color": COLORS.attack, "target-arrow-color": COLORS.attack, "source-arrow-color": COLORS.attack,
@@ -831,7 +834,10 @@
     if (long) rows.push(["Long flows", `${long.flows}, the longest ${duration(long.longest)}`]);
     if (e.data("kept")) rows.push(["Marks keep", `${e.data("kept").marked} marked, ${e.data("kept").suspect} suspect ` +
                                                  `of ${e.data("full").count}`]);
-    if (e.hasClass("called-back")) rows.push(["Suspect because", `${e.data("source")} connected to ${e.data("target")}, compromised by then`]);
+    const why = [];
+    if (e.hasClass("called-back")) why.push(`${e.data("source")} connected to ${e.data("target")}, compromised by then`);
+    if (e.hasClass("joining") && e.hasClass("suspect")) why.push("on a path between compromised hosts");
+    if (why.length) rows.push(["Suspect because", why.join("; ")]);
     showDetails(rows);
     if (cfg.analysis) $("detail-body").append(el("section", { id: "line-timeline" }));
     flowsFor = { src: e.data("source"), dst: e.data("target"), from: e.data("open_from"), to: e.data("open_to"),
@@ -1126,12 +1132,18 @@
   // Clear resets the protocol preview, nothing else (D18).
   $("clear").addEventListener("click", () => { protocolSelect.value = ""; refreshProtocols(); });
   // Enter in the host or its time maps it. In the Window, N or the time range it changes only
-  // what is asked next, and the attack paths, which follow every change (D32).
+  // what is asked next, and what follows every change: the attack paths, what the marks keep, and
+  // the beacons and long connections (D32).
   for (const id of ["ip", "ts"]) {
     $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") start(); });
   }
   for (const id of ["window", "range-from", "range-to"]) {
-    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") refreshPaths(true).catch(fail); });
+    $(id).addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      refreshPaths(true).catch(fail);
+      hidingDue();
+      if (id !== "window") loadFlagged().catch(fail);
+    });
   }
 
   // ---- filters (D17): typed expressions, applied with Enter, each removable -----------------
@@ -1508,17 +1520,44 @@
     if (!cfg.suspects) return;
     const asked = ++hidingAsked;
     const edges = cy.edges();
-    giveUp("suspect");
-    if (edges.empty() || !cy.nodes().some((n) => compromised.has(n.id()))) { applyHiding(null); return; }
+    giveUp("suspect"); giveUp("joining");
+    const marked = cy.nodes().filter((n) => compromised.has(n.id())).length;
+    if (edges.empty() || !marked) { applyHiding(null); applyJoining([]); return; }
     hidingBusy += 1;
     try {
-      const r = await askLatest("suspect", "/api/suspect", windowParams(), { edges: drawn(edges) });
-      if (asked === hidingAsked) applyHiding(r.edges);
+      const sent = { edges: drawn(edges) };
+      const r = await askLatest("suspect", "/api/suspect", windowParams(), sent);
+      if (asked !== hidingAsked) return;
+      applyHiding(r.edges);
+      if (marked > 1) await refreshJoining(sent, () => asked === hidingAsked); else applyJoining([]);
     } catch (err) {
       if (asked === hidingAsked) throw err;            // else a newer request took its place
     } finally {
       hidingBusy -= 1;
     }
+  }
+
+  // Which of them are on a path between compromised hosts (D45): asked for once the rest is shown, as
+  // on a large map it can take longer. Until then those of before stay red, for a second at most.
+  async function refreshJoining(sent, wanted) {
+    const slow = setTimeout(() => { if (wanted()) applyJoining([]); }, 1000);
+    try {
+      const r = await askLatest("joining", "/api/joining", windowParams(), sent);
+      if (wanted()) applyJoining(r.connections);
+    } catch (err) {
+      if (wanted()) {
+        applyJoining([]);
+        $("hidden-note").textContent += " The search for paths between compromised hosts stopped early: none is red.";
+      }
+      throw err;
+    } finally {
+      clearTimeout(slow);
+    }
+  }
+
+  function applyJoining(connections) {
+    const joining = new Set(connections.map((c) => `${c.source}->${c.target}`));
+    cy.batch(() => { for (const e of cy.edges()) e.toggleClass("joining", joining.has(e.id())); });
   }
 
   // The toolbar's Window and time range, as a query sends them.
