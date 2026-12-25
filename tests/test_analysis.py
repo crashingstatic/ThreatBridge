@@ -133,6 +133,21 @@ def test_when_connections_were_open():
     assert list(build_graph([f("a", "b", 5, 3)])["a"]["b"]["ends"]) == [5]
 
 
+def test_graphs_share_the_edges_that_are_the_same():
+    """A graph per filter took 165 MB each on a million flows, nearly all of it copies."""
+    rows = [("a", "b", 1, 2), ("a", "b", 3, 4), ("b", "c", 5, 6), ("c", "d", 7, 8), ("d", "e", 9, 10)]
+    whole = graph.build_graph(rows)
+    g = graph.build_graph([rows[1], rows[0], rows[2], ("c", "d", 7, 9), ("d", "e", 8, 10), ("e", "f", 1, 1)], whole)
+    assert g["a"]["b"] is whole["a"]["b"] is g.pred["b"]["a"] and g["b"]["c"] is whole["b"]["c"]
+    # As many flows, but others: a filter can name connections that were refused, which aren't in the main graph.
+    assert [list(zip(e["starts"], e["paired"])) for e in (g["c"]["d"], g["d"]["e"], g["e"]["f"])] == [[(7, 9)], [(8, 10)], [(1, 1)]]
+    assert [list(zip(whole[x][y]["starts"], whole[x][y]["paired"])) for x, y in (("a", "b"), ("c", "d"), ("d", "e"))] == \
+        [[(1, 2), (3, 4)], [(7, 8)], [(9, 10)]] and "f" not in whole
+    g.add_edge("x", "y")                                                       # what is added later is its own
+    g.add_edge("y", "z")
+    assert g["x"]["y"] == g["y"]["z"] == {} and g["x"]["y"] is not g["y"]["z"]
+
+
 def test_an_edge_without_the_flows_open_at_some_time():
     # Open 10 to 14, 12 to 13 and at 20: read out of order, so an end belongs to its start.
     e = build_graph([f("a", "b", 20), f("a", "b", 12, 13), f("a", "b", 10, 14)])["a"]["b"]

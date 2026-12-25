@@ -19,6 +19,7 @@ from .model import STATES, Flow
 from .progress import QUIET, counted
 from .sources.clocks import Clock
 from .sources.unread import NotRead
+from .sources.values import as_name
 from .work import stoppable
 
 VERSION = "16"  # changes when flows are read or scored differently, so older stores are rebuilt
@@ -45,6 +46,7 @@ CREATE INDEX flow_stopped ON flow (state) WHERE state <> '';
 CREATE INDEX flow_stopped_from ON flow (src, dst, start_ts, end_ts) WHERE state <> '';
 CREATE INDEX flow_stopped_to ON flow (dst, src, start_ts, end_ts) WHERE state <> '';
 """
+MANY = 5000        # flows read in one row, where all of them are (FlowStore.pairs)
 _INSERT_UNREAD = "INSERT INTO unread VALUES (?,?,?,?,?,?)"
 _BEACON_INDEX = "CREATE INDEX beacon_group ON beacon (src, dst, dport, proto);"
 _TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "unread", "clock", "meta"}
@@ -78,9 +80,9 @@ _VOLUMES = ("SELECT f.{peer}, {volume} FROM flow AS f WHERE f.{host} = ? AND f.{
 _OPEN = ("AND f.start_ts > json_extract(j.value, '$[0]') AND f.start_ts <= json_extract(j.value, '$[2]') "
          "AND f.end_ts >= json_extract(j.value, '$[1]') AND ({})")
 _IN_INTERVALS = "FROM json_each(?) AS j CROSS JOIN flow AS f WHERE f.src = ? AND f.dst = ? " + _OPEN
-_EDGE = "SELECT count(*), min(f.start_ts), max(f.start_ts), max(f.end_ts), " + _VOLUME + " " + _IN_INTERVALS
-_EDGE_DETAILS = "SELECT f.dport, f.proto, f.service, count(*) " + _IN_INTERVALS + \
-    " GROUP BY f.dport, f.proto, f.service"
+_EDGE_COUNT = "SELECT count(*) " + _IN_INTERVALS
+_EDGE = ("SELECT f.dport, f.proto, f.service, count(*), min(f.start_ts), max(f.start_ts), max(f.end_ts), " + _VOLUME + " " +
+         _IN_INTERVALS + " GROUP BY f.dport, f.proto, f.service")
 _EDGE_ROWS = f"SELECT {_COLUMNS} " + _IN_INTERVALS + " ORDER BY f.start_ts, f.rowid LIMIT ? OFFSET ?"
 # The accounts on those flows (D28), each once.
 _EDGE_ACCOUNTS = ("SELECT DISTINCT l.account FROM json_each(?) AS j CROSS JOIN flow AS f JOIN logon AS l "  # nosec B608 (constants)
@@ -115,6 +117,11 @@ def _ports_and_protocols(rows):
             ports[dport] = ports.get(dport, 0) + n
         protocols.update(service.split(","))
     return ports, sorted(protocols)
+
+
+def _kept(path):
+    """A file's path as the evidence table keeps it, to be opened again: its bytes, if they aren't text."""
+    return path if as_name(path) == path else os.fsencode(path)
 
 
 class NotAStore(Exception):
@@ -216,7 +223,7 @@ class FlowStore:
         with db, progress.stage("Saving the flows", len(flows)) as stage:
             db.executemany("INSERT INTO flow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ((f.src, f.dst, f.sport, f.dport, f.proto, f.start, max(f.start, f.end), f.packets,
-                             f.bytes, f.source, f.service, f.state, f.bytes_sent, f.bytes_received)
+                             f.bytes, as_name(f.source), f.service, f.state, f.bytes_sent, f.bytes_received)
                             for f in counted(flows, stage)))
             db.executemany("INSERT INTO carries VALUES (?,?)",
                            [(service, name) for (service,) in db.execute("SELECT DISTINCT service FROM flow").fetchall()
@@ -225,11 +232,11 @@ class FlowStore:
                            ((name, ip, t[0], t[1]) for name, seen in dns.items()
                             for ip, t in seen.items()))
             db.executemany("INSERT INTO lease VALUES (?,?,?,?,?,?)",
-                           ((ip, mac, name, start, until, json.dumps(sources))
+                           ((ip, mac, name, start, until, json.dumps([as_name(s) for s in sources]))
                             for ip, mac, name, start, until, sources in leases))
-            db.executemany("INSERT INTO evidence VALUES (?,?,?)", evidence)
+            db.executemany("INSERT INTO evidence VALUES (?,?,?)", ((_kept(path), size, at) for path, size, at in evidence))
             db.executemany(_INSERT_UNREAD, unread)
-            db.executemany("INSERT INTO clock VALUES (?,?,?,?,?,?,?,?,?,?)", clocks)
+            db.executemany("INSERT INTO clock VALUES (?,?,?,?,?,?,?,?,?,?)", ((as_name(name), *rest) for name, *rest in clocks))
         with progress.stage("Indexing the flows"):
             db.executescript(_INDEXES)
         with db, progress.stage("Scoring beacons", len(flows)) as stage:
@@ -245,7 +252,7 @@ class FlowStore:
                 db.execute("CREATE INDEX flow_port ON flow (src, dst, sport)")      # for this only
                 labels = list(logons(self.flows_between, self.flows_from_port))      # reads the flows: before writing
                 db.execute("DROP INDEX flow_port")
-                db.executemany("INSERT INTO logon VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", labels)
+                db.executemany("INSERT INTO logon VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", ((*label, as_name(source)) for *label, source in labels))
                 db.execute("CREATE INDEX logon_flow ON logon (src, dst, start_ts)")
         with db:
             db.execute("INSERT INTO meta VALUES ('version', ?)", (VERSION,))
@@ -262,7 +269,7 @@ class FlowStore:
         try:
             db = self._db()
             version = db.execute("SELECT value FROM meta WHERE key='version'").fetchone()
-            built = db.execute("SELECT path, size, mtime_ns FROM evidence").fetchall()
+            built = self.evidence()
         except sqlite3.DatabaseError:  # empty, foreign or older file
             return False
         return version == (VERSION,) and sorted(built) == sorted(map(tuple, evidence))
@@ -278,21 +285,37 @@ class FlowStore:
 
     # ---- reading ----------------------------------------------------------------------
 
+    def _at_once(self, query, params, columns, reals=()):
+        """The rows of a query with that many columns, read in one. The database lets other threads compute at every
+        row, and each may take its turn (work.TURN): beside two searches, 500 connections' activity took 24 s and not
+        0.2. `reals`: the columns that aren't whole numbers or text; quote() writes one so that it is read back as the same."""
+        names = [f"c{i}" for i in range(columns)]
+        each = ", ".join(f"quote({c})" if i in reals else c for i, c in enumerate(names))
+        [(found,)] = self._db().execute(f"WITH r({', '.join(names)}) AS ({query}) "      # nosec B608 (the callers' own)
+                                        f"SELECT json_group_array(json_array({each})) FROM r", params)
+        return [tuple((None if v == "NULL" else float(v)) if i in reals else v for i, v in enumerate(row)) for row in json.loads(found)]
+
     def pairs(self, where=None):
-        """(src, dst, start, end) for every flow, or those `where` (see _where) selects."""
+        """(src, dst, start, end) for every flow, or those `where` (see _where) selects.
+
+        MANY to a row of the database's, for the reason given in _at_once(): with a search running, or two analysts'
+        new filters, a million rows waited for a million turns, which took minutes and not seconds."""
         sql, params = _where(where)
-        query = f"SELECT f.src, f.dst, f.start_ts, f.end_ts FROM flow AS f WHERE {sql}"   # nosec B608 (_where)
-        return self._db().execute(query, params)
+        rows = self._db().execute(
+            "SELECT group_concat(f.src), group_concat(f.dst), group_concat(quote(f.start_ts)), group_concat(quote(f.end_ts)) "  # nosec B608 (_where)
+            f"FROM flow AS f WHERE {sql} GROUP BY f.rowid / {MANY}", params)
+        for src, dst, starts, ends in rows:
+            yield from zip(src.split(","), dst.split(","), map(float, starts.split(",")), map(float, ends.split(",")))
 
     def beacons(self, lo, hi, min_connections, min_score):
         """The scored groups (beacons.py) with at least `min_connections` flows and a score of at
         least `min_score`, active within [lo, hi], best first: (src, dst, dport, proto, flows,
         first start, last start, interval, jitter, size jitter, score)."""
-        return self._db().execute(
+        return self._at_once(
             "SELECT src, dst, dport, proto, connections, first_ts, last_ts, interval, jitter, size_jitter, score "
             "FROM beacon WHERE connections >= ? AND score >= ? AND last_ts >= ? AND first_ts <= ? "
             "ORDER BY score DESC, connections DESC, src, dst, dport",
-            (min_connections, min_score, max(lo, -_FAR), min(hi, _FAR))).fetchall()
+            (min_connections, min_score, max(lo, -_FAR), min(hi, _FAR)), 11, reals=range(5, 11))
 
     def long_connections(self, seconds, lo, hi, where):
         """Host pairs with flows lasting at least `seconds` that were open in [lo, hi] and pass
@@ -337,7 +360,7 @@ class FlowStore:
 
     def evidence(self):
         """The evidence manifest the case was built from: [(path, size, mtime_ns)], by path."""
-        return self._db().execute("SELECT path, size, mtime_ns FROM evidence ORDER BY path").fetchall()
+        return [(os.fsdecode(path), size, at) for path, size, at in self._db().execute("SELECT path, size, mtime_ns FROM evidence ORDER BY path")]
 
     def unread(self):
         """What of the evidence wasn't read: [unread.NotRead], in the order it was found."""
@@ -389,7 +412,7 @@ class FlowStore:
             sql, params = _where(where)
             host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
             query = _DETAILS.format(host=host_col, peer=peer_col, volume=_VOLUME, where=sql)
-            for peer, *row in self._db().execute(query, (host, json.dumps(list(peers)), hi, lo, *params)):
+            for peer, *row in self._at_once(query, (host, json.dumps(list(peers)), hi, lo, *params), 8, reals=(1, 2)):
                 rows[peer].append(row)
         return {peer: (min(r[0] for r in found), max(r[1] for r in found),
                        sum(r[2] or 0 for r in found) if any(r[2] is not None for r in found) else None,
@@ -402,21 +425,23 @@ class FlowStore:
         sql, params = _where(where)
         host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
         query = _VOLUMES.format(host=host_col, peer=peer_col, volume=_VOLUME, where=sql)
-        return dict(self._db().execute(query, (host, json.dumps(list(peers)), hi, lo, *params)))
+        return dict(self._at_once(query, (host, json.dumps(list(peers)), hi, lo, *params), 2))
 
     def with_accounts(self, host, clients, lo, hi, where=None):
         """Those of `clients` with a flow to `host`, open in [lo, hi], that carries an account (D28)."""
         sql, params = _where(where)
-        return {ip for (ip,) in self._db().execute(_WITH_ACCOUNTS.format(sql), (json.dumps(list(clients)), host, hi, lo, *params))}
+        return {ip for (ip,) in self._at_once(_WITH_ACCOUNTS.format(sql), (json.dumps(list(clients)), host, hi, lo, *params), 1)}
 
     def edge(self, src, dst, intervals, where=None):
         """(count, first start, last start, last end, bytes (None: not known), {dport: count} of
         TCP/UDP flows, sorted protocols) for flows src -> dst that were open in the disjoint intervals [(lo, hi), ...]."""
-        db = self._db()
         sql, params = _where(where)
-        args = (_intervals(intervals), src, dst, *params)
-        summary = db.execute(_EDGE.format(sql), args).fetchone()
-        return (*summary, *_ports_and_protocols(db.execute(_EDGE_DETAILS.format(sql), args)))
+        rows = self._at_once(_EDGE.format(sql), (_intervals(intervals), src, dst, *params), 8, reals=(4, 5, 6))
+        if not rows:
+            return 0, None, None, None, None, {}, []
+        counts, first, last, end, volumes = zip(*(row[3:] for row in rows))
+        known = [v for v in volumes if v is not None]
+        return sum(counts), min(first), max(last), max(end), sum(known) if known else None, *_ports_and_protocols(row[:4] for row in rows)
 
     def edge_accounts(self, src, dst, intervals, where=None):
         """The accounts (D28) on the flows src -> dst that were open in the intervals, sorted."""
@@ -433,7 +458,7 @@ class FlowStore:
     def count(self, src, dst, intervals, where=None):
         """How many flows src -> dst were open in the intervals."""
         sql, params = _where(where)
-        return self._db().execute(_EDGE.format(sql), (_intervals(intervals), src, dst, *params)).fetchone()[0]
+        return self._db().execute(_EDGE_COUNT.format(sql), (_intervals(intervals), src, dst, *params)).fetchone()[0]
 
     def flows(self, src, dst, lo, hi, offset, limit, where=None, within=None):
         """One page of the flows src -> dst that were open in [lo, hi] (and, if given, in the
@@ -447,21 +472,23 @@ class FlowStore:
         `origin`}, of those open in the intervals; what is outside [lo, hi] counts as at its ends."""
         sql, params = _where(where)
         out = {}
-        for first, last, n in self._db().execute(
+        for first, last, n in self._at_once(
                 "SELECT CAST((min(max(f.start_ts, ?), ?) - ?) / ? AS INTEGER) AS a, "  # nosec B608 (_where)
                 "CAST((max(min(f.end_ts, ?), ?) - ?) / ? AS INTEGER) AS b, "
                 "count(*) " + _IN_INTERVALS.format(sql) + " GROUP BY a, b",
-                (lo, hi, origin, width, hi, lo, origin, width, _intervals(intervals), src, dst, *params)):
+                (lo, hi, origin, width, hi, lo, origin, width, _intervals(intervals), src, dst, *params), 3):
             for i in range(first, last + 1):
                 out[i] = out.get(i, 0) + n
         return out
 
     def spans(self, src, dst, lo, hi, where=None):
-        """(start, end) of the flows src -> dst that were open in [lo, hi], by start."""
+        """(start, end) of the flows src -> dst that were open in [lo, hi], in any order. In one row, as in pairs()."""
         sql, params = _where(where)
-        return self._db().execute(
-            f"SELECT f.start_ts, f.end_ts FROM flow AS f WHERE f.src = ? AND f.dst = ? AND f.start_ts <= ? "  # nosec B608 (_where)
-            f"AND f.end_ts >= ? AND ({sql}) ORDER BY f.start_ts", (src, dst, hi, lo, *params)).fetchall()
+        starts, ends = self._db().execute(
+            "SELECT group_concat(quote(f.start_ts)), group_concat(quote(f.end_ts)) "  # nosec B608 (_where)
+            f"FROM flow AS f WHERE f.src = ? AND f.dst = ? AND f.start_ts <= ? AND f.end_ts >= ? AND ({sql})",
+            (src, dst, hi, lo, *params)).fetchone()
+        return zip(map(float, starts.split(",")), map(float, ends.split(","))) if starts else ()
 
     def protocols(self, lo, hi, where=None):
         """{protocol: how many flows carry it} of the flows that were open in [lo, hi]."""

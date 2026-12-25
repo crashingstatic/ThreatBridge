@@ -123,11 +123,11 @@ try {
                    [`${A}->${X}`, `${X}->${B}`]);
   assert.equal(await style(`${E}->${A}`, "line-outline-width"), "0px");
   assert.deepEqual(await listed("#compromised-list li"), [
-    [`${B} @ time unknown`, "Remove"],
+    [`${B} @ time unknown`, "Remove", "Note"],
     [`${A} @ 2024-05-01T12:06:40.000Z`, "through 1 marked flow(s)", "Remove"],
     [`${X} @ 2024-05-01T12:06:40.000Z`, "through 1 marked flow(s)", "Remove"]]);
   assert.deepEqual(await listed("#marked-flow-list li"),
-                   [[`${A} → ${X} @ 2024-05-01T12:06:40.000Z`, "tcp 50151 → 445", "Remove"]]);
+                   [[`${A} → ${X} @ 2024-05-01T12:06:40.000Z`, "tcp 50151 → 445", "Remove", "Note"]]);
   p = await at(edge(A, X), "edge");
   await page.mouse.click(p.x, p.y, { button: "right" });
   assert.deepEqual(await menuItems(), [`${A} ↔ ${X}`, "Unmark compromised"]);
@@ -401,7 +401,7 @@ try {
   await accepting(other, /^Unmark /, () => other.click(`#compromised-list li:has-text('${C}') button`));
   await page.waitForFunction(() => document.getElementById("hidden-note").textContent === "2 connection(s) hidden by marks",
                              null, { timeout: 8000 });
-  assert.deepEqual(await listed("#compromised-list li"), [[`${B} @ time unknown`, "Remove"]]);
+  assert.deepEqual(await listed("#compromised-list li"), [[`${B} @ time unknown`, '=1+1, "x"', "Remove", "Note"]]);
   // What the marks hide, answered out of order: with C marked, one connection was hidden, but
   // by the time that is answered C is unmarked again.
   let late = null;
@@ -469,7 +469,7 @@ try {
   await other.waitForSelector(`#compromised-list li >> text=${C} @ time unknown`, { timeout: 8000 });
   await page.waitForTimeout(6000);
   assert.equal(await other.locator(`#compromised-list li >> text=${Y}`).count(), 0);
-  const OWN = [[`${B} @ time unknown`, "Remove"], [`${Y} @ time unknown`, "Remove"]];
+  const OWN = [[`${B} @ time unknown`, '=1+1, "x"', "Remove", "Note"], [`${Y} @ time unknown`, "Remove", "Note"]];
   assert.deepEqual((await listed("#compromised-list li")).sort(), OWN);
   // Sharing says how many marks it replaces, and which go: C's.
   let asked = null;
@@ -585,7 +585,7 @@ try {
   await openFile(page, "v2.json", Object.assign({}, v2, { queries: [...v2.queries, { op: "something new" }] }));
   await waitStatus(/^Opened v2\.json: /);
   await settled();
-  assert.deepEqual(await listed("#marked-flow-list li"), [[`${A} → ${X} @ ${T1}`, "tcp 50151 → 445", "Remove"]]);
+  assert.deepEqual(await listed("#marked-flow-list li"), [[`${A} → ${X} @ ${T1}`, "tcp 50151 → 445", "Remove", "Note"]]);
   assert.deepEqual(await listed("#filter-list li"), [["SMB", "×"]]);
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 6 of 6 queries/);             // a query it doesn't know does nothing

@@ -25,7 +25,7 @@ from .jsonstore import StoreError
 from .local import MIN_TOKEN, LocalAccess, install as install_local
 from .model import SourceError
 from .progress import ask_to_skip, ask_to_wait
-from .query import (DIRECTIONS, ORDERS, ValidationError, clip, default_time, fmt_time, is_domain, parse_direction,
+from .query import (DIRECTIONS, LAST, ORDERS, ValidationError, clip, default_time, fmt_time, is_domain, parse_direction,
                     parse_es_id, parse_exclude, parse_ip, parse_network, parse_order, parse_time, parse_time_side,
                     parse_window, soc_host_query, soc_pivot_query, soc_url, time_range)
 from .sessions import Conflict, NotFound, SessionStore
@@ -558,7 +558,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         count = int((hi - origin) // width) + 1
         found = backend.activity(edges, origin, width, count, scope_arg())
         return found_so_far(start=fmt_time(datetime.fromtimestamp(origin, timezone.utc)),
-                            end=fmt_time(datetime.fromtimestamp(origin + count * width, timezone.utc)), seconds=width,
+                            end=fmt_time(datetime.fromtimestamp(min(origin + count * width, int(LAST.timestamp())), timezone.utc)), seconds=width,
                             connections=[{"source": e[0], "target": e[1], "active": [[i, n] for i, n in sorted(active.items())]}
                                          for e, active in zip(edges, found)])
 

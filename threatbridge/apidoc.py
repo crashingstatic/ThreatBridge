@@ -541,6 +541,7 @@ class LineNode(Shape):
 class LineEdge(Edge):
     """A host pair's flows that fit the line."""
     role: Literal["selected", "up", "down"]
+    within: list[tuple[Time, Time]] = Field(description="when they fit, to list them (POST /api/flows)")
     accounts: list[str] = Field(None, description="case backend with Windows events: the accounts on those flows (D28)")
 
 
@@ -948,6 +949,7 @@ class Changes(Shape):
 
 
 class Position(Shape):
+    """In pixels. Over 1,000,000 from 0, it counts as none."""
     x: float
     y: float
 
@@ -983,6 +985,7 @@ class MapEdge(Shape):
     """A connection, as drawn."""
     partial: bool = Field(None, description=(
         "whether it counts only the flows of a path or a threat line, not every one open from open_from to open_to"))
+    within: list[tuple[str, str]] = Field(None, description="of a threat line's: when they fit it, if at several times")
     source: str
     target: str
     direction: Direction = None
@@ -1312,8 +1315,8 @@ ENDPOINTS = {
             "limits.connection_flows of a connection (offset + limit past that is a 400); narrow the time "
             "range for later ones."),
         post_extra={"within": (list[tuple[str, str]], Field(None, description=(
-            "intervals [from, to] from POST /api/suspect (up to limits.within), to list only a kept "
-            "connection's marked and suspect flows (case backend)")))}),
+            "intervals [from, to] from POST /api/suspect or /api/threatline (up to limits.within), to list only a kept "
+            "connection's marked and suspect flows, or a threat line's (case backend)")))}),
     "api_edge": Endpoint(
         "One connection, as it would be drawn", EdgeAlone, EdgeQuery, errors=(400, 500, 502), description=(
             "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and "

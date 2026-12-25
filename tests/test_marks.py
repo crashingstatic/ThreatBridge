@@ -1,6 +1,7 @@
 """Marks (D15), filters in queries (D17), suspect connections (D16) and exports, through the
 stores, the backends and the HTTP API."""
 import json
+import random
 import re
 from collections import Counter
 from dataclasses import replace
@@ -15,6 +16,7 @@ from threatbridge.analysis import Mark
 from threatbridge import backends
 from threatbridge import compromised as comp
 from threatbridge import filters
+from threatbridge import store as store_module
 from threatbridge.app import create_app
 from threatbridge.backends import (CaseBackend, DemoBackend, ElasticBackend, Scope, es_scope, host_rows,
                                    marked_flow_rows)
@@ -408,6 +410,28 @@ def test_filtered_graphs_are_kept_and_rebuilt_when_marked_flows_change():
     assert backend._view(smb)[0] is not g1                                     # dropped, oldest first
 
 
+@pytest.mark.parametrize("many", [1, 7, 5000])
+def test_every_flow_is_read_with_its_own_times(tmp_path, monkeypatch, many):
+    """Many come in one row of the database's, as text (FlowStore.pairs)."""
+    monkeypatch.setattr(store_module, "MANY", many)
+    rng, hosts = random.Random(many), ["10.0.0.1", "2001:db8::1", "::ffff:192.0.2.1", "192.0.2.255"]
+    times = [0.0, 1e-6, 0.1 + 0.2, 1714564800.123456, 253402300799.99997] + [rng.random() * 10 ** rng.randrange(-6, 11) for _ in range(500)]
+    flows = [replace(flow(*rng.sample(hosts, 2), t), end=t + rng.random(), state=rng.choice(["", "", "refused"])) for t in times]
+    store = FlowStore(str(tmp_path / "case.db"))
+    store.write(flows, {}, [])
+    is_open = [(f.src, f.dst, f.start, f.end) for f in flows if not f.state]
+    assert sorted(store.pairs()) == sorted(is_open)
+    dns = filters.to_sql(filters.parse("dport 1").core, "f.")
+    assert list(store.pairs(dns)) == []
+    a, b = hosts[:2]
+    between = sorted((s, e) for x, y, s, e in is_open if (x, y) == (a, b) and s <= 1e9 and e >= 10)
+    assert sorted(store.spans(a, b, 10, 1e9)) == between and len(between) > 5
+    summary = (len(between), between[0][0], between[-1][0], max(e for _, e in between), 120 * len(between), {445: len(between)}, ["smb"])
+    assert store.edge(a, b, [(10, 1e9)]) == summary
+    assert store.details(a, "out", [b], 10, 1e9) == {b: (*summary[1:3], *summary[4:])} and store.volumes(a, "out", [b], 10, 1e9) == {b: summary[4]}
+    assert store.edge(a, b, [(-5, -1)]) == (0, None, None, None, None, {}, []) and store.volumes(a, "out", [], 10, 1e9) == {}
+
+
 def test_the_store_queries_take_a_filter(tmp_path):
     store = FlowStore(str(tmp_path / "case.db"))
     store.write([flow(A, Y, T, 53, "dns", proto="udp"), flow(A, Y, T, 80, "http", sport=50001),
@@ -417,8 +441,8 @@ def test_the_store_queries_take_a_filter(tmp_path):
     span = [(T - 1, T + 100)]
     assert store.count(A, Y, span) == 3 and store.count(A, Y, span, http) == 1
     assert [f.service for f in store.edge_flows(A, Y, span, http)] == ["http"]
-    assert store.spans(A, Y, T - 1, T + 100) == [(T, T + 1), (T, T + 1), (T + 60, T + 61)]
-    assert store.spans(A, Y, T - 1, T + 100, http) == [(T, T + 1)]
+    assert sorted(store.spans(A, Y, T - 1, T + 100)) == [(T, T + 1), (T, T + 1), (T + 60, T + 61)]
+    assert list(store.spans(A, Y, T - 1, T + 100, http)) == [(T, T + 1)] and list(store.spans(A, Y, T + 200, T + 300)) == []
     assert store.flow_at(A, Y, T).service == "dns" and store.flow_at(A, Y, T, http).service == "http"
     # Limited to intervals, one of which touches the range only at its start.
     assert [f.start for f in store.flows(A, Y, T + 60, T + 100, 0, 50, None, [(T, T + 60)])] == [T + 60]
@@ -724,6 +748,9 @@ def test_marked_flows_exported_with_what_the_backend_knows_of_them():
          "protocols": [], "packets": None, "bytes": None, "bytes_sent": None, "bytes_received": None,
          "community_id": community_id(A, X, "tcp", 50000, 445),
          "accounts": [], "status": "marked"}]
+    # A record may say it lasted for longer than there are times.
+    [row] = marked_flow_rows(FlowLists({(A, X): [dict(row, duration=1e18)]}), drawn, [ax], 1)
+    assert (row["end"], row["bytes"]) == ("9999-12-31T23:59:59.999Z", 120)
 
 
 def test_elasticsearch_exports_marked_hosts_and_flows(monkeypatch):

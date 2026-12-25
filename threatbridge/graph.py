@@ -20,16 +20,23 @@ from .work import check
 INF = float("inf")
 
 
-def build_graph(flows):
-    """flows: (src, dst, start, end) of each."""
+def build_graph(flows, like=None):
+    """flows: (src, dst, start, end) of each. An edge that `like`, another graph, has with the same times is used in
+    both: most pairs' flows all pass a filter, and the edges are most of a graph's memory."""
     starts, ends = defaultdict(lambda: array("d")), defaultdict(lambda: array("d"))
     for src, dst, start, end in flows:
         starts[(src, dst)].append(start)
         ends[(src, dst)].append(end if end > start else start)
     g = nx.DiGraph()
-    for pair, times in starts.items():
+    g.edge_attr_dict_factory = lambda: edge                    # add_edge() would copy it
+    for pair in list(starts):
         check()
-        g.add_edge(*pair, **_edge(times, ends[pair]))
+        edge = _edge(starts.pop(pair), ends.pop(pair))
+        known = like.get_edge_data(*pair) if like is not None else None
+        if known and known["starts"] == edge["starts"] and known["paired"] == edge["paired"]:
+            edge = known
+        g.add_edge(*pair)
+    del g.edge_attr_dict_factory
     return g
 
 

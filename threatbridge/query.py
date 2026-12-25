@@ -51,8 +51,11 @@ def parse_window(value):
         raise ValidationError(f"window {value!r} is too large")
 
 
+FIRST, LAST = datetime(1970, 1, 1, tzinfo=timezone.utc), datetime(9999, 12, 31, 23, 59, 59, 999000, timezone.utc)     # any time is within
+
+
 def parse_time(value):
-    """Parse an ISO-8601 timestamp or epoch (s/ms). Empty means now. Returns aware UTC."""
+    """Parse an ISO-8601 timestamp or epoch (s/ms), from 1970 on. Empty means now. Returns aware UTC."""
     value = "" if value is None else str(value).strip()
     if not value:
         return datetime.now(timezone.utc)
@@ -68,7 +71,13 @@ def parse_time(value):
         raise ValidationError(f"invalid timestamp: {value!r}")
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+    try:
+        dt = dt.astimezone(timezone.utc)
+    except OverflowError:                              # the year 0, or 10000, in UTC
+        dt = datetime.min.replace(tzinfo=timezone.utc)
+    if dt < FIRST:
+        raise ValidationError(f"times are from 1970 to 9999, not {value!r}")
+    return dt
 
 
 def fmt_time(dt):
@@ -96,8 +105,8 @@ def time_range(anchor, direction, window, time=None, last=None):
     `anchor` is the first; `last` the last, if the map reached the host more than once."""
     last = max(anchor, last or anchor)
     if (time or default_time(direction)) == "before":
-        return anchor - window, last
-    return anchor, last + window
+        return (anchor - window if anchor - FIRST > window else FIRST), last
+    return anchor, (last + window if LAST - last > window else LAST)
 
 
 def clip(start, end, bounds):
@@ -173,9 +182,6 @@ def parse_exclude(value):
     if name.startswith("*.") and "." not in name[2:]:
         raise ValidationError("a wildcard needs at least two labels, e.g. *.example.com")
     return name
-
-
-_EVER = (datetime(1970, 1, 1, tzinfo=timezone.utc), datetime(9999, 12, 31, tzinfo=timezone.utc))
 
 
 def is_domain(entry):
@@ -360,7 +366,7 @@ def es_nothing_body(cfg, ip, direction, start, end, exclude, scope=None):
                 "aggs": {"peers": {"cardinality": {"field": peer_fields(cfg, way)[1]}}}}
     aggs = {"seen": {"filter": {"match_all": {}}, "aggs": span},
             "hidden": peers(direction, [], None), "other_way": peers(other, exclude, scope),
-            "this_way": {"filter": es_filter(cfg, ip, direction, *_EVER, exclude, scope=scope), "aggs": span}}
+            "this_way": {"filter": es_filter(cfg, ip, direction, FIRST, LAST, exclude, scope=scope), "aggs": span}}
     if cfg.f_conn_state:
         aggs["stopped"] = peers(direction, [], Clause(refused_records(cfg), True))
     return _aggs_only({"bool": {

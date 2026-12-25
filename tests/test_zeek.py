@@ -134,6 +134,14 @@ def test_dns_log_answers(tmp_path):
     found = {}
     zeek.dns_answers(str(j), found, {})
     assert found == {"a.example": {"10.0.0.80": [t1, t1]}}
+    # More names and addresses than a real answer has: every name would have every address.
+    record = {"ts": t1, "uid": "Cq", "id.orig_h": "10.0.0.5", "query": "a.example", "rcode_name": "NOERROR"}
+    names, ips = [f"n{i}.example" for i in range(99)], [f"10.0.{i >> 8}.{i & 255}" for i in range(101)]
+    for answers, added in ((names + ips[:100], 100), (names + ips, 0), (names + ["one.more"] + ips[:1], 0)):
+        found, left = {}, {}
+        j.write_text(json.dumps({**record, "answers": answers}) + "\n")
+        zeek.dns_answers(str(j), found, left)
+        assert (len(found), left) == (added, {} if added else {"DNS answer(s) with too many names and addresses": 1})
 
 
 def test_which_files_are_zeek_logs(tmp_path, caplog):

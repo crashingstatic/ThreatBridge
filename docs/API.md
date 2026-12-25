@@ -14,6 +14,10 @@ what a schema can't say.
 
 ## Changes
 
+- **Smaller faults (D59).** The connections of `/api/threatline` have `within`, the intervals in which their flows fit the line, for
+  `POST /api/flows` as those of `/api/suspect`; the map document may keep it. Every time sent is from 1970 to 9999, and a mark's from
+  1970 to 2100: any other is a 400. In filters, `TCP` and `UDP` are words, `proto 6` is `proto tcp`, and `!=` fails on a missing value,
+  as documented. Part of version 2, which has not been released.
 - **What an answer lacks (D58).** The answers of `/api/neighbors`, `/api/flows`, `/api/edge`, `/api/edges`, `/api/activity` and
   `/api/protocols` have `incomplete`: texts, one for each reason why Security Onion's records were searched only in part; empty when they
   were searched whole, and with the other backends. Peers and connections have `sensors`, and flows `sensor` (Security Onion). With
@@ -140,7 +144,7 @@ what a schema can't say.
 - **Fields.** Every answer has exactly the fields its schema lists, those marked required always.
 - **Times** in answers are ISO-8601 UTC with milliseconds, e.g. `2024-05-01T12:00:00.000Z`. Times
   you send may also carry an offset (`+02:00`, converted to UTC), no zone (taken as UTC), or be
-  epoch seconds or milliseconds (10 to 13 digits).
+  epoch seconds or milliseconds (10 to 13 digits). They are from 1970 to 9999, a mark's from 1970 to 2100.
 - **Windows** (`window`) are a number and a unit: `30m`, `24h`, `7d`, `2w` (`s`, `m`, `h`, `d`,
   `w`), at most `max_window` (`TB_MAX_WINDOW`, default `30d`). Default: `default_window`
   (`TB_WINDOW`, `24h`).
@@ -246,7 +250,7 @@ term        = "(" , disjunction , ")" | comparison | flag | protocol ;
 flag        = "beacon" | "long" | "refused" | "denied" ;
 comparison  = field , [ "==" | "!=" | "<" | ">" | "<=" | ">=" ] , value ;   (* none: == *)
 value       = number | number , "-" , number | address | transport | time ;
-protocol    = a name in "protocols", or another Zeek service in capitals ;
+protocol    = "TCP" | "UDP" | a name in "protocols", or another Zeek service in capitals ;
 ```
 
 ## Marks and suspect connections

@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 6 are done; batch 7 (item 64) is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 6 are done, and items 64 to 68 of batch 7; item 69 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -482,11 +482,11 @@ times (`query.py:245`); two sensors count a connection twice.
 
 | Item | What | Size |
 |---|---|---|
-| 64 | **Filters.** Duration comparisons fail on rounding (274 of 300 flows; `filters.py:475`). The words `TCP` and `UDP`, and `proto 6`, match nothing. `!=` passes when the value is missing, though the documents say it fails. | small |
-| 65 | **Times.** A mark in the year 900 is accepted, then dropped. Millisecond times gave more rows than the count in 34 of 8,093 cases. Extreme times give an HTML error page. A map file with a position of 1e300 freezes the tab. | medium |
-| 66 | **Formulas.** *Copy* on a timeline puts account names from the evidence into a spreadsheet as formulas (`static/app.js:1602`). The CSV export is already safe. | small |
-| 67 | **Notes on marks** exist in the API but not in the map (*from the last review, not run again*). | small |
-| 68 | **Slow readers.** Large DHCP files and long CNAME chains take time that grows with the square of their size. | small |
+| 64 — done | **Filters.** Duration comparisons fail on rounding (274 of 300 flows; `filters.py:475`). The words `TCP` and `UDP`, and `proto 6`, match nothing. `!=` passes when the value is missing, though the documents say it fails. *Done (D59, D17):* words and numbers for transports, durations in whole microseconds, `!=` fails on a missing value. | small |
+| 65 — done | **Times.** A mark in the year 900 is accepted, then dropped. Millisecond times gave more rows than the count in 34 of 8,093 cases. Extreme times give an HTML error page. A map file with a position of 1e300 freezes the tab. *Done (D59):* counts follow the times told, times from 1970 to 9999 (marks 2100), and a place over 1,000,000 pixels out is none. No HTML error page is left: every endpoint is tested with 21 odd times. | medium |
+| 66 — done | **Formulas.** *Copy* on a timeline puts account names from the evidence into a spreadsheet as formulas (`static/app.js:1602`). The CSV export is already safe. *Done (D59).* | small |
+| 67 — done | **Notes on marks** exist in the API but not in the map (*from the last review, not run again*). *Done (D59):* a note with a mark, and *Note* beside each. | small |
+| 68 — done | **Slow readers.** Large DHCP files and long CNAME chains take time that grows with the square of their size. *Done (D59):* six inputs, two of them new: one DNS packet that took 3 s and one that put 364,000 entries in memory. | small |
 | 69 | **Documents that aren't true.** `README.md`: line 107 (forged DNS), the 93.9% mutation figure (it predates the beacon, DHCP, logon and Zeek code), "every push" (CI runs on pull requests and `master`). D31's 120 s. `RESULTS.md` and D35: the case reader does read Zeek logs. `PILOT.md` leaves out Zeek's connection and DNS logs. EVA-2 is *Done* but was never run on the full data. Security Onion rows are *Done* but unverified. No manual test has a recorded result. Requirements are missing for hostile evidence and for several analysts at once. | medium |
 | 70 | **Memory and CI.** Each filter keeps its own graph, 198 to 697 MB after four (*from the last review, not run again*). CI doesn't test Python 3.13. | medium |
 | 71 | **Small map faults.** (Changing the time range left the old beacon list: done with 31.) "Held by" lists one holding twice. A time typed without a zone asks a needless question outside UTC. If the browser suppresses questions, *Map* does nothing and says nothing. A search for a /8 can draw 9,967 connections (*reported*). | small |

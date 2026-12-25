@@ -30,7 +30,7 @@ from collections import namedtuple
 
 from .files import File, lines, text as as_text
 from .unread import Unreadable
-from .values import epoch, port
+from .values import epoch, from_json, port
 
 MAGIC = b"ElfFile\0"
 EVENTS = (4624, 4648, 4768, 4769)
@@ -184,7 +184,7 @@ def records(path, left):
             if not line:
                 continue
             try:
-                rec = json.loads(line)
+                rec = from_json(line)
             except (ValueError, RecursionError):
                 rec = None
             if isinstance(rec, dict):

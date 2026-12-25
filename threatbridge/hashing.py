@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 
 from .query import fmt_time
+from .sources.values import as_name
 
 CHUNK = 1 << 20
 SAMPLE = 64 << 20        # bytes read and hashed to estimate how long the rest takes
@@ -111,7 +112,7 @@ class Hashing:
                     state = "missing"
                 else:
                     state = "unchanged" if now == (size, mtime) else "changed"
-                files.append({"path": path, "size": now[0] if now else size,
+                files.append({"path": as_name(path), "size": now[0] if now else size,
                               "modified": _time(now[1] if now else mtime), "sha256": self.digests.get(path),
                               "state": state})
             hashed, elapsed = min(self.hashed, self.total), time.monotonic() - self.started

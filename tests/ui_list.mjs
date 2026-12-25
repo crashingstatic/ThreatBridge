@@ -7,7 +7,7 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_list.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, finish, launch, inPage } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clickMap, finish, keepMap, launch, openFile, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -388,6 +388,41 @@ try {
   assert.equal(await height("strip"), 94);
   assert.equal((await rows())[0][3].length, 1);                              // asked for once it is open
   assert.ok(await allInView(), "in view once open again");
+
+  // 11. A connection of a threat line that fits it at two times: only the flows then are counted, listed and drawn, also
+  //     once the map is saved and opened. (The line's answer is made up, the flows are the case's: every ten seconds.)
+  {
+    const at2 = ["2024-05-01T12:50:00.000Z", "2024-05-01T13:09:00.000Z"], twice = "10.0.1.1->10.0.1.2";
+    await page.route("**/api/threatline?*", async (route) => {
+      const response = await route.fetch(), r = await response.json();
+      r.nodes.push(...["10.0.1.1", "10.0.1.2"].map((id) => ({ id, role: "down", time: at2[0], hops: 1 })));
+      r.edges.push({ source: "10.0.1.1", target: "10.0.1.2", role: "down", count: 2, bytes: 160, first_seen: at2[0], last_seen: at2[1], open_from: at2[0],
+                     open_to: "2024-05-01T13:09:00.001Z", ports: [8443], protocols: [], sensors: [], within: at2.map((t) => [t, t.replace("0Z", "1Z")]) });
+      await route.fulfill({ response, json: r });
+    });
+    await click(edge("10.0.0.5->10.0.0.9"), "edge");
+    await waitStatus(/^Threat line through 10\.0\.0\.5 → 10\.0\.0\.9/);
+    await page.click("button.add-line");
+    await page.waitForFunction((id) => window.threatbridge.cy.getElementById(id).nonempty(), twice);
+    await page.unroute("**/api/threatline?*");
+    const only = async () => {
+      await listed();
+      await row(twice).click();
+      await listed();
+      await page.waitForFunction(() => document.querySelectorAll("#flows ol.flows li").length === 2);
+      const cells = (await rows())[(await order()).indexOf(twice)];
+      return [cells[4], cells[3].length, await page.$$eval("#flows ol.flows li", (l) => l.map((x) => x.textContent.slice(11, 19)))];
+    };
+    const drawn = await only();
+    assert.deepEqual(drawn, ["2", 2, ["12:50:00", "13:09:00"]]);
+    const [kept] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
+    const doc = JSON.parse(await readFile(await kept.path(), "utf8"));
+    keepMap("list-line", doc);
+    assert.deepEqual(doc.edges.filter((e) => e.within).map((e) => [e.source, e.partial, e.within.length]), [["10.0.1.1", true, 2]]);
+    await openFile(page, "line.json", doc);
+    await waitStatus(/^Opened line\.json/);
+    assert.deepEqual(await only(), drawn);
+  }
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("Connection list UI test passed");

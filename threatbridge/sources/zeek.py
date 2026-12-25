@@ -15,16 +15,16 @@ rest), else that of a well-known port, as for NetFlow. Refused connections are c
 dns.log: a NOERROR answer maps its query and each name among its answers (the CNAME chain) to
 each address among them, at its time, as a capture's DNS answers do.
 """
-import json
 import logging
 import re
 
 from ..model import Flow
 from .. import protocols
 from .clocks import Starts, ends_of
+from .dnsmessage import too_many
 from .files import lines, text as as_text
 from .unread import Failed, Unread, attempt, size_of
-from .values import LAST_TIME, address, count, epoch, number, port, total
+from .values import LAST_TIME, address, count, epoch, from_json, number, port, shown, total
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ def _json_path(text):
     """Which log a JSON-lines head is ("conn", "dns", "other"), or None if it isn't Zeek's."""
     first = text.lstrip().split("\n", 1)[0]
     try:
-        rec = json.loads(first)
+        rec = from_json(first)
     except (ValueError, RecursionError):
         rec = None
     if isinstance(rec, dict):
@@ -95,7 +95,7 @@ def parsed(log_lines, left):
             continue
         if line.startswith("{"):
             try:
-                rec = json.loads(line)
+                rec = from_json(line)
             except (ValueError, RecursionError):
                 left[UNREADABLE] = left.get(UNREADABLE, 0) + 1
                 continue
@@ -204,6 +204,10 @@ def dns_answers(path, dns, left, shift=None):
         ips = {a for a in map(address, answers) if a}
         names = {_name(query)} | {_name(a) for a in answers if not address(a) and a}
         names.discard("")
+        if too_many(names, ips):
+            reason = "DNS answer(s) with too many names and addresses"
+            left[reason] = left.get(reason, 0) + 1
+            continue
         for name in names:
             known = dns.setdefault(name, {})
             for ip in ips:
@@ -232,7 +236,7 @@ def read_conn(paths, workers, stage, in_order, unread=None, seen=None):
             found, n, left = result
             flows.extend(found)
             refused += n
-            log.info("%s: %d connections", path, len(found))
+            log.info("%s: %d connections", shown(path), len(found))
             unread.parts(path, left)
             if seen is not None:
                 seen[path] = starts

@@ -5813,7 +5813,7 @@
       "$ref": "#/components/schemas/Marks"
      },
      "within": {
-      "description": "intervals [from, to] from POST /api/suspect (up to limits.within), to list only a kept connection's marked and suspect flows (case backend)",
+      "description": "intervals [from, to] from POST /api/suspect or /api/threatline (up to limits.within), to list only a kept connection's marked and suspect flows, or a threat line's (case backend)",
       "items": {
        "maxItems": 2,
        "minItems": 2,
@@ -6649,6 +6649,25 @@
       ],
       "type": "string"
      },
+     "within": {
+      "description": "when they fit, to list them (POST /api/flows)",
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+         "type": "string"
+        },
+        {
+         "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "type": "array"
+     },
      "accounts": {
       "description": "case backend with Windows events: the accounts on those flows (D28)",
       "items": {
@@ -6666,7 +6685,8 @@
      "bytes",
      "ports",
      "protocols",
-     "role"
+     "role",
+     "within"
     ],
     "type": "object"
    },
@@ -7075,6 +7095,23 @@
      "partial": {
       "description": "whether it counts only the flows of a path or a threat line, not every one open from open_from to open_to",
       "type": "boolean"
+     },
+     "within": {
+      "description": "of a threat line's: when they fit it, if at several times",
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "type": "array"
      },
      "source": {
       "type": "string"
@@ -8388,6 +8425,7 @@
    },
    "Position": {
     "additionalProperties": false,
+    "description": "In pixels. Over 1,000,000 from 0, it counts as none.",
     "properties": {
      "x": {
       "type": "number"

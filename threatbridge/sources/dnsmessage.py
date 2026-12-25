@@ -8,10 +8,18 @@ import struct
 _A, _CNAME, _AAAA, _INTERNET = 1, 5, 28, 1
 _RECORD = struct.Struct(">HHIH")       # type, class, time to live, length of what follows
 
+MOST_NAMES = 100      # a response's; resolvers give up on far shorter chains of aliases
+MOST_PAIRS = 10_000   # its names times its addresses, as every name has every address
+
+
+def too_many(names, ips):
+    """Whether a response is one made to waste time and memory."""
+    return len(names) > MOST_NAMES or len(names) * len(ips) > MOST_PAIRS
+
 
 def _name(data, at):
     """(the name at `at`, in lower case and without its last dot; where what follows it begins)."""
-    labels, after, earliest = [], None, at
+    labels, after, earliest, size = [], None, at, 0
     while data[at]:
         n = data[at]
         if n >= 0xc0:                              # the rest is somewhere before
@@ -26,6 +34,9 @@ def _name(data, at):
         # A dot inside a label isn't one between two.
         labels.append(data[at + 1:at + 1 + n].decode("ascii", "replace").replace(".", "\\."))
         at += n + 1
+        size += n + 1
+        if size > 254:                             # with its end, 255 (RFC 1035, 3.1)
+            raise ValueError("a name too long")
     return ".".join(labels).lower(), after or at + 1
 
 

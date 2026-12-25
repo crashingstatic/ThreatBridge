@@ -12,7 +12,7 @@ import dpkt
 import pytest
 
 from evidence import (ACK, FIN, MAC, PSH, RST, SYN, dns_answer, have_nfdump, icmp_echo, ip_bytes, ipfix_biflows,
-                      load, make_nfcapd, tcp, udp, write_bulk_pcap, write_pcap)
+                      load, make_nfcapd, soon, tcp, udp, write_bulk_pcap, write_pcap)
 from threatbridge import model, protocols, sources
 from threatbridge.model import Flow, SourceError, is_group
 from threatbridge.sources import netflow, pcap, workers
@@ -509,6 +509,29 @@ def test_a_dns_answer_made_to_waste_time_is_left_out():
     # A chain no resolver would mind.
     assert record_dns(dns_bytes(*chain[-20:], (name(20), 1, b"\xc0\0\2\7"), question=asked), T, dns)
     assert len(dns) == 21 and dns["0000"] == {"192.0.2.7": [T, T]}
+
+
+def test_a_dns_name_longer_than_one_can_be():
+    """A name of thousands of labels that thousands of records point back to: 3 s for one message."""
+    longest, longer = ((b"\x3f" + b"a" * 63) * 3 + bytes([n]) + b"c" * n + b"\0" for n in (61, 62))
+    assert (len(longest), len(longer)) == (255, 256)
+    for name, reads in ((longest, True), (longer, False), (b"\1a" * 4000 + b"\0", False)):
+        dns = {}
+        with soon():
+            for _ in range(20):
+                assert record_dns(dns_bytes(*[(ASKED, 1, struct.pack(">I", n)) for n in range(4000)], question=name), T, dns) is reads
+        assert len(dns) == reads
+
+
+def test_a_dns_answer_adds_no_more_than_a_real_one():
+    """Every name has every address: 90 aliases and 4,000 addresses, in one message, were 364,000 entries."""
+    def name(n):
+        return b"\x02%02d\0" % n
+    chain = [(name(n), 5, name(n + 1)) for n in range(49)]
+    for addresses, added in ((200, 50), (201, 0)):
+        dns = {}
+        assert record_dns(dns_bytes(*chain, *[(name(49), 1, struct.pack(">I", n)) for n in range(addresses)], question=name(0)), T, dns) is bool(added)
+        assert [len(dns), sum(map(len, dns.values()))] == [added, added * 200]
 
 
 def test_a_dns_answer_cut_short_is_told(tmp_path):

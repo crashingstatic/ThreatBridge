@@ -6,6 +6,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from ..model import SourceError, Stopped
+from .values import as_name, shown
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ class NotRead(NamedTuple):
     reading: bool = False
 
     def __str__(self):
-        return f"{self.file}: " + (self.reason if self.count is None else f"{self.count:,} {self.reason}")
+        return f"{shown(self.file)}: " + (self.reason if self.count is None else f"{self.count:,} {self.reason}")
 
 
 class Unreadable(Exception):
@@ -59,7 +60,7 @@ def attempt(read, path, *args):
         raise
     except Exception as e:                       # one file never stops the case (D39)
         if not isinstance(e, (Unreadable, SourceError, OSError)):
-            log.exception("%s", path)
+            log.exception("%s", shown(path))
         return Failed(why(e))
 
 
@@ -71,7 +72,7 @@ class Unread:
         self.strict, self.quiet, self.reading, self.items = strict, quiet, False, []
 
     def whole(self, path, reason, ask=True):
-        item = NotRead(str(path), reason, None, True, ask, self.reading)
+        item = NotRead(as_name(path), reason, None, True, ask, self.reading)
         if self.strict and ask:
             raise SourceError(str(item))
         if not self.quiet:
@@ -82,7 +83,7 @@ class Unread:
         self.whole(path, error.reason if isinstance(error, Failed) else why(error), ask)
 
     def part(self, path, reason, count=None):
-        item = NotRead(str(path), reason, count, reading=self.reading)
+        item = NotRead(as_name(path), reason, count, reading=self.reading)
         if not self.quiet:
             log.warning("%s", item)
         self.items.append(item)
@@ -102,7 +103,7 @@ def named(items):
     reasons = Counter(i.reason for i in items)
     lines = []
     for reason, n in reasons.most_common(SHOWN):
-        first = next(i.file for i in items if i.reason == reason)
+        first = shown(next(i.file for i in items if i.reason == reason))
         lines.append(f"  {first}: {reason}" if n == 1 else f"  {n:,} files, {first} and others: {reason}")
     if len(reasons) > SHOWN:
         lines.append(f"  and {len(reasons) - SHOWN:,} more")

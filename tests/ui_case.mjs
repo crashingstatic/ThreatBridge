@@ -203,6 +203,24 @@ try {
     "First flow\tLast flow\tGap\tFrom\tTo\tPart\tFlows\tDst ports\tProtocols\tAccounts",
     "2024-05-01T12:00:00.000Z\t2024-05-01T12:00:00.000Z\t\t203.0.113.66\t10.0.0.5\tearlier\t1\t443\tTLS\t"]);
   assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: timeline copied to clipboard");
+  // Names come from the evidence: no cell of a copied timeline is a formula to a spreadsheet, or starts with a
+  // quote, which it would take off first. What the map works out stays as it is shown.
+  const names = ["=HYPERLINK(1)", "\t =1", '"=1+1"', ' "x', "+1", "-1", "@SUM(1)", "＝1", "\r\n=1", "CORP\\a=b"];
+  await page.route("**/api/threatline?*", async (route) => {
+    const response = await route.fetch(), r = await response.json(), one = r.edges.find((e) => e.role === "selected");
+    r.edges = names.map((name) => ({ ...one, accounts: [name] }));
+    await route.fulfill({ response, json: r });
+  });
+  p = await at("edge#10\\.0\\.0\\.5-\\>10\\.0\\.0\\.9", "edge");       // the added hosts moved it
+  await page.mouse.click(p.x, p.y);
+  await page.waitForFunction(() => document.querySelector("#line-timeline summary")?.textContent === "Threat line timeline (10)");
+  await page.unroute("**/api/threatline?*");
+  await page.click("#line-timeline summary");
+  const cells = (await copied("#line-timeline button.copy")).split("\n").slice(1, -1).map((l) => l.split("\t"));
+  assert.deepEqual(cells.map((c) => c[9]), ["'=HYPERLINK(1)", "'  =1", `'"=1+1"`, `' "x`, "'+1", "'-1", "'@SUM(1)", "'＝1", "' =1", "CORP\\a=b"]);
+  assert.deepEqual([cells.map((c) => c[2]), new Set(cells.map((c) => c.length))], [["", ...Array(9).fill("+0 s")], new Set([10])]);
+  await page.mouse.click(p.x, p.y);
+  await page.waitForFunction(() => document.querySelector("#line-timeline summary")?.textContent === "Threat line timeline (3)");
   assert.equal(await page.locator("#flows a, #flows button:has-text('PCAP')").count(), 0);   // no PCAP for case files
   await shot("threat-line");
 
@@ -280,7 +298,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("#path-list li.path").length === 2);
 
   // Unmarking recomputes: no path left.
-  await accepting(page, /^Unmark /, () => page.locator("#compromised-list li", { hasText: "10.0.0.20" }).locator("button").click());
+  await accepting(page, /^Unmark /, () => page.locator("#compromised-list li", { hasText: "10.0.0.20" }).locator("button >> text=Remove").click());
   await page.waitForFunction(() => !document.querySelector("#path-list li.path"));
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".attack").length), 0);
 

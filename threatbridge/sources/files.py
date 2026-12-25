@@ -3,8 +3,13 @@ are decoded from UTF-8 or, as Windows writes many, UTF-16."""
 import io
 import zlib
 
+from .unread import Unreadable
+
 GZIP = b"\x1f\x8b"
 _CHUNK = 1 << 16
+LONGEST = 1 << 20          # characters in a line of a log; the longest real ones have some thousands
+MOST_TEXT = 1 << 28        # characters in a log that is read whole (DHCP's)
+TOO_LONG = f"line(s) of over {LONGEST:,} characters, which no log has"
 
 
 class _Gunzip(io.RawIOBase):
@@ -106,16 +111,28 @@ def text(start):
 
 def lines(path, left):
     """The lines of a log, as text. What was wrong with a compressed one goes in `left` ({reason:
-    count or None})."""
+    count or None}), and so do lines too long to be a log's: some megabytes can hold one of many gigabytes."""
     with File(path) as f:
-        yield from io.TextIOWrapper(f.fh, encoding=encoding(f.fh.peek(4)[:4]), errors="replace", newline="\n")
+        log = io.TextIOWrapper(f.fh, encoding=encoding(f.fh.peek(4)[:4]), errors="replace", newline="\n")
+        while line := log.readline(LONGEST):
+            if len(line) == LONGEST and line[-1] != "\n":
+                left[TOO_LONG] = left.get(TOO_LONG, 0) + 1
+                while line and line[-1] != "\n":
+                    line = log.readline(LONGEST)
+                continue
+            yield line
         if f.problem:
             left[f.problem] = None
 
 
 def read_text(path, left):
     """A whole log as text; `left` as for lines."""
-    return "".join(lines(path, left))
+    out = io.StringIO()
+    for line in lines(path, left):
+        out.write(line)
+        if out.tell() > MOST_TEXT:
+            raise Unreadable(f"holds over {MOST_TEXT:,} characters, more than ThreatBridge reads of such a log")
+    return out.getvalue()
 
 
 def contained(a, b):

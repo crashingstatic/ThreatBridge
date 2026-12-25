@@ -9,8 +9,8 @@ import logging
 import os
 from datetime import datetime, timezone
 
-from .names import shown
 from .query import ValidationError, fmt_time, parse_time
+from .sources.values import shown
 
 log = logging.getLogger("threatbridge")
 FILE = "changes.jsonl"

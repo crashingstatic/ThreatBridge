@@ -18,6 +18,7 @@ from .. import protocols
 from ..model import STATES, TCP_SYN, SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
 from . import clocks
 from .unread import Failed, Unread, attempt, size_of
+from .values import shown
 from .workers import in_order
 
 log = logging.getLogger(__name__)
@@ -267,7 +268,7 @@ def records_of(paths, workers=1, stage=None, unread=None):
         else:
             found, left = result
             records.extend(found)
-            log.info("%s: %d records", path, len(found))
+            log.info("%s: %d records", shown(path), len(found))
             unread.parts(path, left)
         stage(size_of(path), f"file {i} of {len(files)}, {len(records):,} records")
     return records

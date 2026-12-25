@@ -142,6 +142,11 @@ main { display: flex; flex: 1; min-height: 300px; }
   border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .entries button { padding: 1px 8px; flex-shrink: 0; }
 .entries .resolved { display: block; color: var(--muted); font-size: 11px; }
+.entries .note, ol.flows .note { display: block; font-size: 12px; white-space: pre-wrap; }
+.entries .buttons { display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
+.entries .noting { flex-wrap: wrap; }
+.entries .noting > span { flex: 1; }
+.note-form { width: 100%; }
 .entries li.path { cursor: pointer; display: block; padding: 0; word-break: normal; }
 .entries li.path > div { padding: 3px 0; }
 .entries li.path:hover { background: var(--hover); }
@@ -151,7 +156,7 @@ main { display: flex; flex: 1; min-height: 300px; }
 .entries li.more { border-bottom: 0; }
 .entries li.pair { color: var(--muted); font-size: 12px; padding-top: 8px; }
 .route-form { display: grid; grid-template-columns: 1fr 1fr; }
-.route-form button, .mark-form input:first-child { grid-column: span 2; }
+.route-form button, .mark-form input:first-child, .mark-form #compromised-note { grid-column: span 2; }
 #route-summary { margin: 8px 0 0; }
 #flows { margin-top: 14px; }
 #flows h3 { font-size: 12px; margin: 0 0 6px; color: var(--muted); font-weight: 600; }

@@ -6,6 +6,7 @@ import socket
 import struct
 import subprocess
 import time
+from contextlib import contextmanager
 
 import dpkt
 
@@ -288,3 +289,18 @@ def dhcp_message(msgtype, mac, yiaddr="0.0.0.0", ciaddr="0.0.0.0", lease=None, h
     if hostname:
         opts += bytes([12, len(hostname)]) + hostname.encode()
     return head + b"\x63\x82\x53\x63" + opts + b"\xff"
+
+
+@contextmanager
+def soon(seconds=8):
+    """Fails if what is done in it takes longer: work that grows with the square of its input, on so much of it,
+    takes a minute; work that grows with its input takes a fraction of a second."""
+    def late(*_):
+        raise AssertionError(f"not done in {seconds} s")
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)

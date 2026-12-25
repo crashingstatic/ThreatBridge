@@ -10,7 +10,7 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_actions.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, exclude, finish, keepMap, launch, openFile, unexclude, inPage } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clearMarks, clickMap, exclude, finish, keepMap, launch, openFile, unexclude, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -475,12 +475,14 @@ try {
       { start: "2024-05-01T12:50:00.000Z", proto: "icmp", sport: null, dport: null, duration: null,
         packets: 1234, bytes: 3410, protocols: ["icmp"] },
       { start: "2024-05-01T12:51:00.000Z", proto: null, sport: null, dport: null, duration: 0.5,
-        packets: null, bytes: null, protocols: ["smb", "ntlm"] }] } }));
+        packets: null, bytes: null, protocols: ["smb", "ntlm"] },
+      { start: "2024-05-01T12:52:00.000Z", proto: "tcp", sport: 5, dport: 6, duration: 0.000412,
+        packets: null, bytes: null, protocols: ["smb"] }] } }));
   p = await at(edge("10.0.1.1", "10.0.1.2"), "edge");
   await page.mouse.click(p.x, p.y, { button: "right" });
-  await page.waitForFunction(() => document.querySelector("#flows .pager span")?.textContent === "1–2 of 100,071");
+  await page.waitForFunction(() => document.querySelector("#flows .pager span")?.textContent === "1–3 of 100,071");
   assert.deepEqual(await page.$$eval("#flows ol.flows li small", (l) => l.map((x) => x.textContent)),
-                   ["ICMP · icmp · 1,234 pkts · 3,410 B", "SMB/NTLM · ? · 0.500 s"]);
+                   ["ICMP · icmp · 1,234 pkts · 3,410 B", "SMB/NTLM · ? · 0.500 s", "SMB · tcp 5 → 6 · 0.000412 s"]);
   await page.unroute("**/api/flows?*");
 
   // 8c. Hops are time-chained. Going forward, 10.0.0.9's DNS query at 11:40 came before it
@@ -898,6 +900,22 @@ try {
     return [e.id(), e.data("count"), e.data("ports"), e.data("direction"), e.data("label"), e.data("protocols"),
             cy.getElementById("10.0.0.1").position(), cy.getElementById("10.0.0.2").position()];
   }), ["10.0.0.1->10.0.0.2", 0, [80], "out", "0 · 80", ["quic"], { x: 1, y: 2 }, { x: 1, y: 112 }]);
+  // A place or a view further out than any map reaches is none: finding room beside such a host froze the page.
+  const distant = { version: 1, view: { zoom: 1, pan: { x: 0, y: -1000001 } }, edges: [{ source: "10.0.0.1", target: "10.0.0.2", count: 1 },
+                                                                                  { source: "10.0.0.3", target: "10.0.0.4", count: 1 }],
+                nodes: [{ id: "10.0.0.1", position: { x: 1e300, y: 0 } }, { id: "10.0.0.2" }, { id: "10.0.0.3", position: { x: 1000, y: -1000000 } },
+                        { id: "10.0.0.4", position: { x: 0, y: 1000000.5 } }] };
+  await openFile(page, "far.json", distant);
+  await waitStatus(/^Opened far\.json: 4 host\(s\), 2 connection\(s\)$/);
+  await settled();
+  assert.deepEqual(await cyEval(() => {
+    const cy = window.threatbridge.cy, at = (i) => cy.getElementById(`10.0.0.${i}`).position(), near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 1000;
+    return [at(3), near(at(1), at(2)), near(at(3), at(4)), cy.nodes().every((n) => Math.abs(n.position("x")) < 2e6), cy.pan("y") !== -1000001];
+  }), [{ x: 1000, y: -1000000 }, true, true, true, true]);
+  await openFile(page, "odd.json", { version: 1, nodes: [{ id: "10.0.0.1" }, { id: "10.0.0.2" }],
+                                     edges: [{ source: "10.0.0.1", target: "10.0.0.2", protocols: ["quic"] }] });
+  await waitStatus(/^Opened odd\.json: 2 host/);
+  await settled();
   // A protocol ThreatBridge has no name for is shown as it came, in capitals.
   await page.waitForFunction(() => document.querySelector("#protocol option:nth-child(2)")?.value === "quic");
   assert.equal(await page.textContent("#protocol option:nth-child(2)"), "QUIC");
@@ -1443,7 +1461,7 @@ try {
   const mark = (method, ip) => page.request[method](`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip } });
   for (const ip of ["10.0.1.1", "10.0.1.7"]) await mark("post", ip);
   await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 2);
-  await page.locator("#compromised-list li:has-text('10.0.1.7') button").focus();
+  await page.locator("#compromised-list li:has-text('10.0.1.7') button >> text=Remove").focus();
   await mark("post", "10.0.1.2");
   await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 3);
   assert.equal(await active(), "Remove 10.0.1.7 @ time unknown");
@@ -1454,6 +1472,130 @@ try {
   assert.match(await left(1), /^Remove 10\.0\.1\.[12] @/);
   await accepting(page, /^Unmark /, () => page.keyboard.press("Enter"));
   assert.equal(await left(0), "Host to mark compromised");
+
+  // 13g. Notes on marks: written with the mark or in its entry, of hosts and of flows. Another note goes only
+  // after a question, what is being typed outlives another analyst's change, and an opened map keeps its own.
+  {
+    const entry = (ip) => page.locator(`#compromised-list li:has-text('${ip} ')`), box = page.locator("#compromised-section .note-form input");
+    const noted = async () => Object.fromEntries((await (await page.request.get(`${BASE}/api/compromised`)).json()).marked.map((h) => [h.ip, [h.time, h.note]]));
+    const asked = [], no = (d) => { asked.push(d.message()); return d.dismiss(); }, yes = (d) => { asked.push(d.message()); return d.accept(); };
+    const at9 = "2024-05-01T09:00:00.000Z";
+    const byForm = async (ip, time, note) => {
+      for (const [id, v] of [["ip", ip], ["time", time], ["since", ""], ["note", note]]) await page.fill(`#compromised-${id}`, v);
+      await page.click("#compromised-form button");
+    };
+    await byForm("10.0.1.1", at9, "EDR alert 42");
+    await waitStatus(/^Marked 10\.0\.1\.1 compromised at /);
+    assert.deepEqual([await entry("10.0.1.1").locator(".note").textContent(), await page.inputValue("#compromised-note")], ["EDR alert 42", ""]);
+    assert.deepEqual(await noted(), { "10.0.1.1": [at9, "EDR alert 42"] });
+    // Escape leaves it as it was. The place it was opened from has the keyboard again.
+    await entry("10.0.1.1").locator("button >> text=Note").focus();
+    await page.keyboard.press("Enter");
+    assert.deepEqual([await active(), await box.inputValue(), await box.getAttribute("maxlength"), await page.getAttribute("#compromised-note", "maxlength")],
+                     ["Note on 10.0.1.1", "EDR alert 42", "500", "500"]);
+    await box.fill("lost");
+    await page.keyboard.press("Escape");
+    assert.deepEqual([await active(), await box.count(), await entry("10.0.1.1").locator(".note").textContent()], ["Note on 10.0.1.1", 0, "EDR alert 42"]);
+    // Another analyst marks a host meanwhile: what is typed stays, and so does the caret.
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("End");
+    await page.keyboard.type(", isolated");
+    for (let i = 0; i < 3; i += 1) await page.keyboard.press("ArrowLeft");
+    await mark("post", "10.0.1.2");
+    await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 2);
+    await page.keyboard.type("*");
+    assert.deepEqual([await box.inputValue(), await active()], ["EDR alert 42, isola*ted", "Note on 10.0.1.1"]);
+    answer(no);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    assert.deepEqual([await box.inputValue(), (await noted())["10.0.1.1"]], ["EDR alert 42, isola*ted", [at9, "EDR alert 42"]]);
+    answer(yes);
+    await page.keyboard.press("Enter");
+    await waitStatus(/^Saved the note on 10\.0\.1\.1$/);
+    assert.deepEqual([asked, await active(), (await noted())["10.0.1.1"]], [Array(2).fill("Replace the note on 10.0.1.1 for everyone: “EDR alert 42”?"),
+                     "Note on 10.0.1.1", [at9, "EDR alert 42, isola*ted"]]);
+    // The first note of a mark takes nobody's away; the same note again changes nothing.
+    await entry("10.0.1.2").locator("button >> text=Note").click();
+    await box.fill("seen by the firewall");
+    await page.click(".note-form button");
+    await waitStatus(/^Saved the note on 10\.0\.1\.2$/);
+    await entry("10.0.1.2").locator("button >> text=Note").click();
+    await page.keyboard.press("Enter");
+    await box.waitFor({ state: "detached" });
+    // Marked again from the form with another note, or without one.
+    asked.length = 0;
+    answer(no);
+    await byForm("10.0.1.2", "", "DNS tunnel");
+    await page.waitForTimeout(200);
+    answer(yes);
+    await byForm("10.0.1.2", at9, "DNS tunnel");
+    await waitStatus(/^Marked 10\.0\.1\.2 compromised at /);
+    answer(yes);
+    await byForm("10.0.1.2", "", "");
+    await waitStatus(/^Marked 10\.0\.1\.2 compromised \(time unknown\)/);
+    const was = "10.0.1.2 is marked compromised (time unknown) for everyone, with the note “seen by the firewall”. Change ";
+    assert.deepEqual(asked, [`${was}its note to “DNS tunnel”?`, `${was}it to ${at9} and its note to “DNS tunnel”?`,
+                             `10.0.1.2 is marked compromised at ${at9} for everyone. Change it to time unknown?`]);
+    assert.deepEqual((await noted())["10.0.1.2"], [null, "DNS tunnel"]);
+    // In the host's details; and taken away.
+    const host = await at("node#10\\.0\\.1\\.2", "node");
+    await page.mouse.click(host.x, host.y);
+    const inDetails = () => page.$$eval("#detail-body dt", (l) => l.filter((x) => x.textContent === "Note").map((x) => x.nextElementSibling.textContent));
+    await page.waitForFunction(() => document.querySelector("#detail-body dd")?.textContent === "10.0.1.2");
+    assert.deepEqual(await inDetails(), ["DNS tunnel"]);
+    asked.length = 0;
+    await entry("10.0.1.2").locator("button >> text=Note").click();
+    await box.fill("  ");
+    answer(yes);
+    await page.keyboard.press("Enter");
+    await waitStatus(/^Removed the note on 10\.0\.1\.2$/);
+    assert.deepEqual([asked, await entry("10.0.1.2").locator(".note").count(), await inDetails()], [["Remove the note on 10.0.1.2 for everyone: “DNS tunnel”?"], 0, []]);
+    // Its mark goes while it is written: so does the box, for good.
+    await entry("10.0.1.2").locator("button >> text=Note").click();
+    await mark("delete", "10.0.1.2");
+    await box.waitFor({ state: "detached" });
+    await mark("post", "10.0.1.2");
+    await entry("10.0.1.2").waitFor();
+    assert.equal(await box.count(), 0);
+    await mark("delete", "10.0.1.2");
+    // A flow's note: in the list and beside the flow. A host marked only through its flows has none of its own.
+    await mark("delete", "10.0.1.1");
+    const line = await at("edge", "edge");
+    await page.mouse.click(line.x, line.y);
+    await page.waitForSelector("#flows ol.flows li:nth-child(3) button.mark");
+    await settled();
+    await page.locator("#flows ol.flows li:nth-child(3) button.mark").click();
+    await page.waitForSelector("#marked-flow-list li");
+    assert.equal(await page.locator("#compromised-list button >> text=Note").count(), 0);
+    await page.click("#marked-flow-list button >> text=Note");
+    await box.fill("first <b>beacon</b>");
+    await page.keyboard.press("Enter");
+    await waitStatus(/^Saved the note on the flow 10\.0\.1\.1 → 10\.0\.1\.2 at 2024-05-01T12:50:20\.000Z$/);
+    await page.waitForSelector("#flows ol.flows li:nth-child(3) .note");
+    assert.deepEqual(await page.$$eval("#flows .note, #marked-flow-list .note", (l) => l.map((x) => x.textContent)).then((l) => l.sort()), Array(2).fill("first <b>beacon</b>"));
+    await shot("notes");
+    // An opened map's own marks: the shared ones stay as they are.
+    const [file] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
+    const doc = JSON.parse(await readFile(await file.path(), "utf8"));
+    await openFile(page, "noted.json", doc, { asks: false });             // just saved
+    await waitStatus(/^Opened noted\.json/);
+    await page.click("#marked-flow-list button >> text=Note");
+    await box.fill("mine");
+    asked.length = 0;
+    answer(yes);
+    await page.keyboard.press("Enter");
+    await waitStatus(/^Saved the note on the flow /);
+    assert.deepEqual([asked, await page.textContent("#marked-flow-list .note")],
+                     [["Replace the note on the flow 10.0.1.1 → 10.0.1.2 at 2024-05-01T12:50:20.000Z in this map: “first <b>beacon</b>”?"], "mine"]);
+    await byForm("10.0.1.4", "", "only here");
+    await waitStatus(/^Marked 10\.0\.1\.4 compromised/);
+    assert.equal(await entry("10.0.1.4").locator(".note").textContent(), "only here");
+    assert.deepEqual((await (await page.request.get(`${BASE}/api/compromised`)).json()).flows.map((f) => f.note), ["first <b>beacon</b>"]);
+    assert.deepEqual(await noted(), {});
+    await clearMarks(page, BASE);
+    await map("10.0.1.1", "out");
+    await page.waitForSelector("#marked-flow-list li", { state: "detached" });
+  }
   // The other lists: the shared exclude list, filters, saved maps.
   for (const entry of ["192.0.2.1", "192.0.2.2"]) {
     await page.fill("#exclude-input", entry);
@@ -1479,7 +1621,7 @@ try {
     await page.waitForFunction((k) => document.querySelectorAll("#session-list li").length === k, saves + n);
     assert.equal(await active(), next);
   }
-  for (const f of ["TCP", "dport == 8443"]) {
+  for (const f of ["QUIC", "dport == 8443"]) {
     await page.fill("#filter", f);
     await page.press("#filter", "Enter");
     await page.waitForSelector(`#filter-list li >> text=${f}`);

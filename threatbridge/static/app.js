@@ -186,18 +186,19 @@
   }
 
   // Draw part of the page again without losing the keyboard's place in it (D33): the same button of the same
-  // entry; the entry gone, the one now in its place; none left, the field its entries come from.
+  // entry; the entry gone, that of the one now in its place; none left, the field its entries come from.
   function keepFocus(root, redraw) {
     const at = document.activeElement;
     if (at === root || !root.contains(at)) { redraw(); return; }
     const stops = () => [...root.querySelectorAll("button:enabled, a[href], [tabindex='0']")];
     const entryOf = (x) => x.closest("li")?.textContent;
-    const was = stops(), place = was.indexOf(at), entry = entryOf(at), label = at.textContent;
-    const nth = was.filter((x) => entryOf(x) === entry).indexOf(at);
+    const was = stops(), entry = entryOf(at), label = at.textContent, alike = (list) => list.filter((x) => x.textContent === label);
+    const nth = was.filter((x) => entryOf(x) === entry).indexOf(at), place = alike(was).indexOf(at);
     redraw();
     const now = stops(), same = now.filter((x) => entryOf(x) === entry), part = root.closest(".part");
     const near = (list, i) => list[Math.max(0, Math.min(i, list.length - 1))];
-    (same.find((x) => x.textContent === label) || near(same, nth) || near(now, place) ||
+    (same.find((x) => x.textContent === label) || near(same, nth) ||
+     (now.length !== was.length && near(alike(now), place)) || near(now, was.indexOf(at)) ||      // gone, or its text is another
      (part ? part.querySelector("input") || part.querySelector("summary") : $("filter"))).focus();
   }
 
@@ -587,8 +588,8 @@
   const groupNamed = (id) => { const [, host, outside, look] = id.split("|"); return { host, outside: Boolean(outside), look }; };
   function savedSeat(g) {
     if (!g || !isText(g.host) || !["", "suspect", "suspect called-back"].includes(g.look)) return;
-    const { x, y } = g.position || {};
-    seats.set(groupId(g), Number.isFinite(x) && Number.isFinite(y) ? { position: { x, y }, pinned: g.pinned === true } : null);
+    const position = savedPlace(g.position);
+    seats.set(groupId(g), position && { position, pinned: g.pinned === true });
   }
 
   // The group a connection's source belongs to, null if to none.
@@ -965,6 +966,7 @@
     const full = { count, bytes, ports, protocols, first_seen, last_seen,
                    open_from: found.open_from || first_seen, open_to: found.open_to || last_seen,
                    sensors: sensors || [], whole: found.whole !== false };
+    if (!full.whole && found.within && found.within.length > 1) full.within = found.within;      // the times between are not of the line
     return Object.assign({ id: `${src}->${dst}`, source: src, target: dst, direction, full }, shown(full));
   }
 
@@ -1001,6 +1003,10 @@
     }
     return e;
   }
+
+  // The times the flows it counts were open in, if that isn't all from open_from to open_to: those of the marked and
+  // suspect ones, or of a threat line.
+  const withinOf = (e) => (e.data("kept") || e.data("full")).within || null;
 
   const toWiden = new Set();      // connections to ask for again, over all the time they are drawn for
   async function widen() {
@@ -1425,6 +1431,7 @@
       ...(n.data("outside") ? [["Outside address", "yes"]] : []), [n.data("root") ? "Anchor time" : "First contact", n.data("anchor")],
       ...contactsShown(n).slice(1).map((t) => ["Last contact", t]), ["IOC root", n.data("root") ? "yes" : "no"],
       ["Compromised", compromisedText(n.id())],
+      ...((compromised.get(n.id()) || {}).note ? [["Note", compromised.get(n.id()).note]] : []),
       ["Hops from IOC", n.data("depth")],
       ["Inbound expanded", n.data("expandedIn") ? "yes" : "no"],
       ["Outbound expanded", n.data("expandedOut") ? "yes" : "no"],
@@ -1479,7 +1486,7 @@
     showDetails(rows);
     if (cfg.analysis) $("detail-body").append(el("section", { id: "line-timeline" }));
     flowsFor = { src: e.data("source"), dst: e.data("target"), from: e.data("open_from"), to: e.data("open_to"),
-                 within: e.data("kept") ? e.data("kept").within : null };
+                 within: withinOf(e) };
     if (hasLogons()) showAccounts(flowsFor).catch(() => {});
     loadFlows(flowsFor, 0).catch((err) => fail(err));
   }
@@ -1514,7 +1521,7 @@
     const ports = f.proto === "tcp" || f.proto === "udp" ? ` ${f.sport} → ${f.dport}` : "";
     const n = (v) => v.toLocaleString("en-US");
     return [f.protocols.map(protocolName).join("/"), `${f.proto || "?"}${ports}`,
-            f.duration == null ? null : `${f.duration.toFixed(3)} s`,
+            f.duration == null ? null : `${f.duration.toFixed(6).replace(/0{1,3}$/, "")} s`,
             f.packets == null ? null : `${n(f.packets)} pkts`,
             f.bytes == null ? null : `${n(f.bytes)} B` + (f.bytes_sent == null || f.bytes_received == null ? ""
               : ` (${n(f.bytes_sent)} sent, ${n(f.bytes_received)} received)`),
@@ -1542,6 +1549,8 @@
                                 title: accountEvents(f.accounts) }));
       }
       if (f.community_id) li.append(el("code", { className: "cid", textContent: f.community_id, title: "Community ID" }));
+      const key = flowOf(conn, f), mark = key && markedFlows.get(flowKey(key));
+      if (mark && mark.note) li.append(el("small", { className: "note", textContent: mark.note }));
       const actions = flowActions(conn, f);
       if (actions) li.append(actions);
       return li;
@@ -1669,8 +1678,8 @@
     const conn = { src: e.data("source"), dst: e.data("target"), from: e.data("open_from"), to: e.data("open_to") };
     const params = withRange(new URLSearchParams({ src: conn.src, dst: conn.dst, from: conn.from, to: conn.to,
                                                    offset: 0, limit: 1 }));
-    const kept = e.data("kept");
-    const r = await ask("/api/flows", params, kept ? { within: kept.within } : null);
+    const within = withinOf(e);
+    const r = await ask("/api/flows", params, within ? { within } : null);
     const key = r.flows.length ? flowOf(conn, r.flows[0]) : null;
     if (!key) throw new Error(`No flow of ${conn.src} → ${conn.dst} to mark`);
     return markedFlows.has(flowKey(key)) ? confirmUnmarkFlow(key) : markFlow(key);
@@ -1955,7 +1964,7 @@
     const left = new Set();                  // no bars: of an old file without times, or too many to send
     const edges = rows.map((r) => cy.getElementById(r.id)).map((e) => {
       const span = { source: e.data("source"), target: e.data("target"), from: e.data("open_from"), to: e.data("open_to") };
-      const within = e.data("kept") && e.data("kept").within;       // the marked and suspect flows' times
+      const within = withinOf(e);
       if (!span.from) { left.add(e.id()); return null; }
       if (within) { room -= within.length; if (room < 0) { left.add(e.id()); return null; } span.within = within; }
       return span;
@@ -2473,17 +2482,69 @@
 
   function renderCompromised(rows) {
     count("compromised-section", rows.length);
+    const typing = noting && noting.form.contains(document.activeElement) ? document.activeElement : null;
     const hosts = rows.map((h) => {
       const through = h.count - (h.direct ? 1 : 0);
       const note = [through && `${h.direct ? "marked, and " : ""}through ${through} marked flow(s)`, h.direct && maker(h.ip)];
-      return listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`, note.filter(Boolean).join(" · "),
-                       "Remove", () => confirmUnmark(h.ip));
+      return withNote(listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`, note.filter(Boolean).join(" · "),
+                                "Remove", () => confirmUnmark(h.ip)), h.direct ? h.ip : null, h.ip, h.note);
     });
-    const flows = marks.flows.map((f) => listEntry(
+    const flows = marks.flows.map((f) => withNote(listEntry(
       `${f.src} → ${f.dst} @ ${f.start}`, [`${f.proto} ${f.sport} → ${f.dport}`, maker(flowKey(f))].filter(Boolean).join(" · "),
-      "Remove", () => confirmUnmarkFlow(f)));
+      "Remove", () => confirmUnmarkFlow(f)), flowKey(f), `the flow ${f.src} → ${f.dst} at ${f.start}`, f.note));
+    if (noting && !hosts.concat(flows).some((li) => li.contains(noting.form))) noting = null;     // its mark is gone
     keepFocus($("compromised-list"), () => $("compromised-list").replaceChildren(...hosts));
     keepFocus($("marked-flow-list"), () => $("marked-flow-list").replaceChildren(...flows));
+    if (typing && typing.isConnected) typing.focus();
+  }
+
+  // ---- notes on marks: written in the mark's entry. Drawn again meanwhile, the list keeps what is typed.
+  let noting = null;        // {key, form}: the note being written
+
+  // A mark's entry, with its note and a button to write it. key: the address or flow key, null for a host that is
+  // marked through its flows only.
+  function withNote(li, key, what, note) {
+    if (key === null) return li;
+    if (noting && noting.key === key) { li.classList.add("noting"); li.append(noting.form); return li; }
+    if (note) li.firstChild.append(el("small", { className: "note", textContent: note }));
+    li.append(el("span", { className: "buttons" }, li.lastChild,
+                 button("Note", () => writeNote(key, what), { ariaLabel: `Note on ${what}` })));
+    return li;
+  }
+
+  const markOf = (key) => marks.hosts.find((h) => h.ip === key) || marks.flows.find((f) => flowKey(f) === key);
+  const drawMarks = () => renderCompromised([...compromised.values()]);
+
+  function writeNote(key, what) {
+    const box = el("input", { value: markOf(key).note || "", maxLength: cfg.limits.note, ariaLabel: `Note on ${what}` });
+    const form = el("form", { className: "entry-form note-form" }, box, el("button", { type: "submit", textContent: "Save" }));
+    const close = () => {
+      noting = null;
+      drawMarks();
+      const again = [...document.querySelectorAll("#compromised-section .buttons button")].find((b) => b.ariaLabel === `Note on ${what}`);
+      if (again) again.focus();
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      saveNote(key, what, box.value.trim()).then((done) => done && noting && noting.form === form && close()).catch(fail);
+    });
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } });
+    noting = { key, form };
+    drawMarks();
+    box.focus();
+  }
+
+  // Asks before another note goes (D37). False if the analyst says no.
+  async function saveNote(key, what, note) {
+    const was = markOf(key);
+    if (!was || (was.note || "") === note) return true;
+    if (was.note && !window.confirm(`${note ? "Replace" : "Remove"} the note on ${what} ${localMap ? "in this map" : "for everyone"}: “${was.note}”?`)) {
+      return false;
+    }
+    const { since: _, ...mark } = was;                 // the mark's own stays, whatever it is by now
+    await changeMarks(() => write(`/api/compromised${was.ip ? "" : "/flows"}`, "POST", { ...mark, note }), () => { was.note = note; });
+    setStatus(`${note ? "Saved" : "Removed"} the note on ${what}`);
+    return true;
   }
 
   // A change to the marks: written to the shared list, or, with an opened map, to its own.
@@ -2498,14 +2559,20 @@
 
   // Marking a host marked already keeps its note, and asks before changing its times (D37): the
   // mark may be another analyst's. `since` (active from) left out: the mark's own stays.
-  async function markCompromised(ip, time, since) {
+  async function markCompromised(ip, time, since, note) {
     const before = marks.hosts.find((h) => h.ip === ip);
     const instant = (v) => (v ? Date.parse(v) : null);
     const active = since === undefined ? before && before.since : since;
-    if (before && (instant(before.time) !== instant(time) || instant(before.since) !== instant(active)) &&
+    const goes = before && note && before.note && before.note !== note;         // its note, for another
+    const changes = [];
+    if (before && (instant(before.time) !== instant(time) || instant(before.since) !== instant(active))) {
+      changes.push(`it to ${markTimes(time, active, "time unknown")}`);
+    }
+    if (goes) changes.push(`its note to “${note}”`);
+    if (changes.length &&
         !window.confirm(`${ip} is marked compromised ${before.time ? "at " : ""}` +
-                        `${markTimes(before.time, before.since, "(time unknown)")} ${localMap ? "in this map" : "for everyone"}. ` +
-                        `Change it to ${markTimes(time, active, "time unknown")}?`)) {
+                        `${markTimes(before.time, before.since, "(time unknown)")} ${localMap ? "in this map" : "for everyone"}` +
+                        `${goes ? `, with the note “${before.note}”` : ""}. Change ${changes.join(" and ")}?`)) {
       return false;
     }
     let local = null;
@@ -2517,10 +2584,10 @@
         return { ip: r.ip, time: ts ? r.anchor : null };
       };
       const [by, from] = [await resolved(time), await resolved(active)];
-      local = { ip: by.ip, time: by.time, since: from.time, note: before ? before.note : "" };
+      local = { ip: by.ip, time: by.time, since: from.time, note: note || (before ? before.note : "") };
     }
     // Not sent, the server keeps what it has, which may be newer than this page's copy.
-    await changeMarks(() => write("/api/compromised", "POST", { ip, time, since }),
+    await changeMarks(() => write("/api/compromised", "POST", { ip, time, since, note: note || undefined }),
                       () => { marks.hosts = marks.hosts.filter((h) => h.ip !== local.ip).concat([local]); });
     refreshDetails(ip);
     setStatus(`Marked ${ip} compromised${time ? " at" : ""} ${markTimes(time, active, "(time unknown)")}`);
@@ -2568,7 +2635,7 @@
 
   $("compromised-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const fields = ["compromised-ip", "compromised-time", "compromised-since"];
+    const fields = ["compromised-ip", "compromised-time", "compromised-since", "compromised-note"];
     const values = fields.map((id) => $(id).value.trim());
     if (!values[0]) return;
     markCompromised(...values).then((done) => done && clearForm(fields, values)).catch((err) => fail(err));
@@ -2890,9 +2957,12 @@
     return { title: `Threat line through ${r.a} → ${r.b}`, columns, rows };
   }
 
-  // Tab-separated, a header line first: pastes into a spreadsheet or a report.
-  const timelineText = (t) => [t.columns, ...t.rows.map((r) => r.cells)]
-    .map((cells) => cells.map((v) => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n") + "\n";
+  // Tab-separated, a header line first: pastes into a spreadsheet or a report. A spreadsheet takes the quotes off
+  // a cell that starts with one, so that is never the first character either. The gaps ("+10 min") stay as shown.
+  function timelineText(t) {
+    const cell = (v, gap) => (v === gap ? v : cellText(String(v ?? "").replace(/[\t\r\n]+/g, " ")).replace(/^\s*"/, "'$&"));
+    return [t.columns.join("\t"), ...t.rows.map((r) => r.cells.map((v) => cell(v, r.gap)).join("\t"))].join("\n") + "\n";
+  }
 
   function timelineList(t) {
     const copy = button("Copy", () => navigator.clipboard.writeText(timelineText(t))
@@ -3238,10 +3308,12 @@
   });
 
   // ---- export: the marked hosts, and the marked and suspect flows on the map, as CSV -------
-  // A CSV cell: quoted when it must be, and never read as a formula by a spreadsheet.
+  // A cell's text, never read as a formula by a spreadsheet: names in it come from the evidence.
+  const cellText = (v) => String(v ?? "").replace(/^(\s*[=+\-@＝＋－＠]|[\t\r\n])/, "'$&");
+
+  // A CSV cell: quoted when it must be.
   function csvCell(v) {
-    let s = v == null ? "" : Array.isArray(v) ? v.join("/") : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    const s = cellText(Array.isArray(v) ? v.join("/") : v);
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
 
@@ -3675,7 +3747,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
                                                    classes: kept(e) },
                                                  e.data("full").sensors.length ? { sensors: e.data("full").sensors } : {},
                                                  pick(e.data("full"), EDGE_FIELDS), pick(e.data(), ["client"]),
-                                                 e.data("full").whole ? {} : { partial: true })),
+                                                 e.data("full").whole ? {} : { partial: true },
+                                                 e.data("full").within ? { within: e.data("full").within } : {})),
       view: { zoom: cy.zoom(), pan: cy.pan() },
       filters: filters.slice(),
       marks: { hosts: marks.hosts, flows: marks.flows },
@@ -3780,10 +3853,10 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
 
   function savedHost(n) {
     const data = pick(n, NODE_FIELDS);
-    const p = n.position || {};
+    const place = savedPlace(n.position);
     const node = addNode(n.id, data.anchor || null, data);
-    if (Number.isFinite(p.x) && Number.isFinite(p.y)) {
-      node.position({ x: p.x, y: p.y });
+    if (place) {
+      node.position(place);
       setPlaced(node);
       node.scratch("_pinned", n.pinned === true);     // dragged by the analyst: Fit leaves it there
     }
@@ -3796,17 +3869,27 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       ? [...new Set(e.protocols.filter((p) => isText(p) && p.length > 0 && p.length <= 40)
         .map((p) => PROTOCOL_ALIASES[p] || p))] : [];
     const sensors = Array.isArray(e.sensors) ? [...new Set(e.sensors.filter(isText))] : [];
+    const within = Array.isArray(e.within) && e.within.every((w) => Array.isArray(w) && w.length === 2 && w.every(isText)) ? e.within : null;
     const edge = mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out",
-                           Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols, sensors }),
+                           Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols, sensors, within }),
                            e.partial === true ? null : ["", "\uffff"]);
     if (typeof e.client === "boolean") edge.data("client", e.client);
     return edge;
   }
 
+  // A place in a saved map, null if there is none, or it is further out than any map reaches: so far that numbers
+  // are too coarse to put another host beside it.
+  const FARTHEST = 1e6;
+  function savedPlace(p) {
+    const { x, y } = p || {};
+    return [x, y].every((v) => Number.isFinite(v) && Math.abs(v) <= FARTHEST) ? { x, y } : null;
+  }
+
   // A saved view, if well formed; else the whole map.
   function restoreView(view) {
-    if (Number.isFinite(view.zoom) && view.pan && Number.isFinite(view.pan.x) && Number.isFinite(view.pan.y)) {
-      cy.viewport({ zoom: view.zoom, pan: { x: view.pan.x, y: view.pan.y } });
+    const pan = savedPlace(view.pan);
+    if (Number.isFinite(view.zoom) && pan) {
+      cy.viewport({ zoom: view.zoom, pan });
     } else {
       cy.fit(undefined, 40);
     }
@@ -3932,6 +4015,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     cfg = config;
     $("window").value = cfg.default_window;
     $("limit").value = cfg.default_limit;
+    $("compromised-note").maxLength = cfg.limits.note;
     if (!cfg.case) return;
     showBlankTime();
     $("range-from").placeholder = "blank = start of data";

@@ -6,7 +6,10 @@ Slow, so opt-in: TB_PERF=1 python -m pytest -s tests/test_perf.py
 import os
 import random
 import resource
+import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -150,3 +153,62 @@ def test_filters_and_marks_stay_usable_on_a_busy_case():
     assert timings["first query with a filter"] < 30, timings
     rest = {k: v for k, v in timings.items() if k != "first query with a filter"}
     assert max(rest.values()) < 3, rest
+
+
+@pytest.mark.skipif(os.environ.get("TB_PERF") != "1", reason="set TB_PERF=1 to run")
+def test_four_analysts_at_once_on_a_busy_case(request):
+    # SHR-6: each works on hosts and filters of their own, so nobody profits from another's search. All in one
+    # process, which is the worst case: the container has two.
+    from threatbridge import filters, work
+    from threatbridge.backends import Scope
+    turn = sys.getswitchinterval()
+    request.addfinalizer(lambda: sys.setswitchinterval(turn))
+    sys.setswitchinterval(work.TURN)                                                    # as create_app() does
+    backend = CaseBackend(Config(backend="case"), flows=busy_week())
+    g = backend.graph
+    start, end = backend.span
+    day = timedelta(days=1)
+    busy = sorted(g.nodes, key=lambda h: -g.degree(h))[:12]
+    edges = sorted(g.edges, key=lambda e: -len(g.edges[e]["starts"]))[:300]
+    drawn = [(a, b, g[a][b]["starts"][0], g[a][b]["ends"][-1]) for a, b in edges]
+    timings, first = {}, {}
+
+    def analyst(n):
+        def timed(name, call, into=timings):
+            t = time.monotonic()
+            result = call()
+            into[f"{name} ({n})"] = time.monotonic() - t
+            return result
+        mine, scope = busy[n::4], Scope(filters.parse(f"NOT dport {(53, 88, 3389, 22)[n]}"))
+        a, b = edges[n]
+        at = [datetime.fromtimestamp(t, timezone.utc) for t in (g[a][b]["starts"][0], g[a][b]["ends"][-1])]
+        marks = [{"ip": edges[n][1], "time": None, "note": ""}]
+        for _ in range(3):
+            for host in mine:
+                timed("expand", lambda: backend.neighbors(host, "in", start, end, 50, "top", []))
+            timed("flows", lambda: backend.flows(a, b, start, end, 0, 50))
+            timed("threat line", lambda: backend.threat_line(a, b, *at, day, 6, [], 300))
+            timed("suspects", lambda: backend.suspects(drawn, marks, [], day, 6, []))
+        timed("first query with a filter", lambda: backend.neighbors(mine[0], "in", start, end, 50, "top", [], scope), first)
+        timed("next with it", lambda: backend.neighbors(mine[0], "in", start, end, 50, "top", [], scope))
+        return True
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(analyst, range(4))) == [True] * 4
+    # And beside two searches that compute all the time, what the map asks for after every change: with a turn for each
+    # row read, when 500 connections were active took 24 s, and not 0.2.
+    stop, most = threading.Event(), sorted(g.edges, key=lambda e: -len(g.edges[e]["starts"]))[:500]
+
+    def search():
+        while not stop.is_set():
+            pass
+    lo, hi = start.timestamp(), end.timestamp()
+    for _ in range(2):
+        threading.Thread(target=search, daemon=True).start()
+    beside = time.monotonic()
+    backend.activity([(s, d, lo, hi, None) for s, d in most], lo, (hi - lo) / 168, 169)
+    beside = time.monotonic() - beside
+    stop.set()
+    slowest = sorted(timings.items(), key=lambda kv: -kv[1])
+    print("\n" + "  ".join(f"{k}: {v:.2f}s" for k, v in slowest[:5] + sorted(first.items()) + [("activity beside two searches", beside)]))
+    assert slowest[0][1] < 6, slowest[:5]
+    assert max(first.values()) < 60 and beside < 12, (first, beside)

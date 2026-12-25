@@ -9,6 +9,7 @@ works out every marked host, with its mark count and its times.
 import hashlib
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 from .analysis import Mark
 from .history import now, signed
@@ -24,6 +25,7 @@ class Outdated(Exception):
 
 MAX_NOTE = 500
 MAX_MARKS = 10_000    # per list
+LAST_MARK = datetime(2101, 1, 1, tzinfo=timezone.utc) - timedelta(milliseconds=1)
 
 
 def _time(value):
@@ -32,7 +34,10 @@ def _time(value):
         return None
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise ValidationError(f"invalid time: {value!r}")
-    return fmt_time(parse_time(value))
+    time = parse_time(value)
+    if time > LAST_MARK:
+        raise ValidationError(f"a mark's times are from 1970 to 2100, not {value!r}")
+    return fmt_time(time)
 
 
 def _note(note):

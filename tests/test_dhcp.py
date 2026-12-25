@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from evidence import ACK, SYN, dhcp_message, tcp, udp, write_pcap
+from evidence import ACK, SYN, dhcp_message, soon, tcp, udp, write_pcap
 from threatbridge import sources
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
@@ -183,6 +183,35 @@ def test_isc_leases():
     assert [(h[0], h[1], h[2], h[3], h[4]) for h in held] == [
         ("10.0.0.7", A, "ws-042", at("2024-05-01T08:00:00"), at("2024-05-01T15:00:00")),   # handed over
         ("10.0.0.7", B, None, at("2024-05-01T15:00:00"), None)]          # ends never; 10.0.0.8 has no MAC
+
+
+def test_a_lease_cut_short_costs_only_itself():
+    """As when the server stopped while it wrote one, and went on after it: it isn't closed. It used to take in the
+    next one, and to be read as that one's with its own address."""
+    whole = "lease 10.0.0.%d {\n  starts 3 2024/05/01 08:00:00;\n  ends never;\n  hardware ethernet %s;\n}\n"
+    six = 'ia-na "%s" {\n  cltt 3 2024/05/01 08:00:00;\n%s}\n'
+    client, one = r'\001\000\000\000\000\003\000\001\000\021\"3DU', "  iaaddr 2001:db8::%d {\n    ends never;\n  }\n"
+    left = {}
+    found = dhcp.read_isc("lease 10.0.0.7 {\n  starts 3 2024/05/01 07:00:00;\n" + whole % (8, B) + "lease 10.0.0.9 {\n" + whole % (10, A) +
+                          "}\n" + six % (client, "  iaaddr 2001:db8::1 {\n" + one % 2) + "lease 10.0.0.11 {\n  starts", left)
+    assert [(o[0], o[1]) for o in found] == [("10.0.0.8", B), ("10.0.0.10", A), ("2001:db8::2", A)]
+    assert left == {dhcp.INCOMPLETE: 4}
+
+
+def test_large_dhcp_files_take_time_in_step_with_their_size():
+    """Each took time with the square of its size: a minute and more for these."""
+    lease = "lease 10.0.0.5 {\n  starts 3 2024/05/01 08:00:00;\n  hardware ethernet 00:11:22:33:44:55;\n"
+    for text, cut in ((lease * 20_000, 20_000), ("lease 10.0.0.5 {\n" * 50_000, 50_000), ('ia-na "a" {\n' + "\n" * 300_000 + "}\n", 0),
+                      ('ia-na "a" {\n' + " iaaddr 2001:db8::1 {\n" * 40_000 + "\n}\n", 40_000)):
+        left = {}
+        with soon():
+            dhcp.read_isc(text, left)
+        assert left.get(dhcp.INCOMPLETE, 0) == cut, text[:40]
+    n = 60_000
+    names = [(None, A, f"h{i}", float(i), None, "name", "x") for i in range(n)]
+    with soon():
+        found = dhcp.named(names[::-1] + [("10.0.0.5", A, None, i + 0.5, None, "assign", "x") for i in range(-1, n)])
+    assert [o[2] for o in found] == ["h0"] + [f"h{i}" for i in range(n)]
 
 
 def test_zeek_dhcp_log_as_tsv_and_json():

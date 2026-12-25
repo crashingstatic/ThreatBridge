@@ -13,7 +13,7 @@ A flow here is a mapping with "src", "dst", "sport", "dport", "proto" ("tcp", "u
 or a number), "start" (epoch seconds), "duration" (seconds), "packets", "bytes", "bytes_sent",
 "bytes_received" and "protocols" (service names, protocols.py), and optionally "state"
 (model.STATES) and "beacon" (whether its group is a beacon); any but src, dst, start and protocols may be None, and a comparison on a missing value
-is false.
+is false, != too. Durations compare to the microsecond, as flows are listed: the difference of two times is off by less.
 
 Some words stand for a test of their own (FLAGS). Two go by a setting: "long" (duration at least TB_LONG_CONNECTION)
 and "beacon" (its group's beacon score, beacons.py, is at least TB_BEACON_SCORE over at least
@@ -28,7 +28,7 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from . import protocols
-from .model import STATES
+from .model import PROTO_NAMES, STATES
 from .query import ValidationError, bytes_each_way, es_network, parse_time, parse_window, refused_records
 
 MAX_LENGTH = 500      # characters in one expression
@@ -41,7 +41,7 @@ KINDS = {"sport": "port", "dport": "port", "port": "port", "src": "address", "ds
          "bytes_sent": "count", "bytes_received": "count", "duration": "seconds", "time": "time"}
 FIELDS = tuple(KINDS)
 KIND_TEXT = {"port": "a whole number, 0 to 65535", "count": "a whole number",
-             "seconds": "a number of seconds, up to 9 decimals",
+             "seconds": "a number of seconds, up to 9 decimals; flows' durations are to the microsecond",
              "address": "an IP address or CIDR: == is inside it, != outside it",
              "transport": "tcp, udp, icmp or an IP protocol number (0 to 255)",
              "time": "ISO-8601 (UTC unless it says), or epoch seconds or milliseconds; to the millisecond"}
@@ -55,6 +55,7 @@ _COMPARISONS = ("==", "!=", "<", ">", "<=", ">=")
 _EQUALITY = ("==", "!=")
 _AND, _OR, _NOT = ("AND", "&&"), ("OR", "||"), ("NOT", "!")
 TRANSPORTS = ("tcp", "udp", "icmp")
+_TRANSPORT_WORDS = {"TCP": "tcp", "UDP": "udp"}      # as a term of their own; ICMP is a protocol the map shows
 
 # Each protocol name the map shows, with the service names it stands for (aliases included).
 NAMES = {}
@@ -77,7 +78,7 @@ term        = "(" , disjunction , ")" | comparison | flag | protocol ;
 flag        = "beacon" | "long" | "refused" | "denied" ;
 comparison  = field , [ "==" | "!=" | "<" | ">" | "<=" | ">=" ] , value ;   (* none: == *)
 value       = number | number , "-" , number | address | transport | time ;
-protocol    = a name in "protocols", or another Zeek service in capitals ;
+protocol    = "TCP" | "UDP" | a name in "protocols", or another Zeek service in capitals ;
 """
 
 
@@ -224,8 +225,10 @@ class _Parser:
         where, word = self.where(), self.take()
         if word in NAMES:
             return ("service", word, NAMES[word])
+        if word in _TRANSPORT_WORDS:
+            return ("cmp", "proto", "==", word, _TRANSPORT_WORDS[word])
         low = word.lower()
-        hint = next((name for name in NAMES if name.lower() == low), None)
+        hint = next((name for name in (*NAMES, *_TRANSPORT_WORDS) if name.lower() == low), None)
         if hint:
             raise FilterError(f"{where}: protocol names are case-sensitive: write {hint}")
         if low in _HINTS:
@@ -265,8 +268,10 @@ def _network_value(field, op, text):
 def _transport_value(field, op, text):
     if op not in _EQUALITY:
         raise FilterError("proto takes == or !=")
-    if text in TRANSPORTS or (_INT.fullmatch(text) and int(text) <= 255):
+    if text in TRANSPORTS:
         return text
+    if _INT.fullmatch(text) and int(text) <= 255:
+        return PROTO_NAMES.get(int(text), str(int(text)))
     raise FilterError(f"proto is tcp, udp, icmp or an IP protocol number, not {text!r}")
 
 
@@ -315,7 +320,7 @@ def vocabulary():
 
 def _core(node):
     """The tests a parsed node stands for: a comparison becomes a range, net or proto test,
-    != a NOT, and port or host a test of either end."""
+    != a NOT that a flow without the value doesn't pass, and port or host a test of either end."""
     kind = node[0]
     if kind == "group":
         return _core(node[1])
@@ -327,7 +332,9 @@ def _core(node):
         return node
     _, field, op, _, value = node
     if op == "!=":
-        return ("not", _core(("cmp", field, "==", None, value)))
+        other = ("not", _core(("cmp", field, "==", None, value)))
+        known = [("known", f) for f in _EITHER.get(field, (field,)) if f not in ("src", "dst", "time")]     # those every flow has
+        return ("and", [*known, other]) if known else other
     if field in _EITHER:                    # either end; with != (above), neither
         return ("or", [_core(("cmp", f, op, None, value)) for f in _EITHER[field]])
     if field in ("src", "dst"):
@@ -362,6 +369,8 @@ def _text(node):
     if kind in ("service", "flag"):
         return node[1]
     _, field, op, raw, value = node
+    if field == "proto":
+        raw = value
     if isinstance(value, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
         raw = str(value.network_address) if value.num_addresses == 1 else str(value)
     return f"{field} {op} {raw}"
@@ -427,6 +436,16 @@ def _in(value, lo, lo_open, hi, hi_open):
     return True
 
 
+def _micros(seconds):
+    """A duration in whole microseconds."""
+    return None if seconds is None else int(seconds * 1e6 + 0.5)
+
+
+def _micro_bound(seconds):
+    """A bound of a comparison of durations, in microseconds; it may have three decimals of them."""
+    return None if seconds is None else round(seconds * 1e6, 3)
+
+
 def matches(core, flow, flags=None):
     """Whether `flow` passes the tests `core` (a Filter's core): a branch per kind of node, as
     in to_sql and to_es. `flags`: flag_limits()."""
@@ -445,6 +464,8 @@ def matches(core, flow, flags=None):
         return flow.get("duration") is not None and flow["duration"] >= (flags or _DEFAULT_FLAGS)["long"]
     if kind == "service":
         return any(p in core[2] for p in flow["protocols"])
+    if kind == "known":
+        return flow.get(core[1]) is not None
     if kind == "proto":
         return flow.get("proto") is not None and str(flow["proto"]) == core[1]
     if kind == "net":
@@ -453,6 +474,8 @@ def matches(core, flow, flags=None):
     _, field, lo, lo_open, hi, hi_open = core
     if field == "time":                      # in seconds, as the case store compares them
         return _in(flow.get("start"), _seconds(lo), lo_open, _seconds(hi), hi_open)
+    if field == "duration":
+        return _in(_micros(flow.get("duration")), _micro_bound(lo), lo_open, _micro_bound(hi), hi_open)
     return _in(flow.get(field), lo, lo_open, hi, hi_open)
 
 
@@ -471,6 +494,12 @@ def in_network(ip, network):
 @lru_cache(maxsize=1024)
 def _network(text):
     return ipaddress.ip_network(text)
+
+
+def _column(field, prefix):
+    """A field's column; a duration in whole microseconds, as _micros()."""
+    return {"duration": f"CAST(({prefix}end_ts - {prefix}start_ts) * 1000000.0 + 0.5 AS INTEGER)",
+            "time": f"{prefix}start_ts"}.get(field, prefix + field)
 
 
 def to_sql(core, prefix="", flags=None):
@@ -499,15 +528,16 @@ def to_sql(core, prefix="", flags=None):
     if kind == "service":
         return (f"{prefix}service IN (SELECT c.service FROM carries AS c "  # nosec B608 (placeholders only)
                 f"WHERE c.name IN ({', '.join('?' * len(core[2]))}))", list(core[2]))
+    if kind == "known":
+        return f"{_column(core[1], prefix)} IS NOT NULL", []
     if kind == "proto":
         return f"coalesce({prefix}proto = ?, 0)", [core[1]]
     if kind == "net":
         return f"ip_in_net({prefix}{core[1]}, ?)", [str(core[2])]
     _, field, lo, lo_open, hi, hi_open = core
-    column = {"duration": f"({prefix}end_ts - {prefix}start_ts)", "time": f"{prefix}start_ts"}.get(
-        field, prefix + field)
-    if field == "time":
-        lo, hi = _seconds(lo), _seconds(hi)
+    column = _column(field, prefix)
+    if field in ("time", "duration"):
+        lo, hi = map(_seconds if field == "time" else _micro_bound, (lo, hi))
     tests, params = [f"{column} IS NOT NULL"], []
     if lo is not None:
         tests.append(f"{column} {'>' if lo_open else '>='} ?")
@@ -568,6 +598,18 @@ def _service(cfg, keys):
     return _any(tests)
 
 
+def _es_fields(field, cfg):
+    """The fields of a record that `field` compares: more than one are added up."""
+    if field in ("bytes_sent", "bytes_received"):
+        name = bytes_each_way(cfg)[field == "bytes_received"]
+        if name is None:
+            raise FilterError(f"{field} needs two fields in TB_FIELD_BYTES: the client's, then the server's")
+        return [name]
+    if field in ("packets", "bytes"):
+        return list(cfg.f_packets if field == "packets" else cfg.f_bytes)
+    return [{"sport": cfg.f_sport, "dport": cfg.f_dport, "duration": cfg.f_duration, "time": cfg.f_ts, "proto": cfg.f_proto}[field]]
+
+
 def to_es(core, cfg):
     """An Elasticsearch query clause for `core`, on the configured fields: a branch per kind of
     node, as in matches()."""
@@ -590,22 +632,17 @@ def to_es(core, cfg):
         return {"range": {cfg.f_duration: {"gte": parse_window(cfg.long_connection).total_seconds()}}}
     if kind == "service":
         return _service(cfg, core[2])
+    if kind == "known":
+        return _any([{"exists": {"field": f}} for f in _es_fields(core[1], cfg)])
     if kind == "proto":
         return {"term": {cfg.f_proto: core[1]}}
     if kind == "net":
         return es_network(cfg.f_src if core[1] == "src" else cfg.f_dst, core[2])
     _, field, lo, lo_open, hi, hi_open = core
     if field in ("packets", "bytes"):       # both directions' counts, added up
-        fields = cfg.f_packets if field == "packets" else cfg.f_bytes
         return {"script": {"script": {"source": _SUM_SCRIPT, "lang": "painless", "params": {
-            "fields": list(fields), "lo": lo, "lo_open": lo_open, "hi": hi, "hi_open": hi_open}}}}
-    if field in ("bytes_sent", "bytes_received"):
-        name = bytes_each_way(cfg)[field == "bytes_received"]
-        if name is None:
-            raise FilterError(f"{field} needs two fields in TB_FIELD_BYTES: the client's, then the server's")
-    else:
-        name = {"sport": cfg.f_sport, "dport": cfg.f_dport, "duration": cfg.f_duration,
-                "time": cfg.f_ts}[field]
+            "fields": _es_fields(field, cfg), "lo": lo, "lo_open": lo_open, "hi": hi, "hi_open": hi_open}}}}
+    [name] = _es_fields(field, cfg)
     bounds = {}
     if lo is not None:
         bounds["gt" if lo_open else "gte"] = lo

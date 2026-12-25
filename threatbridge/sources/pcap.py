@@ -17,7 +17,7 @@ from . import dnsmessage, packets, pcapfile, pcapng
 from .clocks import Starts, ends
 from .files import File
 from .unread import PASSED, Failed, NoRoom, Unread, Unreadable, attempt, size_of, why
-from .values import LAST_TIME
+from .values import LAST_TIME, shown
 from .workers import in_order
 
 log = logging.getLogger(__name__)
@@ -263,18 +263,15 @@ def _first_timestamp(path, shift=None):
         return shift.corrected(start) if shift and start < float("inf") else start
 
 
-MOST_NAMES = 100      # a DNS response's; resolvers give up on far shorter chains of aliases
-
-
 def _follow_aliases(names, records):
     """Add to `names` every name a chain of aliases (CNAME) from them reaches, whatever order the
-    records come in; no more once there are MOST_NAMES."""
+    records come in; no more once there are too many (dnsmessage.MOST_NAMES)."""
     aliases = {}
     for owner, what, value in records:
         if what == "alias":
             aliases.setdefault(owner, []).append(value)
     waiting = list(names)
-    while waiting and len(names) <= MOST_NAMES:
+    while waiting and not dnsmessage.too_many(names, ()):
         found = aliases.pop(waiting.pop(), ())
         names.update(found)
         waiting += found
@@ -292,9 +289,9 @@ def record_dns(payload, ts, dns):
         return True
     names, records, whole = found
     _follow_aliases(names, records)
-    if len(names) > MOST_NAMES:                    # made to waste time and memory: every name has every address
-        return False
     ips = {value for owner, what, value in records if what == "address" and owner in names}
+    if dnsmessage.too_many(names, ips):
+        return False
     names.discard("")
     merge_dns(dns, {name: {ip: (ts, ts) for ip in ips} for name in names})
     return whole
@@ -442,8 +439,8 @@ def _logged(path, start, counts, unread, seen):
         seen[path] = start, min(t for t in counts.times if t is not None), counts.starts
     unread.parts(path, counts.left)
     for kind, n in sorted(counts.quiet.items(), key=str):
-        log.info("%s: %d frame(s) of %s", path, n, packets.kind_name(kind))
-    log.info("%s: %d packets", path, counts.packets)
+        log.info("%s: %d frame(s) of %s", shown(path), n, packets.kind_name(kind))
+    log.info("%s: %d packets", shown(path), counts.packets)
 
 
 # A decoded packet as worker processes write it to a file (see _decoded): addresses in 16 bytes, an

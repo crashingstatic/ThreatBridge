@@ -148,6 +148,17 @@ def test_values_keep_their_type_and_times_their_millisecond():
 
 
 
+def test_transports_by_name_word_and_number():
+    """TCP and UDP were read as services of Zeek's, and numbers compared as text: they matched nothing."""
+    for text, canonical in (("TCP", "tcp"), ("UDP", "udp"), ("proto 6", "tcp"), ("proto 17", "udp"), ("proto 1", "icmp"), ("proto 58", "icmp"),
+                            ("proto 006", "tcp"), ("proto 47", "47"), ("proto 047", "47")):
+        assert F.parse(text).text == f"proto == {canonical}" and F.parse(text).core == ("proto", canonical)
+    assert F.parse("NOT TCP AND DNS").text == "NOT proto == tcp AND DNS"
+    for text, write in (("tcp", "TCP"), ("Udp", "UDP")):
+        with pytest.raises(F.FilterError, match=f"protocol names are case-sensitive: write {write}$"):
+            F.parse(text)
+
+
 def test_several_filters_combine_with_and():
     assert F.combine(None) is None and F.combine([]) is None
     one = F.combine(["SMB"])
@@ -254,6 +265,15 @@ def flow_dict(**kw):
     # A missing value fails every comparison on it; NOT of that passes.
     ("packets > 0", {"packets": None}, False), ("NOT packets > 0", {"packets": None}, True),
     ("duration < 5", {"duration": None}, False), ("sport 0-65535", {"sport": None}, False),
+    ("sport != 5", {"sport": None}, False), ("sport != 5", {}, True), ("NOT sport 5", {"sport": None}, True),
+    ("packets != 1-5", {"packets": None}, False), ("bytes_sent != 5", {}, False), ("bytes_sent != 5", {"bytes_sent": 6}, True),
+    ("duration != 5", {"duration": None}, False), ("proto != tcp", {"proto": None}, False), ("proto != udp", {}, True),
+    ("port != 80", {"dport": None}, False), ("port != 80", {"sport": None}, False),
+    # Durations to the microsecond: the end is a time too, and their difference isn't exact.
+    ("duration 0.1", {"duration": T + 0.1 - T}, True), ("duration <= 0.1", {"duration": T + 0.1 - T}, True),
+    ("duration > 0.1", {"duration": T + 0.1 - T}, False), ("duration > 0", {"duration": 0.000001}, True),
+    ("duration > 0.0000004", {"duration": 0}, False), ("duration < 0.0000004", {"duration": 0}, True),
+    ("duration == 0.0000004", {"duration": 0}, False),
     ("proto tcp", {"proto": None}, False), ("src 0.0.0.0/0", {"src": "not-an-ip"}, False),
     # time is the flow's start, to the millisecond.
     ("time 2024-05-01T12:00:00.123Z", {"start": T + 0.1239}, True),
@@ -293,9 +313,9 @@ def flow_values(f):
 
 
 def random_flow(rng):
-    start = T + rng.choice([0, 0.123, 0.1239, 0.124, 1, 60, 3600]) + rng.choice([0, 0.0005])
+    start = T + rng.choice([0, 0.123, 0.1239, 0.124, 1, 60, 3600]) + rng.choice([0, 0.0005, 0.000321])
     return Flow(rng.choice(PEERS), rng.choice(PEERS), rng.choice(PORTS), rng.choice(PORTS),
-                rng.choice(["tcp", "udp", "icmp", "47"]), start, start + rng.choice([0, 0.5, 1, 1.5, 30]),
+                rng.choice(["tcp", "udp", "icmp", "47"]), start, start + rng.choice([0, 0.1, 0.5, 1, 1.5, 30, 3600]),
                 rng.choice([1, 2, 10, 11, 1000]), rng.choice([60, 1000, 1001, 10 ** 6]), "x.pcap",
                 rng.choice(SERVICES), rng.choice(["", "", "refused", "denied"]), rng.choice([0, 60, 1000, None]),
                 rng.choice([0, 1000, 10 ** 6, None]))
@@ -304,7 +324,7 @@ def random_flow(rng):
 def random_term(rng, stopped=2):
     kind = rng.random()
     if kind < 0.3:
-        return rng.choice(["SMB", "TLS", "DNS", "HTTP", "Kerberos", "DCE-RPC", "FTP", "ICMP", "Unknown", "QUIC"])
+        return rng.choice(["TCP", "UDP", "SMB", "TLS", "DNS", "HTTP", "Kerberos", "DCE-RPC", "FTP", "ICMP", "Unknown", "QUIC"])
     if kind < 0.35:
         return rng.choice(["refused", "denied"][:stopped])
     field = rng.choice(F.FIELDS)
@@ -316,7 +336,7 @@ def random_term(rng, stopped=2):
     if field == "time":
         value = fmt_time(datetime.fromtimestamp(T + rng.choice([0, 0.123, 0.124, 1, 60]), timezone.utc))
         return f"time {rng.choice(['', '== ', '!= ', '< ', '<= ', '> ', '>= '])}{value}"
-    pool = {"duration": ["0", "0.5", "1", "1.5", "30"], "packets": ["1", "2", "10", "11", "1000"],
+    pool = {"duration": ["0", "0.1", "0.5", "1", "1.5", "30", "3600"], "packets": ["1", "2", "10", "11", "1000"],
             "bytes": ["60", "1000", "1001", "1000000"]}.get(field, [str(p) for p in PORTS])
     if rng.random() < 0.25:
         a, b = sorted(rng.sample(pool, 2), key=float)
@@ -356,12 +376,30 @@ def test_the_store_matches_the_same_flows(stored, seed):
     assert got == want, f.text
 
 
+def test_a_duration_as_it_is_listed_finds_its_flow(tmp_path):
+    """274 of 300 weren't found: the difference of two times isn't exactly the number shown."""
+    rng = random.Random(3)
+    flows = []
+    for i in range(300):
+        start = T + rng.randrange(10 ** 6) / 1e6
+        flows.append(Flow("10.0.0.5", "10.0.0.9", 1000 + i, 80, "tcp", start, start + rng.randrange(5 * 10 ** 6) / 1e6, 1, 1, "x", "http"))
+    store = FlowStore(str(tmp_path / "case.db"))
+    store.write(flows, {}, [])
+    for f in flows:
+        shown = round(f.end - f.start, 6)
+        for text, want in ((f"duration {shown:f}", True), (f"duration != {shown:f}", False), (f"duration > {shown:f}", False),
+                           (f"duration >= {shown:f}", True), (f"duration < {shown:f}", False), (f"duration <= {shown:f}", True)):
+            sql, params = F.to_sql(F.parse(f"{text} AND sport {f.sport}").core)
+            found = store._db().execute(f"SELECT count(*) FROM flow WHERE {sql}", params).fetchone()[0]
+            assert (found == 1) is want is F.matches(F.parse(text).core, flow_values(f)), (text, f)
+
+
 def random_record(rng):
     """A Security Onion conn record: fields as Elasticsearch returns them, some missing."""
     start = T + rng.choice([0, 0.123, 0.124, 1, 60])
     doc = {"source.ip": rng.choice(PEERS), "destination.ip": rng.choice(PEERS),
-           "source.port": rng.choice(PORTS), "destination.port": rng.choice(PORTS),
-           "network.transport": rng.choice(["tcp", "udp", "icmp"]),
+           "source.port": rng.choice([*PORTS, None]), "destination.port": rng.choice([*PORTS, None]),
+           "network.transport": rng.choice(["tcp", "udp", "icmp", None]),
            "@timestamp": fmt_time(datetime.fromtimestamp(start, timezone.utc)),
            "event.duration": rng.choice([0, 0.5, 1, 1.5, 30, None]),
            "client.packets": rng.choice([1, 5, 10, None]), "server.packets": rng.choice([0, 1, None]),

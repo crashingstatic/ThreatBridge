@@ -13,6 +13,7 @@ kind), kind "assign" or "release" (whose MAC may be None: unknown). holdings() t
 """
 import ipaddress
 import re
+from bisect import bisect_right
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -164,12 +165,19 @@ def _isc_fields(body):
     return fields
 
 
-def _isc_blocks(text, opening, left):
-    """(what `opening` captures, body) of each block, up to a line with only its closing brace."""
-    found = 0
-    for found, m in enumerate(re.finditer(opening + r"\s*\{(.*?)^\}", text, re.M | re.S), 1):
-        yield m.groups()
-    for _ in range(len(re.findall(opening + r"\s*\{", text, re.M)) - found):
+def _isc_blocks(text, opening, left, closing=r"^\}"):
+    """(what `opening` captures, body) of each block. One that another opens in before it is closed, or that is
+    never closed, is cut short. In one pass, however many those are."""
+    block = None
+    for m in re.finditer(rf"{opening}\s*\{{|{closing}", text, re.M):
+        if m[1] is not None:
+            if block:
+                _count(left, INCOMPLETE)
+            block = m
+        elif block:
+            yield block[1], text[block.end():m.start()]
+            block = None
+    if block:
         _count(left, INCOMPLETE)
 
 
@@ -202,7 +210,7 @@ def read_isc(text, left=None):
             out.append((ip, mac, name, until, None, RELEASE))
     for client, body in _isc_blocks(text, r'^ia-[nt]a\s+"((?:[^"\\\n]|\\.)*)"', left):
         mac, start = _duid_mac(client), _isc_time(_isc_fields(body).get("cltt", ""))
-        for lease, inner in re.findall(r"^\s*iaaddr\s+(\S+)\s*\{(.*?)\}", body, re.M | re.S):
+        for lease, inner in _isc_blocks(body, r"^[ \t]*iaaddr\s+(\S+)", left, r"\}"):
             ip, fields = _address(lease), _isc_fields(inner)
             until, over = _isc_time(fields.get("ends", "never")), fields.get("binding state", "active") != "active"
             if not ip or (start is None and not over) or (until is None and fields.get("ends", "never") != "never"):
@@ -291,14 +299,16 @@ def named(observations):
     for _, mac, name, t, _, what, *_ in observations:
         if what == NAME:
             names.setdefault(mac, []).append((t, name))
+    for sent in names.values():
+        sent.sort()
     out = []
     for obs in observations:
         ip, mac, name, t, until, what, *rest = obs
         if what == NAME:
             continue
         if name is None and mac in names:
-            before = [n for s, n in sorted(names[mac]) if s <= t]
-            name = before[-1] if before else sorted(names[mac])[0][1]
+            sent = names[mac]
+            name = sent[max(0, bisect_right(sent, t, key=lambda s: s[0]) - 1)][1]
         out.append((ip, mac, name, t, until, what, *rest))
     return out
 

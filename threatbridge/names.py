@@ -2,13 +2,9 @@
 
 Names in evidence can be the attacker's choice, so whoever shows one shows the address, too."""
 from .sources import dhcp
+from .sources.values import shown
 
 MOST = 10          # names given for one address
-
-
-def shown(name):
-    """A name as it may be shown: what doesn't print, or turns the text's direction, is written out."""
-    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in name)
 
 
 class HostNames:

@@ -11,6 +11,7 @@ from ..model import SourceError
 from . import clocks, dhcp, files, logons, netflow, pcapfile, pcapng, zeek
 from .pcap import merge_dns, read_pcaps
 from .unread import Failed, Unread, attempt, named, size_of
+from .values import shown
 from .workers import in_order
 
 __all__ = ["SourceError", "Unread", "find", "manifest", "read"]
@@ -115,7 +116,7 @@ def find(paths, unread=None, own=()):
         if not problem:
             kind, head, problem = _looked_at(path)
         if kind == "zeek_other":            # http.log, ssl.log, ...: nothing the map uses
-            log.info("skipping %s: %s", path, UNUSED)
+            log.info("skipping %s: %s", shown(path), UNUSED)
         elif problem:
             being_written = kind == "nfcapd" and not explicit and "current" in os.path.basename(path)
             unread.whole(path, problem, ask=not being_written and (
@@ -185,7 +186,7 @@ def read(found, dns=None, workers=1, stage=None, dhcp_observations=None, dhcp_tz
             else:
                 out.extend(result)
                 unread.parts(path, left)
-            stage(size_of(path), f"{what} {os.path.basename(path)}")
+            stage(size_of(path), f"{what} {shown(os.path.basename(path))}")
 
     def captures(unread, shifts=None):
         """(flows, DNS answers, DHCP observations, what was seen in each) of the captures."""
@@ -244,7 +245,7 @@ def _shifts(seen, exporters, logs, clocks_found):
     for (keys, _), (clock, shift) in zip(sources, clocks.measure([source for _, source in sources])):
         clocks_found.append(clock)
         if shift:
-            log.warning("%s: its clock is %s; corrected", clock.name, clocks.behind(clock))
+            log.warning("%s: its clock is %s; corrected", shown(clock.name), clocks.behind(clock))
             out.update(dict.fromkeys(keys, shift))
     return out
 
