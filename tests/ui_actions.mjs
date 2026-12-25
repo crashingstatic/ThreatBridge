@@ -4,7 +4,7 @@
 // the compromised form, attack paths answered out of order, CIDRs, "Show all" paths, paging a
 // connection's flows, time-chained hops, the time range from the URL, a slow request cancelled,
 // threat lines, saved maps (shared and as a file), clicks after a resize or scroll, Fit, Clear,
-// hosts keeping their places as the map grows, and Tidy.
+// hosts in rings that can be read, keeping their places as the map grows, and Tidy.
 //   python tests/make_case.py DIR
 //   TB_MAX_PATHS=11 python -m threatbridge --case DIR --port 5056
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_actions.mjs [screenshot-dir]
@@ -159,10 +159,10 @@ try {
   // Each connection is labelled with its count and destination ports.
   assert.deepEqual(await cyEval(() => window.threatbridge.cy.edges().map((e) => `${e.id()} ${e.data("label")}`).sort()), [
     "10.0.0.5->10.0.0.9 1 · 445", "10.0.0.77->10.0.0.9 1 · 80", "203.0.113.66->10.0.0.5 1 · 443"]);
-  // The tree: the IOC host on top, each hop a row further down.
-  const y = (ip) => cyEval((i) => window.threatbridge.cy.getElementById(i).position("y"), ip);
-  const [y9, y5, y77, y66] = [await y("10.0.0.9"), await y("10.0.0.5"), await y("10.0.0.77"), await y("203.0.113.66")];
-  assert.ok(y9 < y5 && Math.abs(y5 - y77) < 5 && y77 < y66, JSON.stringify([y9, y5, y77, y66]));   // Fit may nudge
+  // The IOC host between the two that connected to it, and each hop further out.
+  const x = (ip) => cyEval((i) => window.threatbridge.cy.getElementById(i).position("x"), ip);
+  const across = await Promise.all(["10.0.0.77", "10.0.0.9", "10.0.0.5", "203.0.113.66"].map(x));
+  assert.ok(across.every((v, i) => !i || v < across[i - 1]) || across.every((v, i) => !i || v > across[i - 1]), JSON.stringify(across));
   // The details panel: right-click shows a host's without expanding it.
   await page.waitForFunction(() => window.threatbridge.cy.getElementById("10.0.0.5").data("machine"));
   let q = await at(node("10.0.0.5"));
@@ -1013,7 +1013,7 @@ try {
   // 13b. Fit is automatic (D29): when the map grows, the new host goes next to the host it came
   // from, on the side away from that host's own connection; then the hosts even out, every
   // two of them about the same distance apart, and the view takes in the whole map. A host the
-  // analyst dragged stays where it was put. Tidy, asked for, lays the map out again as a tree,
+  // analyst dragged stays where it was put. Tidy, asked for, lays the map out again as if new,
   // and asks first when hosts were placed by hand.
   await setStatusText("");                     // the same map as before: wait for the new one
   await map("10.0.0.9", "in");
@@ -1035,7 +1035,8 @@ try {
       return r.x >= 0 && r.y >= 0 && r.x <= cy.width() && r.y <= cy.height();
     });
   });
-  assert.ok(Math.abs(nearest(await places()) - SPACING) < 0.5, "a new map: a tree, the nearest hosts SPACING apart");
+  const fresh = await places();
+  assert.ok(nearest(fresh) > SPACING - 0.5, "a new map: the nearest hosts SPACING apart");
   const tidy77 = await place("10.0.0.77");
   const grab = await at(node("10.0.0.77"));
   await page.mouse.move(grab.x, grab.y);
@@ -1052,7 +1053,7 @@ try {
   const p66 = grown["203.0.113.66"], by5 = grown["10.0.0.5"];
   assert.ok(nearest(grown) > 0.9 * SPACING, `evened out: ${JSON.stringify(grown)}`);
   assert.ok(dist(p66, by5) < 1.5 * SPACING + 1, `next to 10.0.0.5: ${JSON.stringify(p66)}`);
-  assert.ok(p66.y > by5.y, "below 10.0.0.5, away from 10.0.0.9 above it");
+  assert.ok(dist(p66, grown["10.0.0.9"]) > dist(by5, grown["10.0.0.9"]) + 50, "on the side of 10.0.0.5 away from 10.0.0.9");
   assert.ok(await allInView(), "the view takes in the whole map");
   await shot("placed");
   // Tidy asks first, as 10.0.0.77 was placed by hand: Cancel leaves the map as it is.
@@ -1061,22 +1062,88 @@ try {
   await page.click("#tidy");
   assert.equal(tidyAsked, "Lay out the whole map again? The 1 host you placed by hand will move too.");
   assert.deepEqual(await places(), grown);
-  // From the map's menu, and OK: a tree again, in view.
+  // From the map's menu, and OK: laid out again, in view.
   const blankAt = await page.locator("#cy").boundingBox();
   await page.mouse.click(blankAt.x + 5, blankAt.y + 5, { button: "right" });
   assert.deepEqual(await menuItems(), ["Tidy", "Fit"]);
   await accepting(page, /^Lay out the whole map again\? The 1 host you placed by hand will move too\.$/,
                   () => page.locator("#menu li", { hasText: "Tidy" }).click());
-  const tree = await places();
-  const rowsY = ["10.0.0.9", "10.0.0.5", "10.0.0.77", "203.0.113.66"].map((ip) => tree[ip].y);
-  assert.ok(rowsY[0] < rowsY[1] && rowsY[1] === rowsY[2] && rowsY[2] < rowsY[3], `a tree again: ${JSON.stringify(rowsY)}`);
-  assert.ok(Math.abs(nearest(tree) - SPACING) < 0.5, "the nearest hosts SPACING apart");
+  const laidOut = await places();
+  assert.ok(dist(laidOut["10.0.0.77"], dragged) > 20, "the host placed by hand moved too");
+  assert.ok(dist(laidOut["10.0.0.5"], laidOut["10.0.0.77"]) > 1.9 * SPACING, `on either side of 10.0.0.9: ${JSON.stringify(laidOut)}`);
+  assert.ok(nearest(laidOut) > 0.98 * SPACING, `the nearest hosts SPACING apart: ${JSON.stringify(laidOut)}`);
   assert.ok(await allInView(), "in view after Tidy");
   // Nothing placed by hand now: Tidy doesn't ask.
   answer((d) => d.dismiss());
   await page.click("#tidy");
   assert.equal(unused(), 1, "nothing to ask about");
-  assert.deepEqual(await places(), tree);
+  assert.deepEqual(await places(), laidOut);
+
+  // Fifty peers, then forty of one of them (D29, D34): rings around the IOC host, every address
+  // readable (9 pixels or more), no two on top of each other, and a map about as wide as the view.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1400, height: 850 });
+  const crowd = (net, n) => [...Array(n).keys()].map((i) => ({ peer: `10.${net}.0.${i + 1}`, count: 1 + (i % 7), ports: [443],
+    protocols: ["ssl"], first_seen: `2024-05-01T12:${String(i).padStart(2, "0")}:00.000Z`,
+    last_seen: `2024-05-01T12:${String(i).padStart(2, "0")}:30.000Z`, open_from: `2024-05-01T12:${String(i).padStart(2, "0")}:00.000Z`,
+    open_to: `2024-05-01T12:${String(i).padStart(2, "0")}:30.000Z` }));
+  await page.route("**/api/neighbors?*", async (route) => {
+    const r = await (await route.fetch()).json(), hub = new URL(route.request().url()).searchParams.get("ip") === "10.0.0.9";
+    const peers = hub ? crowd(60, 50) : crowd(61, 40);
+    await route.fulfill({ json: Object.assign(r, { peers, distinct_peers: peers.length, truncated: false }) });
+  });
+  const looks = () => cyEval(() => {
+    const cy = window.threatbridge.cy, box = cy.elements().boundingBox();
+    const labels = cy.nodes().map((n) => n.boundingBox({ includeNodes: false, includeEdges: false, includeOverlays: false }));
+    const over = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+    // Connections drawn over a host that isn't one of their ends.
+    const over9 = cy.edges().filter((e) => {
+      const a = e.source().position(), b = e.target().position(), dx = b.x - a.x, dy = b.y - a.y;
+      return cy.nodes().not(e.connectedNodes()).some((n) => {
+        const p = n.position(), u = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+        return Math.hypot(p.x - a.x - u * dx, p.y - a.y - u * dy) < 9;
+      });
+    }).length;
+    return { over9, px: parseFloat(cy.nodes()[0].style("font-size")) * cy.zoom(), shape: box.w / box.h, view: cy.width() / cy.height(),
+             overlapping: labels.filter((a, i) => labels.some((b, j) => j > i && over(a, b))).length };
+  });
+  await map("10.0.0.9", "in");
+  await waitStatus(/^10\.0\.0\.9: showing top 50 of 50 /);
+  await settled();
+  let seen = await looks();
+  assert.ok(seen.px >= 9, `labels of ${seen.px} pixels`);
+  assert.equal(seen.overlapping, 0);
+  assert.ok(seen.over9 <= 8, `${seen.over9} connections drawn over other hosts`);
+  assert.ok(seen.shape > 0.6 * seen.view && seen.shape < 1.5 * seen.view, JSON.stringify(seen));
+  assert.ok(nearest(await places()) > 80, "hosts apart");
+  const rings = await places(), hub = rings["10.0.0.9"];
+  const beside = (test) => Object.values(rings).filter((q) => test(q)).length;
+  for (const n of [beside((q) => q.x < hub.x - 1), beside((q) => q.x > hub.x + 1), beside((q) => q.y < hub.y - 1), beside((q) => q.y > hub.y + 1)]) {
+    assert.ok(n >= 15, `the IOC host in the middle: ${n} on one side`);
+  }
+  await shot("fifty-peers");
+  await page.click("#tidy");
+  assert.deepEqual(await places(), rings, "the same map, the same places");
+  await menu(node("10.60.0.8"), "Expand inbound: who connected to it (past)");
+  await page.waitForFunction(() => window.threatbridge.cy.nodes().length === 91);
+  await settled();
+  for (const when of ["grown", "tidied"]) {
+    seen = await looks();
+    assert.ok(seen.shape > 0.5 * seen.view && seen.shape < 2 * seen.view, `${when}: ${JSON.stringify(seen)}`);
+    assert.ok(nearest(await places()) > 70, `${when}: hosts apart`);
+    await shot(`ninety-hosts-${when}`);
+    if (when === "grown") await page.click("#tidy");
+  }
+  await page.unroute("**/api/neighbors?*");
+  // Hosts connected to nothing on the map go around it, not in a row to its right.
+  await map("10.0.0.9", "in");
+  await cyEval(() => { for (let i = 0; i < 12; i++) window.threatbridge.cy.add({ data: { id: `10.62.0.${i}` } }); });
+  await menu(node("10.0.0.5"), "Expand inbound: who connected to it (past)");
+  await waitStatus(/^10\.0\.0\.5: showing/);
+  seen = await looks();
+  assert.ok(seen.shape < 1.6 * seen.view && seen.shape > 0.4 * seen.view && seen.px > 9, JSON.stringify(seen));
+  await cyEval(() => { window.threatbridge.cy.nodes("[id ^= '10.62.']").remove(); });
+  await page.setViewportSize(size);
 
   // 13c. Enter in the Window changes only what is asked next: the map stays. Map asks before
   // discarding a map worked on, and Cancel keeps it. A reload restores the working map as it

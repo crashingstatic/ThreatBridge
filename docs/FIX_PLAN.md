@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 3 are done, and items 32 and 37 to 40 of batch 4; 33 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 3 are done, and items 32, 33 and 37 to 40 of batch 4; 34 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -318,7 +318,7 @@ A working prototype of 32 to 36 exists outside the repository (about 190 lines, 
 - *Test:* a click on any connection changes neither the hosts nor their places.
 - *Fix:* answer 9: highlight the threat line among hosts drawn, count the rest, offer to add them.
 
-**33. The default map can't be read (high, medium).** `static/app.js:432`. Fifty peers make one row with 1.8 px labels;
+**33. The default map can't be read (high, medium) — done, 2026-12-25.** `static/app.js:432`. Fifty peers make one row with 1.8 px labels;
 200 peers, 0.5 px. The owner asked for even spacing, and GRA-5 is marked *Done*.
 - *Test:* labels at least 9 px for 50 peers at 1400x850. (Rings alone: 10.7 px.)
 - *Fix:* rings, for new maps and *Tidy*. New hosts with no free place go round, not further right.

@@ -37,7 +37,8 @@
       // Labels are sized with the map: they shrink as it zooms out, and are never hidden (D34).
       { selector: "node", style: {
           "background-color": COLORS.node, label: "data(id)", color: "#d8dee9",
-          "font-size": 10, "text-valign": "bottom", "text-margin-y": 4, width: 18, height: 18 } },
+          "font-size": 12, "text-valign": "bottom", "text-margin-y": 4, width: 18, height: 18,
+          "text-background-color": "#11151c", "text-background-opacity": 0.7, "text-background-padding": 1 } },
       // The IOC host: a diamond with a white border, not only its red (D34); an
       // expanded host's border, below, still says how it was expanded.
       // (round-diamond: this Cytoscape misses a click at the centre of a plain diamond.)
@@ -280,6 +281,8 @@
   // where they were put) and brings the whole map into view. Tidy, asked for, lays the whole
   // map out again.
   const PLACE_RING = 110;    // between the rings of places around a host (model units)
+  const RING_STEP = 100;     // between the rings of a map laid out: their hosts aren't side by side
+  const RING_GAP = 90;       // the least distance between two hosts of such a ring
   const PLACE_GAP = 80;      // the least distance from a new host to any other
   const PLACE_RINGS = 8;
   const PLACE_CLEAR = 20;    // the least distance between a host and a connection from its parent
@@ -290,7 +293,7 @@
   cy.on("dragfree", "node", (e) => { e.target.scratch("_pinned", true); });
   // Fit: the whole map in view, at the map's size now (Cytoscape notices a resized window only
   // a little later).
-  const fitView = () => { cy.resize(); cy.fit(cy.elements().not(".mark-hidden"), 40); };
+  const fitView = () => { cy.resize(); cy.fit(cy.elements().not(".mark-hidden"), 30); };
 
   // Tidy (toolbar, the map's menu): the whole map laid out again. Hosts placed by hand move
   // too, so it asks first when there are any (D37).
@@ -298,39 +301,80 @@
     const pinned = cy.nodes().filter(isPinned).length;
     if (pinned && !window.confirm(`Lay out the whole map again? The ${pinned} host${pinned === 1 ? "" : "s"} ` +
                                   "you placed by hand will move too.")) return;
-    layoutTree();
+    layoutRings();
   }
 
-  // A tree by hop distance from the IOC host (top row), each host's peers under it, spread so
-  // the nearest hosts are SPACING apart, and the view fitted to it. What the marks hide is
-  // left out (and keeps its place).
-  function layoutTree() {
-    const shown = cy.elements().not(".mark-hidden");
-    const root = shown.nodes("[?root]");
-    shown.layout({
-      name: "breadthfirst", circle: false, directed: false, roots: root.length ? root : undefined,
-      animate: false, fit: false, spacingFactor: 1, avoidOverlap: true,
-      // A fixed box the map's shape, not the part in view: the same map, the same tree.
-      boundingBox: { x1: 0, y1: 0, w: Math.max(cy.width(), 1), h: Math.max(cy.height(), 1) },
-    }).run();
-    const nodes = shown.nodes();
-    const pts = nodes.map((n) => n.position());
-    let nearest = Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      for (let j = i + 1; j < pts.length; j++) nearest = Math.min(nearest, Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y));
+  // Rings are stretched to the map's shape, so that a wide map fills a wide view: [across, down].
+  function stretch() {
+    const shape = Math.min(2, Math.max(0.5, (cy.width() || 1) / (cy.height() || 1)));
+    return [Math.max(1, shape), Math.max(1, 1 / shape)];
+  }
+
+  // `count` places as far apart as they can be on the ring of radius r around p, from `turn` (0 to 1
+  // of the way between two of them) on, clockwise from the right.
+  function ringPlaces(p, r, count, turn = 0) {
+    const [sx, sy] = stretch(), STEPS = 720, at = [0];
+    const point = (i) => ({ x: p.x + r * sx * Math.cos((2 * Math.PI * i) / STEPS), y: p.y + r * sy * Math.sin((2 * Math.PI * i) / STEPS) });
+    for (let i = 1; i <= STEPS; i++) {
+      const u = point(i - 1), v = point(i);
+      at.push(at[i - 1] + Math.hypot(v.x - u.x, v.y - u.y));
     }
-    if (Number.isFinite(nearest) && nearest > 1e-6) {
-      const scale = SPACING / nearest;
-      const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length, cyy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
-      cy.batch(() => nodes.forEach((n, i) => n.position({ x: cx + (pts[i].x - cx) * scale, y: cyy + (pts[i].y - cyy) * scale })));
+    const places = [];
+    for (let k = 0, i = 0; k < count; k++) {
+      const want = (at[STEPS] * (k + turn)) / count;
+      while (at[i + 1] < want) i++;
+      places.push(point(i + (want - at[i]) / (at[i + 1] - at[i])));
     }
-    nodes.forEach((n) => { n.scratch("_placed", true); n.scratch("_pinned", false); });
+    return places;
+  }
+  const ringLength = (r) => { const [sx, sy] = stretch(); return 2 * Math.PI * r * Math.sqrt((sx * sx + sy * sy) / 2); };
+
+  // The whole map laid out: the IOC host in the middle (without one, the host with the most
+  // connections), the hosts connected to it in rings around it, each further host next to the one
+  // it came from, outwards; then the view fitted to it. In a ring the hosts are in the order of
+  // first contact, and those with most connections of their own are in the outermost, where they
+  // have room. What the marks hide is left out (and keeps its place).
+  function layoutRings() {
+    const shown = cy.elements().not(".mark-hidden"), nodes = shown.nodes();
+    if (nodes.empty()) return;
+    nodes.forEach((n) => { n.scratch("_placed", false); n.scratch("_pinned", false); });
+    const links = new Map(nodes.map((n) => [n.id(), n.neighborhood("node").and(nodes).length]));
+    const root = nodes.filter("[?root]").nonempty() ? nodes.filter("[?root]")[0] : nodes.max((n) => links.get(n.id())).ele;
+    const place = (n, pos) => { n.position(pos); n.scratch("_placed", true); };
+    place(root, { x: 0, y: 0 });
+    const first = (n) => n.data("anchor") || "\uffff";
+    const peers = root.neighborhood("node").and(nodes).filter((n) => n.id() !== root.id())
+      .sort((a, b) => links.get(a.id()) - links.get(b.id()) || first(a).localeCompare(first(b)) || a.id().localeCompare(b.id())).toArray();
+    // SPACING apart in a ring, or a little less where that saves a ring.
+    const holds = (r, gap) => Math.max(1, Math.floor(ringLength(r) / gap));
+    const rings = (gap) => { let n = 0; for (let left = peers.length; left > 0; n++) left -= holds(SPACING + n * RING_STEP, gap); return n; };
+    const gap = rings(RING_GAP) < rings(SPACING) ? RING_GAP : SPACING;
+    const taken = [];
+    for (let r = SPACING; peers.length; r += RING_STEP) {
+      const here = peers.splice(0, holds(r, gap))
+        .sort((a, b) => first(a).localeCompare(first(b)) || a.id().localeCompare(b.id()));
+      // Turned so that its connections pass as far as can be from the hosts inside it.
+      const turns = taken.length ? Math.min(24, Math.ceil(2e6 / (here.length * taken.length))) : 1;
+      let best = null;
+      for (let t = 0; t < turns; t++) {
+        const places = ringPlaces({ x: 0, y: 0 }, r, here.length, t / turns);
+        const room = Math.min(...places.flatMap((q) => taken.map((o) => Math.min(
+          segmentDistance(o, { x: 0, y: 0 }, q), Math.hypot(o.x - q.x, o.y - q.y) - SPACING + PLACE_CLEAR))));
+        if (!best || room > best.room) best = { room, places };
+      }
+      here.forEach((n, i) => place(n, best.places[i]));
+      taken.push(...best.places);
+    }
+    const further = nodes.filter((n) => !isPlaced(n));
+    placeNew(further, nodes);
+    if (further.nonempty()) settle();
     fitView();
   }
 
-  // Fit's spacing: hosts closer than SPACING push apart, and connected hosts further than 1.5
-  // SPACING pull together, a little each round, until little moves. Hosts the analyst dragged
-  // stay put; the others make room around them.
+  // Fit's spacing: hosts closer than SPACING push apart, and connected hosts too far apart pull
+  // together, a little each round, until little moves. Too far is 1.5 SPACING, or for a host with
+  // many connections the size of the rings they need. Hosts the analyst dragged stay put; the
+  // others make room around them.
   function settle(rounds = 80) {
     const nodes = cy.nodes().not(".mark-hidden");
     if (nodes.length < 2) return;
@@ -339,6 +383,9 @@
     const fixed = nodes.map(isPinned);
     const links = cy.edges().not(".mark-hidden").map((e) => [at.get(e.source().id()), at.get(e.target().id())])
       .filter(([a, b]) => a !== undefined && b !== undefined && a !== b);
+    const [sx, sy] = stretch(), linked = new Float64Array(x.length);
+    for (const [i, j] of links) { linked[i] += 1; linked[j] += 1; }
+    const reach = links.map(([i, j]) => SPACING * 1.5 * Math.max(1, Math.sqrt(Math.max(linked[i], linked[j]) / (Math.PI * sx * sy))));
     const share = (i, j) => (fixed[i] ? 0 : fixed[j] ? 1 : 0.5);   // how much of a push i takes
     for (let r = 0; r < rounds; r++) {
       const dx = new Float64Array(x.length), dy = new Float64Array(x.length);
@@ -365,10 +412,10 @@
           }
         }
       });
-      for (const [i, j] of links) {
-        const ux = x[j] - x[i], uy = y[j] - y[i], d = Math.hypot(ux, uy);
-        if (d <= 1.5 * SPACING) continue;
-        const pull = (d - 1.5 * SPACING) * 0.2 / d;
+      for (const [k, [i, j]] of links.entries()) {
+        const ux = x[j] - x[i], uy = y[j] - y[i], d = Math.hypot(ux / sx, uy / sy);
+        if (d <= reach[k]) continue;
+        const pull = (d - reach[k]) * 0.2 / d;
         dx[i] += ux * pull * share(i, j) * 2; dy[i] += uy * pull * share(i, j) * 2;
         dx[j] -= ux * pull * share(j, i) * 2; dy[j] -= uy * pull * share(j, i) * 2;
       }
@@ -384,14 +431,14 @@
     cy.batch(() => nodes.forEach((n, i) => { if (!fixed[i]) n.position({ x: x[i], y: y[i] }); }));
   }
 
-  // After the map changed: a new map laid out as a tree; new hosts placed; then Fit.
+  // After the map changed: a new map laid out in rings, or its new hosts placed; then Fit.
   function relayout() {
     const fresh = cy.nodes().filter((n) => !isPlaced(n));
     if (fresh.nonempty()) {
-      if (fresh.length === cy.nodes().length) layoutTree();
-      const rest = cy.nodes().filter((n) => !isPlaced(n));
-      if (rest.nonempty()) {
-        placeNew(rest);
+      if (fresh.length === cy.nodes().length) {
+        layoutRings();
+      } else {
+        placeNew(fresh);
         settle();
         fitView();
       }
@@ -410,19 +457,17 @@
 
   // Each new host goes on the nearest free place around a host already placed that it is
   // connected to (the one fewest hops from the IOC host), first on the side away from that
-  // host's own connections; hosts connected to none go to the right of the map. A place is
-  // free if no host is near it, and neither its connection to the parent nor the parent's
-  // other connections pass near a host. Fit (settle, fitView) follows.
-  function placeNew(fresh) {
+  // host's own connections; hosts connected to none, or to one with no free place around it, go
+  // around the map. A place is free if no host is near it, and neither its connection to the
+  // parent nor the parent's other connections pass near a host. Fit (settle, fitView) follows.
+  function placeNew(fresh, among = cy.nodes()) {
     if (fresh.empty()) return;
     const cell = (v) => Math.floor(v / PLACE_GAP);
     const grid = new Map();
-    const box = { x1: Infinity, y1: Infinity, x2: -Infinity };
     const put = (pos) => {
       const k = `${cell(pos.x)},${cell(pos.y)}`;
       if (!grid.has(k)) grid.set(k, []);
       grid.get(k).push(pos);
-      box.x1 = Math.min(box.x1, pos.x); box.y1 = Math.min(box.y1, pos.y); box.x2 = Math.max(box.x2, pos.x);
     };
     const free = (pos) => {
       for (let i = cell(pos.x) - 1; i <= cell(pos.x) + 1; i++) {
@@ -433,7 +478,7 @@
       return true;
     };
     const before = new Set();
-    cy.nodes().forEach((n) => { if (isPlaced(n)) { before.add(n.id()); put(n.position()); } });
+    among.forEach((n) => { if (isPlaced(n)) { before.add(n.id()); put(n.position()); } });
     // Away from the parent's connections placed before; straight down if it has none.
     const away = new Map();
     const direction = (parent) => {
@@ -474,11 +519,20 @@
       spots.sort((u, v) => u.rank[0] - v.rank[0] || u.rank[1] - v.rank[1] || u.rank[2] - v.rank[2]);
       return spots.find((pos) => free(pos) && clear(pos, parent));
     };
+    // Around the map as it was: the first free place on the smallest ring that has it all inside.
+    let round = null;
     const aside = () => {
-      if (!Number.isFinite(box.x2)) return { x: 0, y: 0 };
-      const pos = { x: box.x2 + PLACE_RING, y: box.y1 };
-      while (!free(pos)) pos.y += PLACE_GAP;
-      return pos;
+      if (!round) {
+        const pts = [...grid.values()].flat(), [sx, sy] = stretch();
+        if (!pts.length) return { x: 0, y: 0 };
+        const mid = (v) => (Math.min(...v) + Math.max(...v)) / 2;
+        round = { x: mid(pts.map((q) => q.x)), y: mid(pts.map((q) => q.y)) };
+        round.r = Math.max(...pts.map((q) => Math.hypot((q.x - round.x) / sx, (q.y - round.y) / sy)));
+      }
+      for (let r = round.r + PLACE_RING; ; r += PLACE_RING) {
+        const pos = ringPlaces(round, r, Math.max(4, Math.floor(ringLength(r) / SPACING))).find(free);
+        if (pos) return pos;
+      }
     };
     let left = fresh;
     const added = [];
