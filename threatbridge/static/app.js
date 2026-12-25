@@ -330,6 +330,21 @@
     const box = cy.elements().not(".mark-hidden").boundingBox(), view = cy.extent();
     return box.x1 >= view.x1 && box.x2 <= view.x2 && box.y1 >= view.y1 && box.y2 <= view.y2;
   };
+  // Hosts that came to the map out of sight (D51): how many still are, with a button that brings them into view.
+  let unseen = new Set();
+  function tellUnseen(more = []) {
+    for (const n of more) unseen.add(n.id());
+    if (!unseen.size) return;
+    const inView = (p) => p.x >= 0 && p.y >= 0 && p.x <= cy.width() && p.y <= cy.height();
+    unseen = new Set([...unseen].filter((id) => {
+      const n = cy.getElementById(id);
+      return n.nonempty() && !n.hasClass("mark-hidden") && !inView(n.renderedPosition());
+    }));
+    $("unseen").hidden = !unseen.size;
+    $("unseen-count").textContent = `${unseen.size} host(s) outside the view`;
+  }
+  cy.on("viewport", () => tellUnseen());
+  $("unseen-fit").addEventListener("click", () => fitView());
   // Before the map's size changes; call what it returns after. The whole map stays in view if it was;
   // if the analyst had zoomed in, what is in the middle stays there.
   function holdView() {
@@ -493,8 +508,9 @@
     cy.batch(() => nodes.forEach((n, i) => { if (!fixed[i]) n.position({ x: x[i], y: y[i] }); }));
   }
 
-  // After the map changed: a new map laid out in rings, or its new hosts placed; then Fit.
-  function relayout() {
+  // After the map changed: a new map laid out in rings, or its new hosts placed; then Fit. When another
+  // analyst's change did it (`theirs`, D51), nothing on the map moves, nor does the view.
+  function relayout(theirs) {
     showStrip();
     const fresh = cy.nodes().filter((n) => !isPlaced(n));
     if (fresh.nonempty()) {
@@ -502,12 +518,12 @@
         layoutRings();
       } else {
         placeNew(fresh);
-        settle();
-        fitView();
+        if (theirs) tellUnseen(fresh);
+        else { settle(); fitView(); }
       }
     }
     markFlags();
-    refreshMachines().catch(() => {});
+    refreshMachines(theirs).catch(() => {});
     widen().catch(fail);
   }
 
@@ -646,7 +662,7 @@
     return (await getJSON("/api/machines", { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) })).hosts;
   }
 
-  async function refreshMachines() {
+  async function refreshMachines(theirs) {
     const asked = ++machinesAsked;
     const found = await machinesOf(cy.nodes().map((n) => ({ ip: n.id(), time: n.data("anchor") || null })));
     if (asked !== machinesAsked) return;          // the map changed meanwhile: a newer answer comes
@@ -659,7 +675,7 @@
         n.data("label", hostLabel(n));
       }
     });
-    if (whole && !allInView()) fitView();         // longer labels at the edge
+    if (whole && !theirs && !allInView()) fitView();         // longer labels at the edge
     if (detailsFor) refreshDetails(detailsFor);
   }
 
@@ -2011,7 +2027,7 @@
   }
 
   // The marks changed: show them, and redo what depends on them.
-  function marksChanged(hosts, flows, quiet) {
+  function marksChanged(hosts, flows, quiet, theirs) {
     const before = new Set(compromised.keys());
     setMarks(hosts, flows);
     if (detailsFor) refreshDetails(detailsFor);
@@ -2020,13 +2036,13 @@
       cy.nodes().filter((n) => before.has(n.id()) && !compromised.has(n.id()) && n.degree() === 0 &&
                                !n.data("root")).remove();
     }
-    refreshPaths(quiet).catch(fail);   // in the background: the map stays usable meanwhile
-    refreshHiding().catch(fail);
+    refreshPaths(quiet, false, theirs).catch(fail);   // in the background: the map stays usable meanwhile
+    refreshHiding(theirs).catch(fail);
   }
 
-  function showShared(view, quiet) {
+  function showShared(view, quiet, theirs) {
     shared = view;
-    marksChanged(view.marked, view.flows, quiet);
+    marksChanged(view.marked, view.flows, quiet, theirs);
   }
 
   function renderCompromised(rows) {
@@ -2136,7 +2152,7 @@
       if (!r.ok) return;
       const view = await r.json();
       if (shared && view.version === shared.version) return;
-      if (localMap) shared = view; else showShared(view, true);
+      if (localMap) shared = view; else showShared(view, true, true);
     } catch (_) { /* the next check will tell */ }
   }
 
@@ -2173,11 +2189,14 @@
 
   // ---- hiding by the marks (D16): only marked and suspect connections stay in their part -----
   let hidingAsked = 0, hidingTimer = null, hidingWaiting = false, hidingBusy = 0;
+  let hidingOurs = false;        // whether something this analyst did asked for it (D51)
+  let drawingTheirs = false;     // while what another analyst's mark brings is drawn
 
   function hidingDue() {
+    if (!drawingTheirs) hidingOurs = true;
     clearTimeout(hidingTimer);
     hidingWaiting = true;
-    hidingTimer = setTimeout(() => { hidingWaiting = false; refreshHiding().catch(fail); }, 30);
+    hidingTimer = setTimeout(() => { hidingWaiting = false; refreshHiding(true).catch(fail); }, 30);
   }
 
   // Whether the hiding is still being worked out (the map may yet be laid out again).
@@ -2187,8 +2206,9 @@
   cy.on("add", "edge", (evt) => { evt.target.toggleClass("marked", markedPairs.has(evt.target.id())); });
 
   let hiddenWith = null;         // the settings that what is hidden was worked out with
-  async function refreshHiding() {
+  async function refreshHiding(theirs) {
     if (!cfg.suspects) return;
+    if (!theirs) hidingOurs = true;
     const asked = ++hidingAsked;
     const edges = cy.edges();
     giveUp("suspect"); giveUp("joining");
@@ -2207,6 +2227,7 @@
       if (asked === hidingAsked) throw err;            // else a newer request took its place
     } finally {
       hidingBusy -= 1;
+      if (asked === hidingAsked) hidingOurs = false;
     }
   }
 
@@ -2247,7 +2268,7 @@
   // left with no connection in a part of the map the marks affect goes too, unless marked.
   function applyHiding(entries) {
     const hiddenNow = () => cy.elements(".mark-hidden").map((x) => x.id()).sort().join(" ");
-    const before = hiddenNow();
+    const before = hiddenNow(), hosts = cy.nodes(".mark-hidden"), follow = hidingOurs && allInView();
     cy.batch(() => {
       cy.elements().removeClass("mark-hidden suspect called-back");
       for (const e of cy.edges()) if (e.data("kept")) { e.removeData("kept"); e.data(shown(e.data("full"))); }
@@ -2255,7 +2276,11 @@
     });
     const hidden = cy.edges(".mark-hidden").length;
     $("hidden-note").textContent = hidden ? `${hidden} connection(s) hidden by marks` : "";
-    if (hiddenNow() !== before) relayout();
+    if (hiddenNow() !== before) {
+      relayout(!hidingOurs);
+      if (follow) fitView(); else tellUnseen(hosts.not(".mark-hidden"));
+    }
+    hidingOurs = false;
     refreshProtocols();
   }
 
@@ -2294,11 +2319,17 @@
   }
 
   // Put paths on the map, their connections marked with `cls`.
+  // Attack paths are searched again after every change to the marks: they don't bring back a host the
+  // analyst took off the map (D51).
+  const takenOff = () => new Set(queries.filter((q) => q.op === "remove" && cy.getElementById(q.ip).empty()).map((q) => q.ip));
+
   function drawPaths(paths, cls) {
+    const off = cls === "attack" ? takenOff() : new Set();
     cy.batch(() => {
       cy.edges().removeClass(`${cls} ${cls}-back`);
       for (const p of paths) {
         for (const h of p.hops) {
+          if (off.has(h.source) || off.has(h.target)) continue;
           addNode(h.source, h.time, {});
           addNode(h.target, h.time, {});
           const ports = h.proto === "tcp" || h.proto === "udp" ? [h.dport] : [];
@@ -2445,11 +2476,13 @@
   let pathsBusy = null;     // the search under way (a promise), until its answer is shown
   let pathsMissing = null;  // why the list isn't the answer; null if it is
   let pathsWith = null;     // the settings it was worked out with
-  async function refreshPaths(quiet, goOn) {
+  let pathsOurs = false;    // whether something this analyst did asked for it (D51)
+  async function refreshPaths(quiet, goOn, theirs) {
     if (!cfg.analysis) return;
+    if (!theirs) pathsOurs = true;
     giveUp("paths");
     const mine = pathsBusy = searchPaths(quiet, goOn, () => mine === pathsBusy);
-    try { await mine; } finally { if (mine === pathsBusy) pathsBusy = null; }
+    try { await mine; } finally { if (mine === pathsBusy) { pathsBusy = null; pathsOurs = false; } }
   }
 
   async function searchPaths(quiet, goOn, wanted) {
@@ -2497,8 +2530,9 @@
     usedMarks(r);
     pathsMissing = null;
     const paths = r.pairs.flatMap((pair) => pair.paths);
-    drawPaths(paths, "attack");
-    if (paths.length) relayout();
+    drawingTheirs = !pathsOurs;
+    try { drawPaths(paths, "attack"); } finally { drawingTheirs = false; }
+    if (paths.length) relayout(!pathsOurs);
     const ul = $("path-list");
     ul.replaceChildren(...r.pairs.flatMap((pair) => {
       const head = el("li", { className: "pair" }, el("span", { textContent: `${pair.from} → ${pair.to}: ` +

@@ -563,10 +563,11 @@ try {
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 7 of 7 queries with 0 filter\(s\)/);
   await settled();
-  // The expansion brought C back; removing X took its connections (the attack path between the
-  // marked A and X draws X again).
+  // The expansion brought C back; removing X took its connections, and the attack path between the
+  // marked A and X, found again, doesn't draw it (D51).
   assert.ok((await nodeIds()).includes(C) && (await nodeIds()).includes(Y));
-  assert.deepEqual(await edgeIds(), [`${A}->${X}`, `${A}->${Y}`]);
+  assert.equal(await page.locator("#path-list li.path").count(), 1);
+  assert.deepEqual([(await nodeIds()).includes(X), await edgeIds()], [false, [`${A}->${Y}`]]);
   await openFile(page, "v2.json", Object.assign({}, v2, { queries: [...v2.queries, { op: "something new" }] }));
   await waitStatus(/^Opened v2\.json: /);
   await settled();
@@ -681,6 +682,152 @@ try {
   await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await settled();
+
+  // Whose change moves the map (D51). Another analyst's marks bring B and F, on a path from A: nothing on the map
+  // moves, nor does the view, wherever it is. What came out of sight is told, and one click away.
+  {
+    const places = () => cyEval(() => Object.fromEntries(window.threatbridge.cy.nodes().map((n) => [n.id(), n.position()])));
+    const view = () => cyEval(() => ({ zoom: window.threatbridge.cy.zoom(), pan: window.threatbridge.cy.pan() }));
+    const zoomTo = (ip) => cyEval((i) => { const { cy } = window.threatbridge; cy.zoom({ level: 1.6, position: cy.getElementById(i).position() }); cy.center(cy.getElementById(i)); }, ip);
+    const outside = () => cyEval(() => { const { cy } = window.threatbridge; return cy.nodes().not(".mark-hidden").filter((n) => {
+      const q = n.renderedPosition(); return q.x < 0 || q.y < 0 || q.x > cy.width() || q.y > cy.height(); }).map((n) => n.id()).sort(); });
+    const fitted = () => cyEval(() => {                   // the shown map fills the view, as Fit leaves it
+      const { cy } = window.threatbridge, zoom = cy.zoom();
+      cy.fit(cy.elements().not(".mark-hidden"), 20);
+      return Math.abs(cy.zoom() - zoom) < 0.01;
+    });
+    const note = async () => ((await page.locator("#unseen").isVisible()) ? page.textContent("#unseen-count") : null);
+    const theirs = async (method, ...ips) => {
+      for (const ip of ips) await elsewhere(method, ip);
+      const { version } = await shared();
+      await page.waitForFunction((n) => document.getElementById("compromised-section-count").textContent === n, String((await shared()).marked.length));
+      await settled();
+      return version;
+    };
+    await page.fill("#ip", A);
+    await page.fill("#ts", "2024-05-01T12:00:00Z");
+    await page.selectOption("#direction", "out");
+    await page.fill("#window", "1h");
+    await clickMap(page);
+    await waitStatus(/^10\.9\.0\.2: /);
+    await settled();
+    assert.deepEqual(await nodeIds(), [A, X, Y]);
+    await zoomTo(A);
+    const [still, here] = [await places(), await view()];
+    await theirs("post", A, F);
+    assert.deepEqual(await nodeIds(), [A, X, B, F, Y].sort());
+    const after = await places();
+    assert.deepEqual([A, X, Y].map((ip) => after[ip]), [A, X, Y].map((ip) => still[ip]));
+    assert.deepEqual(await view(), here);
+    const gone = (await outside()).filter((ip) => ip === B || ip === F);
+    assert.ok(gone.length > 0);
+    assert.equal(await note(), `${gone.length} host(s) outside the view`);
+    await shot("unseen");
+    await page.click("#unseen-fit");
+    assert.equal(await note(), null);
+    assert.deepEqual(await outside(), []);
+    const whole = await view();
+    await theirs("delete", A);                             // Y is on no line to F: hidden, and the rest stays
+    assert.deepEqual(await hidden(), [`${A}->${Y}`, Y].sort());
+    assert.deepEqual([await places(), await view()], [after, whole]);
+    await theirs("delete", F);
+    assert.deepEqual([await hidden(), await view()], [[], whole]);
+
+    // Nor when what the marks hide is found last, or the names of the hosts that came don't fit in the view.
+    for (const when of ["first", "last"]) {
+      await cyEval((gone) => {
+        const { cy } = window.threatbridge;
+        cy.fit(undefined, 5);
+        cy.remove(cy.nodes().filter((n) => gone.includes(n.id())));
+      }, [B, F]);
+      await settled();
+      const tight = await view();
+      let letGo, found = false;
+      const held = new Promise((r) => { letGo = r; });
+      await page.route("**/api/suspect", async (route) => { await held; found = true; await route.continue(); });
+      await page.route("**/api/machines", async (route) => {
+        const r = await route.fetch(), body = await r.json();
+        if (when === "first" || found) for (const h of body.hosts) h.names = [{ name: "w".repeat(40), source: "DNS" }];
+        await route.fulfill({ response: r, json: body });
+      });
+      for (const ip of [X, F]) await elsewhere("post", ip);
+      await page.waitForSelector("#path-list li.path");
+      await page.waitForFunction((ip) => window.threatbridge.cy.getElementById(ip).nonempty(), F);
+      letGo();
+      await page.waitForFunction(() => window.threatbridge.cy.elements(".mark-hidden").length > 0);
+      await settled();
+      await page.waitForFunction((ip) => window.threatbridge.cy.getElementById(ip).data("label").startsWith("www"), F);
+      assert.deepEqual([await hidden(), await view()], [[`${A}->${Y}`, Y].sort(), tight], when);
+      await page.unroute("**/api/suspect");
+      await page.unroute("**/api/machines");
+      await theirs("delete", X, F);
+    }
+    // Nor when the searches for this analyst's own mark, before it, failed.
+    await cyEval((gone) => {
+      const { cy } = window.threatbridge;
+      cy.fit(undefined, 5);
+      cy.remove(cy.nodes().filter((n) => gone.includes(n.id())));
+    }, [B, F]);
+    await settled();
+    const searches = /\/api\/(paths|suspect)\b/;
+    await page.route(searches, (route) => route.fulfill({ status: 400, json: { error: "not now" } }));
+    await page.fill("#compromised-ip", X);
+    await page.click("#compromised-form button");
+    await page.waitForSelector("#path-list >> text=The search stopped early.");
+    await settled();
+    await page.unroute(searches);
+    const before = await view();
+    await elsewhere("post", F);
+    await page.waitForFunction(() => window.threatbridge.cy.elements(".mark-hidden").length > 0);
+    await page.waitForSelector("#path-list li.path");
+    await settled();
+    assert.deepEqual([await hidden(), await view()], [[`${A}->${Y}`, Y].sort(), before]);
+    await theirs("delete", X, F);
+    await clickMap(page);
+    await waitStatus(/^10\.9\.0\.2: /);
+    await theirs("post", A, F);
+    await theirs("delete", A, F);
+    await cyEval(() => { window.threatbridge.cy.fit(undefined, 20); });
+
+    // This analyst's own mark: a map all in view stays so, and what is left fills it. Zoomed in, the view stays.
+    const markOwn = async (ip) => { await page.fill("#compromised-ip", ip); await page.click("#compromised-form button"); await page.waitForSelector(`#compromised-list li >> text=${ip}`); await settled(); };
+    await markOwn(F);
+    assert.deepEqual(await hidden(), [`${A}->${Y}`, Y].sort());
+    assert.ok(await fitted());
+    assert.ok((await view()).zoom >= whole.zoom);
+    await zoomTo(F);
+    const near = await view();
+    await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${F}') button`));
+    await page.waitForFunction(() => document.getElementById("compromised-section-count").textContent === "0");
+    await settled();
+    assert.deepEqual([await hidden(), await view()], [[], near]);
+    assert.ok((await outside()).includes(Y));
+    assert.equal(await note(), "1 host(s) outside the view", "Y, which came back; the others were there all along");
+    await cyEval((i) => { window.threatbridge.cy.center(window.threatbridge.cy.getElementById(i)); }, Y);
+    assert.equal(await note(), null, "in view by hand");
+
+    // A host taken off the map doesn't come back with the attack paths, but does when paths over it are asked for.
+    await cyEval(() => window.threatbridge.cy.fit());
+    await accepting(page, /^Remove /, () => menu(node(B), "Remove from map"));
+    await markOwn(A);
+    await markOwn(F);
+    await page.waitForSelector("#path-list li.path");
+    assert.equal(await page.textContent("#paths-count"), "1");
+    assert.ok(!(await nodeIds()).includes(B));
+    assert.deepEqual(await cyEval(() => window.threatbridge.cy.edges(".attack").map((e) => e.id())), [`${A}->${X}`]);
+    await page.fill("#route-src", A);
+    await page.fill("#route-dst", F);
+    await page.click("#route-form button");
+    await waitStatus(/^1 path/);
+    await settled();
+    assert.ok((await nodeIds()).includes(B));
+    await page.press("#window", "Enter");
+    await page.waitForFunction(() => window.threatbridge.cy.edges(".attack").length === 3);
+    await settled();
+    await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+    await page.waitForSelector("#compromised-list li", { state: "detached" });
+    await settled();
+  }
 
   // Clean up for the next test on this server.
   answer((d) => d.accept());

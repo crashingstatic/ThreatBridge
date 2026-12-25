@@ -43,7 +43,11 @@ label.button input { display: none; }
 #busy { align-self: center; color: var(--muted); }
 #busy button { margin-left: 4px; padding: 2px 8px; }
 main { display: flex; flex: 1; min-height: 300px; }
-#stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#unseen { position: absolute; z-index: 5; top: 10px; left: 50%; transform: translateX(-50%); padding: 5px 8px 5px 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+#unseen[hidden] { display: none; }
+#unseen button { margin-left: 6px; padding: 1px 10px; }
 #cy { flex: 1; min-height: 0; position: relative; }
 /* The connections in time order (D47). Its height is app.js's. */
 #strip { position: relative; display: flex; flex-direction: column; flex: none; background: var(--panel);

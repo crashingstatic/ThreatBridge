@@ -374,7 +374,7 @@ beacon list (*reported*).
 **44. A reload shows the last case's map over a new case (medium, small) — done, 2026-12-25.** `static/app.js:2203`. *Fix:* the map remembers
 which case it came from.
 
-**45. The view moves, or doesn't, at the wrong time (medium, medium).** `static/app.js:1493`. A teammate's mark moves the map
+**45. The view moves, or doesn't, at the wrong time (medium, medium) — done, 2026-12-25.** `static/app.js:1493`. A teammate's mark moves the map
 under the analyst's pointer; hosts that come back can be outside the view; after marks hide hosts the rest
 stay tiny. (Changing *Window* left suspect lines from the old Window: done with 31.)
 Hosts removed from the map can come back when anything is marked.

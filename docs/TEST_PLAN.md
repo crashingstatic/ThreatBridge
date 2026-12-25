@@ -573,6 +573,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | D48 Empty answers, both directions | `test_case.py` (each reason; hosts not in the evidence), `test_backends.py` (Security Onion's search, one that fails, the demo); `ui_case.mjs` (both directions with and without a time, the map's link, the report), `ui_actions.mjs` (the texts) | |
 | D49 The side panel | `ui_case.mjs` (what is open at first, what is remembered and what isn't, counts, a part asked for comes into view, details first and gone with their map, no hints, the legend), `ui_actions.mjs` (three paths, then all; the flow list keeps its place) | |
 | D50 Which evidence a map is from | `test_case.py` (the tag: files moved, added, other settings; no files; Security Onion); `ui_actions.mjs` (a reload over other evidence, the button, the map document, the report) | |
+| D51 Whose change moves the map | `ui_marks.mjs` (another analyst's marks, seen zoomed in, with the whole map in view, with what is hidden found last, with longer names, and after a failed search; the note and its button; the analyst's own marks; a removed host on an attack path) | |
 | ING-4 Addresses, ports, times, protocol | `test_sources.py`, `test_case.py`, `test_backends.py` (Elasticsearch fields, configurable); flow lines in `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 (field names on a live install) |
 | ING-5 FTP data connections, as Zeek names them | `test_sources.py` (control messages; active, passive and EPSV transfers; a non-FTP greeting, the wrong side, too late, used once; read in worker processes) | REAL-01 step 5, REAL-02 step 4 (a real FTP session against Zeek) |
 | ING-6 pcapng | `test_pcapng.py` (files written byte by byte; files written by Wireshark's `editcap` and `mergecap`) | |
@@ -622,6 +623,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | INT-16 The list of connections | `ui_list.mjs`; `test_perf.py` (500 connections of a million flows) | VIS-01 step 1 |
 | INT-17 Why nothing was found | As D48 | |
 | INT-18 A short side panel | As D49 | |
+| INT-19 The map stays still for others' changes | As D51 | |
 | INT-S2 Save and restore sessions | `test_sessions.py`; `ui_actions.mjs` (shared and as a file; an opened map's own marks), `ui_marks.mjs` (filters, marks and queries saved; version 1 maps; Share), `ui_smoke.mjs` (the URL) | XB-01 (dialogs and files in other browsers), SO-07 (kept across a redeploy) |
 | INT-S3 Export (JSON maps, CSV) | `test_marks.py` (`/api/export`, its limit); `ui_marks.mjs` (two CSV files, quoting, no formulas); `ui_actions.mjs` (map files) | XB-01 step 7b |
 | FIL-1 IP exclude list | `test_api.py`, `test_query.py`; `ui_smoke.mjs`, `ui_actions.mjs` | SO-02 |
