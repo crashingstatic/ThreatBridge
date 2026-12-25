@@ -129,6 +129,29 @@ def test_dhcp_in_a_capture(tmp_path):
         ("10.0.0.5", B, None, T + 901, T + 1501, [str(path)])]
 
 
+def test_only_an_ack_in_a_capture_is_a_lease(tmp_path):
+    """A server offering an address it then gives to nobody, or refusing one, ends no lease."""
+    packets = [(T, udp("10.0.0.1", "10.0.0.5", 67, 68, dhcp_message(5, A, yiaddr="10.0.0.5", lease=86400))),
+               (T + 600, udp("10.0.0.2", "255.255.255.255", 67, 68, dhcp_message(2, B, yiaddr="10.0.0.5", lease=86400))),
+               (T + 601, udp("10.0.0.2", "255.255.255.255", 67, 68, dhcp_message(6, B, yiaddr="10.0.0.5")))]
+    path = tmp_path / "cap.pcap"
+    write_pcap(path, packets)
+    obs = []
+    sources.read(sources.find([str(path)]), None, 1, None, obs)
+    assert dhcp.holdings(dhcp.named(obs)) == [("10.0.0.5", A, None, T, T + 86400, [str(path)])]
+
+
+def test_a_lease_takes_the_name_its_client_last_sent():
+    def said(name, t):
+        return (None, A, name, t, None, dhcp.NAME, "x")
+
+    def given(t):
+        return ("10.0.0.5", A, None, t, None, dhcp.ASSIGN, "x")
+    out = dhcp.named([said("old-name", T), said("new-name", T + 100), given(T + 200), said("later", T + 300)])
+    assert [o[2] for o in out] == ["new-name"]
+    assert [o[2] for o in dhcp.named([given(T - 5), said("first", T), said("second", T + 1)])] == ["first"]
+
+
 def test_a_case_keeps_who_held_each_address(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     d = tmp_path / "case"
@@ -178,6 +201,11 @@ def test_every_machine_that_held_an_address(tmp_path):
         {"mac": B, "name": "LAPTOP-7", "from": "2024-05-01T13:00:00.000Z", "until": None, "sources": ["dhcp.log"]}]}
     r = c.get("/api/machines?ip=10.0.0.5&range_to=2024-05-01T12:30:00Z").get_json()
     assert [h["mac"] for h in r["held_by"]] == [A]
+    # A lease that began before the time range and ran into it counts; one that ended before it doesn't.
+    r = c.get("/api/machines?ip=10.0.0.5&range_from=2024-05-01T12:30:00Z&range_to=2024-05-01T12:40:00Z").get_json()
+    assert [h["mac"] for h in r["held_by"]] == [A]
+    r = c.get("/api/machines?ip=10.0.0.5&range_from=2024-05-01T13:30:00Z").get_json()
+    assert [h["mac"] for h in r["held_by"]] == [B]
     assert c.get("/api/machines?ip=10.0.0.99").get_json()["held_by"] == []
     assert c.get("/api/machines?ip=nope").status_code == 400
 

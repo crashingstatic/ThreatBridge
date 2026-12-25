@@ -949,6 +949,16 @@ def test_protocols_from_the_payload(tcp_, payload, ports, expect):
     assert protocols.from_payload(tcp_, *ports, payload) == expect
 
 
+@pytest.mark.parametrize("port,service", [      # IANA's names, for the ports attackers move through
+    (22, "ssh"), (53, "dns"), (80, "http"), (88, "krb"), (135, "dce_rpc"), (139, "smb"), (389, "ldap"),
+    (443, "ssl"), (445, "smb"), (636, "ssl"), (1433, "tds"), (3389, "rdp"), (5900, "rfb"), (5985, "http"),
+    (5986, "ssl"),
+])
+def test_a_well_known_port_names_its_service(port, service):
+    assert protocols.name("tcp", 0, port, 51000) == service
+    assert protocols.name("tcp", 0, 49668, port) == service
+
+
 def test_protocol_names():
     assert protocols.name("tcp", protocols.HTTP, 443, 51000) == "http"       # the payload first
     assert protocols.name("icmp", 0, 0, 0) == "icmp"

@@ -177,6 +177,19 @@ def test_a_later_arrival_can_open_a_hop_the_earliest_cannot():
     assert paths == [[analysis.Hop("a", "b", 10 * H), analysis.Hop("b", "c", 30 * H)]] and not cut
 
 
+def test_the_hop_shown_is_the_one_nearest_the_selected_connection():
+    # v reached both a and b, which both reached x: of v's hops, the later one is shown before
+    # the connection, and of x's ways on to t, the earlier one after it, whatever the order.
+    for order in ((0, 500), (500, 0)):
+        g = build_graph([f("v", "a", order[0]), f("v", "b", order[1]), f("a", "x", 1000), f("b", "x", 1000),
+                         f("x", "y", 1100), f("y", "c", 1200), f("y", "d", 1200),
+                         f("c", "t", 2000 + order[0]), f("d", "t", 2000 + order[1])])
+        up, down = analysis.threat_line(g, "x", "y", 1100, 1100, W, 6)
+        late, soon = ("b", "c") if order == (0, 500) else ("a", "d")
+        assert up.via["v"] == analysis.Hop("v", late, 500)
+        assert down.via["t"] == analysis.Hop(soon, "t", 2000)
+
+
 def test_threat_line_through_a_connection_with_several_flows():
     # a -> b at 1h and again at 40h (two runs a day apart). Each run has its own before/after.
     g = build_graph([f("a", "b", 1 * H), f("a", "b", 40 * H),

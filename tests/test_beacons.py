@@ -90,6 +90,40 @@ def test_a_case_lists_its_beacons_and_long_connections(tmp_path):
     assert c.get("/api/flagged").get_json()["beacons"] == []
 
 
+def many(tmp_path, clients, server="10.0.0.9"):
+    """A case where `clients` hosts poll one server to the second, and one jittered beacon
+    scores below them all."""
+    rng = random.Random(5)
+    flows = [flow(f"10.1.{i // 250}.{i % 250 + 1}", server, 443, T + i / 1000 + 60 * k)
+             for i in range(clients) for k in range(10)]
+    flows += [flow(INFECTED, C2, 443, t) for t in jittered(30, 60, 0.1, rng, T + 100)]
+    cfg = Config(backend="case", live_dns=False, exclude_file=str(tmp_path / "ex.json"),
+                 compromised_file=str(tmp_path / "c.json"))
+    return create_app(cfg, CaseBackend(cfg, flows=sorted(flows, key=lambda f: f.start))).test_client()
+
+
+def test_a_cut_list_says_so(tmp_path):
+    c = many(tmp_path, 12)
+    r = c.get("/api/flagged?limit=12").get_json()
+    assert len(r["beacons"]) == 12 and INFECTED not in {b["src"] for b in r["beacons"]}       # it came 13th
+    assert r["truncated"] is True
+    r = c.get("/api/flagged?limit=13").get_json()
+    assert r["beacons"][-1]["src"] == INFECTED and r["truncated"] is False
+
+
+def test_excluded_hosts_take_no_place_in_the_list(tmp_path):
+    c = many(tmp_path, 12)
+    c.post("/api/excludes", json={"entry": "10.0.0.9"}, headers=WRITE)
+    assert [b["src"] for b in c.get("/api/flagged?limit=5").get_json()["beacons"]] == [INFECTED]
+
+
+@pytest.mark.xfail(strict=True, reason="docs/FIX_PLAN.md item 29: cut before the excluded hosts are left out")
+def test_however_many_flows_are_excluded_the_rest_is_listed(tmp_path):
+    c = many(tmp_path, 30)
+    c.post("/api/excludes", json={"entry": "10.0.0.9"}, headers=WRITE)
+    assert [b["src"] for b in c.get("/api/flagged?limit=5").get_json()["beacons"]] == [INFECTED]
+
+
 def test_the_settings_decide_what_is_listed(tmp_path):
     c = case(tmp_path, beacon_min=31, long_connection="2h")
     r = c.get("/api/flagged").get_json()

@@ -730,6 +730,12 @@ def test_inside_hosts_that_talked_to_an_address(tmp_path):
     assert len(r["hosts"]) == 2 and [e["target"] for e in r["connections"]] == ["10.0.0.5"]
 
 
+def test_a_cut_list_of_hosts_that_talked_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr("threatbridge.app.MAX_CONTACTS", 1)
+    r = contacts_client(tmp_path).get(f"/api/contacts?target={OUT1}").get_json()
+    assert ([h["ip"] for h in r["hosts"]], r["distinct_hosts"], r["truncated"]) == (["10.0.0.5"], 2, True)
+
+
 def test_a_network_and_a_domain_stand_for_their_addresses(tmp_path):
     c = contacts_client(tmp_path)
     r = c.get("/api/contacts?target=203.0.113.0/24").get_json()

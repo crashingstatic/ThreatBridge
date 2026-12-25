@@ -67,6 +67,8 @@ def test_explicit_credentials_and_kerberos():
     assert logons.claims_of(explicit)[0][1] == DC
     local = event(4648, "FS01", T, TargetUserName="admin", TargetServerName="localhost", IpAddress="127.0.0.1")
     assert logons.claims_of(local) == []
+    nobody = event(4648, "FS01", T, TargetUserName="-", TargetDomainName="-", TargetServerName="dc01", IpAddress=DC)
+    assert logons.claims_of(nobody) == []
     # 4768, a ticket-granting ticket from the domain controller to the client.
     tgt = event(4768, "DC01.corp.example", T, TargetUserName="alice", TargetDomainName="CORP.EXAMPLE",
                 IpAddress="::ffff:10.0.0.5")
@@ -96,6 +98,8 @@ def test_names_from_dhcp_dns_and_a_hosts_file(tmp_path):
             ("10.0.0.6", A, "ws-042", T + 7200, None, ["dhcpd.leases"]),
             ("10.0.0.7", B, "LAPTOP-7", T + 7200, None, ["dhcpd.leases"])]       # two at once: unsure
     dns = {"fs01.corp.example.": {FS: [T, T + 60]},
+           # Two addresses at once: the one answered throughout, not the one whose answer began or ended nearest.
+           "both.corp.example": {"10.0.0.22": [T, T + 100], "10.0.0.23": [T + 50.5, T + 50.6]},
            "web.corp.example": {"10.0.0.20": [T, T + 10], "10.0.0.21": [T + 1000, T + 1010]}}
     hosts = tmp_path / "hosts"
     hosts.write_text("# the client's names\n10.0.0.2  dc01.corp.example dc01   # the controller\n"
@@ -109,8 +113,10 @@ def test_names_from_dhcp_dns_and_a_hosts_file(tmp_path):
         ("laptop-7", T + 4000), ("laptop-7", T + 7300),                              # held two at once
         ("FS01.corp.example", T + 9999), ("fs01", T),                                # DNS, at any time
         ("web.corp.example", T + 5), ("web", T + 1005), ("web", T + 600),           # the nearest answer
+        ("both.corp.example", T + 50),
         ("DC01", T), ("dc01.corp.example.", T), ("split", T), ("nowhere", T)]] == [
-        WS, WS, WS, "10.0.0.6", WS, None, FS, FS, "10.0.0.20", "10.0.0.21", "10.0.0.21", DC, DC, None, None]
+        WS, WS, WS, "10.0.0.6", WS, None, FS, FS, "10.0.0.20", "10.0.0.21", "10.0.0.21", "10.0.0.22",
+        DC, DC, None, None]
 
 
 def test_each_claim_labels_the_flow_that_fits_it_best():
