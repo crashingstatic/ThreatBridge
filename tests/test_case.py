@@ -1,6 +1,8 @@
 """Post-mortem ("case") backend: the flow store, graph queries and the HTTP API on top of them."""
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -153,6 +155,83 @@ def test_an_interrupted_build_is_not_reused(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.Error):
         FlowStore(path).write(FLOWS, {}, [("/e/cap.pcap", 10, 5)])     # dies building the index
     assert not FlowStore(path).matches([("/e/cap.pcap", 10, 5)])
+    assert os.listdir(tmp_path) == []                                  # and leaves nothing
+
+
+def test_a_build_that_fails_keeps_the_case_before_it(tmp_path, monkeypatch):
+    path, evidence = str(tmp_path / "case.db"), [("/e/cap.pcap", 10, 5)]
+    FlowStore(path).write(FLOWS, {}, evidence)
+    monkeypatch.setattr(store_mod, "_INDEXES", "CREATE INDEX broken ON nowhere (x);")
+    with pytest.raises(sqlite3.Error):
+        FlowStore(path).write(FLOWS[:1], {}, [("/e/new.pcap", 1, 1)])
+    assert FlowStore(path).matches(evidence) and FlowStore(path).stats()[0] == len(FLOWS)
+
+
+KILLED = """
+import os, sys
+sys.path[:0] = {path!r}
+from threatbridge import store
+from threatbridge.model import Flow
+def die(rows, stage):
+    for n, row in enumerate(rows):
+        if n == 5000:
+            os._exit(9)
+        yield row
+store.counted = die
+flows = [Flow("10.0.0.1", "10.0.0.2", 1, 445, "tcp", n, n, 1, 60, "x") for n in range(9000)]
+store.FlowStore({db!r}).write(flows, {{}}, [])
+"""
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_a_killed_build_stops_nothing(tmp_path, before):
+    db, evidence = str(tmp_path / "case.db"), [("/e/cap.pcap", 10, 5)]
+    if before:
+        FlowStore(db).write(FLOWS, {}, evidence)
+    done = subprocess.run([sys.executable, "-c", KILLED.format(path=sys.path, db=db)], timeout=60)
+    assert done.returncode == 9 and os.path.exists(db + ".new")
+    assert FlowStore(db).matches(evidence) is before
+    FlowStore(db).write(FLOWS[:2], {}, evidence)                       # the next start builds as ever
+    assert FlowStore(db).matches(evidence) and os.listdir(tmp_path) == ["case.db"]
+
+
+def test_a_second_start_leaves_a_running_case_alone(tmp_path):
+    """Built anew under a server that has it open: that one goes on with the case it read."""
+    d = tmp_path / "case"
+    d.mkdir()
+    write_pcap(d / "cap.pcap", [(T, tcp("10.0.0.5", H, 50000, 445, SYN)), (T + 0.001, tcp(H, "10.0.0.5", 445, 50000, SYN | ACK))])
+    cfg = Config(backend="case", case_paths=[str(d)], case_db=str(tmp_path / "case.db"))
+    running = CaseBackend(cfg)
+    os.chmod(cfg.case_db, 0o640)
+    write_pcap(d / "cap.pcap", [(T, tcp("10.0.0.6", H, 50000, 445, SYN)), (T + 0.001, tcp(H, "10.0.0.6", 445, 50000, SYN | ACK))])
+    second = CaseBackend(cfg)
+    answers = {}
+
+    def ask(name, backend):
+        for _ in range(50):
+            answers.setdefault(name, set()).add(tuple(
+                backend.store.edge(client, H, [(0, 1e18)])[0] for client in ("10.0.0.5", "10.0.0.6")))
+
+    def ask_in_threads(*asked):                                        # as each request may come in a new one
+        threads = [threading.Thread(target=ask, args=args) for args in asked * 8]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    ask_in_threads(("running", running), ("second", second))
+    assert answers == {"running": {(1, 0)}, "second": {(0, 1)}}
+    assert os.stat(cfg.case_db).st_mode & 0o777 == 0o640               # who may read it stays
+    os.remove(cfg.case_db)
+    ask_in_threads(("gone", running))
+    assert answers["gone"] == {(1, 0)} and not os.path.exists(cfg.case_db)
+
+
+def test_a_link_to_the_case_database_stays_one(tmp_path):
+    (tmp_path / "big").mkdir()
+    os.symlink(tmp_path / "big" / "case.db", tmp_path / "case.db")
+    FlowStore(str(tmp_path / "case.db")).write(FLOWS, {}, [])
+    assert os.path.islink(tmp_path / "case.db") and os.listdir(tmp_path / "big") == ["case.db"]
 
 
 # ---- case backend queries -----------------------------------------------------------------
@@ -165,7 +244,7 @@ def test_graph_keeps_every_flow():
 
 def test_summary(backend):
     assert backend.summary() == {"flows": 9, "refused": 0, "denied": 0, "hosts": 7, "start": "2024-05-01T12:00:10.000Z",
-                                 "end": "2024-05-01T13:23:21.000Z", "dns_names": 0, "leases": 0, "logons": 0,
+                                 "end": "2024-05-01T13:23:21.000Z", "dns_names": 0, "leases": 0, "dhcp_read_as_utc": [], "logons": 0,
                                  "unread": {"files": 0, "in_part": 0, "total": 0, "list": []}}
 
 
@@ -322,7 +401,7 @@ def test_api_neighbors_from_pcap_directory(tmp_path):
 def test_an_empty_case_works_end_to_end(tmp_path):
     c = case_client(tmp_path, [])
     assert c.get("/api/config").get_json()["case"] == {
-        "flows": 0, "refused": 0, "denied": 0, "hosts": 0, "start": None, "end": None, "dns_names": 0, "leases": 0, "logons": 0,
+        "flows": 0, "refused": 0, "denied": 0, "hosts": 0, "start": None, "end": None, "dns_names": 0, "leases": 0, "dhcp_read_as_utc": [], "logons": 0,
                                  "unread": {"files": 0, "in_part": 0, "total": 0, "list": []}}
     assert c.get(f"/api/resolve?ip={H}&direction=in").status_code == 200
     assert c.get(f"/api/neighbors?ip={H}&ts=2024-05-01T12:00:00Z").get_json()["peers"] == []

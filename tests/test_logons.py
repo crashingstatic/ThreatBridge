@@ -31,14 +31,16 @@ def event(number, computer, t, **data):
                       "EventData": data}}
 
 
-def logon(computer, t, user, ip, logon_type=3, domain="CORP"):
+def logon(computer, t, user, ip, logon_type=3, domain="CORP", port="-"):
     return event(4624, computer, t, TargetUserName=user, TargetDomainName=domain, LogonType=logon_type,
-                 IpAddress=ip, IpPort="50000")
+                 IpAddress=ip, IpPort=port)
 
 
 def test_network_logons():
-    [c] = logons.claims_of(logon("FS01.corp.example", T, "alice", WS), "sec.evtx")
-    assert c == (WS, ("name", "FS01.corp.example"), T, "CORP\\alice", 4624, 3, SMB, "sec.evtx")
+    [c] = logons.claims_of(logon("FS01.corp.example", T, "alice", WS, port="50000"), "sec.evtx")
+    assert c == (WS, ("name", "FS01.corp.example"), T, "CORP\\alice", 4624, 3, SMB, "sec.evtx", 50000, None)
+    for port in ("-", "0", "", "x", None, "70000"):
+        assert logons.claims_of(logon("FS01", T, "alice", WS, port=port))[0].client_port is None
     # Remote desktop, from an IPv4-mapped address; the event ID as the evtx library gives some.
     rdp = logon("DC01", T, "admin", "::ffff:10.0.0.9", 10)
     rdp["Event"]["System"]["EventID"] = {"#attributes": {"Qualifiers": 0}, "#text": 4624}
@@ -47,6 +49,7 @@ def test_network_logons():
     # anonymous logon, other events, and records without a time or host.
     for rec in (logon("FS01", T, "alice", WS, 2), logon("FS01", T, "alice", "127.0.0.1"),
                 logon("FS01", T, "alice", "::1"), logon("FS01", T, "alice", "-"), logon("FS01", T, "WS-042$", WS),
+                logon("FS01", T, "WS-042$@CORP.EXAMPLE", WS),
                 logon("FS01", T, "ANONYMOUS LOGON", WS, domain="NT AUTHORITY"), logon("FS01", T, "-", WS),
                 event(4625, "FS01", T, TargetUserName="alice", LogonType=3, IpAddress=WS),
                 logon("", T, "alice", WS), {"Event": {"System": {"EventID": 4624}}}, {"Event": {"System": "x"}},
@@ -58,13 +61,22 @@ def test_network_logons():
 
 
 def test_explicit_credentials_and_kerberos():
-    # 4648, on the host the account came from: to an address, or to a server named.
+    # 4648, on the host the credentials were used on: from there to the server named.
     explicit = event(4648, "FS01.corp.example", T, TargetUserName="admin", TargetDomainName="CORP",
                      TargetServerName="dc01", IpAddress="-")
     assert logons.claims_of(explicit)[0][:6] == (("name", "FS01.corp.example"), ("name", "dc01"), T, "CORP\\admin",
                                                  4648, None)
-    explicit["Event"]["EventData"]["IpAddress"] = DC
-    assert logons.claims_of(explicit)[0][1] == DC
+    # Its address is the client's that made it do so (a remote desktop session, say), unless its port is
+    # a service's: then it is the server's.
+    explicit["Event"]["EventData"].update(IpAddress=WS, IpPort="50000")
+    assert [(c.src, c.dst, c.client_port) for c in logons.claims_of(explicit)] == [
+        (("name", "FS01.corp.example"), ("name", "dc01"), None), (WS, ("name", "FS01.corp.example"), 50000)]
+    explicit["Event"]["EventData"].update(IpAddress=DC, IpPort="445")
+    assert [(c.src, c.dst, c.ports, c.client_port) for c in logons.claims_of(explicit)] == [
+        (("name", "FS01.corp.example"), DC, {445}, None)]
+    explicit["Event"]["EventData"].update(TargetServerName="localhost", IpAddress=WS, IpPort="0")
+    assert [(c.src, c.dst, c.client_port) for c in logons.claims_of(explicit)] == [
+        (WS, ("name", "FS01.corp.example"), None)]
     local = event(4648, "FS01", T, TargetUserName="admin", TargetServerName="localhost", IpAddress="127.0.0.1")
     assert logons.claims_of(local) == []
     nobody = event(4648, "FS01", T, TargetUserName="-", TargetDomainName="-", TargetServerName="dc01", IpAddress=DC)
@@ -73,7 +85,9 @@ def test_explicit_credentials_and_kerberos():
     tgt = event(4768, "DC01.corp.example", T, TargetUserName="alice", TargetDomainName="CORP.EXAMPLE",
                 IpAddress="::ffff:10.0.0.5")
     assert logons.claims_of(tgt) == [(WS, ("name", "DC01.corp.example"), T, "CORP.EXAMPLE\\alice", 4768, None,
-                                      {88}, "")]
+                                      {88}, "", None, None)]
+    tgt["Event"]["EventData"].update(IpPort="50009", TargetSid="S-1-5-21-1-2-3-1104")
+    assert logons.claims_of(tgt)[0][8:] == (50009, "S-1-5-21-1-2-3")
     # 4769, a service ticket: the client to the controller, and the client to the service's host.
     ticket = event(4769, "DC01", T, TargetUserName="alice@CORP.EXAMPLE", TargetDomainName="CORP.EXAMPLE",
                    ServiceName="FS01$", IpAddress=WS)
@@ -119,6 +133,67 @@ def test_names_from_dhcp_dns_and_a_hosts_file(tmp_path):
         DC, DC, None, None]
 
 
+def test_the_hosts_file_comes_first():
+    held = [(WS, A, "fs01", T, None, ["dhcpd.leases"]), ("10.0.0.40", A, "dc01.lab.example", T, None, ["dhcpd.leases"])]
+    dns = {"fs01.corp.example": {"10.0.0.50": [T, T]}, "dc01.corp.example": {DC: [T, T]}}
+    names = logons.Names(held, dns, {"fs01.corp.example": [FS], "dc01.lab.example": ["10.0.0.60"], "nas": ["10.0.0.70"],
+                                     "two": ["10.0.0.71", "10.0.0.72"]})
+    assert [names.resolve(n, T) for n in ("fs01", "FS01.corp.example.", "nas", "nas.corp.example")] == [
+        FS, FS, "10.0.0.70", "10.0.0.70"]
+    # Another domain's host with the same first label isn't the one meant.
+    assert names.resolve("dc01.corp.example", T) != "10.0.0.60" and names.resolve("dc01.lab.example", T) == "10.0.0.60"
+    assert names.resolve("two", T) is None
+
+
+def test_an_event_labels_the_connection_from_the_port_it_tells():
+    # (start, source port, destination port, protocol, end): the session of port 50001 has been open for hours.
+    flows = [(T - 9000, 50001, 445, "tcp", T + 50), (T - 5000, 50002, 445, "tcp", T - 4000), (T, 50003, 445, "tcp", T + 9)]
+
+    def between(src, dst, lo, hi):
+        return [f[:4] for f in flows if lo <= f[0] <= hi]
+
+    def from_port(src, dst, sport, lo, hi):
+        return [f[:4] for f in flows if f[1] == sport and f[0] <= hi and f[4] >= lo]
+
+    def label(port, t=T):
+        claim = logons.Claim(WS, FS, t, "CORP\\alice", 4624, 3, SMB, "a", port)
+        return [found[3] for found in logons.match([claim], logons.Names(), between, from_port, 120)]
+
+    assert label(50001) == [50001] and label(None) == [50003]
+    assert label(50002) == [] and label(50009) == []         # over by then, or not in the evidence: not another one
+    assert label(50002, T - 3950) == [50002]
+
+
+SID, OTHER = "S-1-5-21-1-2-3", "S-1-5-21-4-5-6"
+
+
+def shown(*accounts):
+    """one_name for accounts, or (account, domain SID) pairs, in the order they were seen."""
+    pairs = [a if isinstance(a, tuple) else (a, None) for a in accounts]
+    return logons.one_name([logons.Claim(WS, FS, T + n, name, 4624, 3, SMB, "a", None, sid)
+                            for n, (name, sid) in enumerate(pairs)])
+
+
+def test_one_user_has_one_name():
+    spelled = ["alice@CORP.EXAMPLE", "corp.example\\Alice", "CORP\\alice", "corp\\ALICE"]
+    assert set(shown(*spelled).values()) == {"CORP\\alice"}
+    # Only the DNS name seen: the first spelling.
+    assert set(shown(*spelled[:2]).values()) == {"alice@CORP.EXAMPLE"}
+    # A short name that isn't the DNS name's first label: the SID says whose it is.
+    named = shown(("CONTOSO\\alice", SID), ("corp.contoso.example\\alice", SID), "bob@corp.contoso.example", "CONTOSO\\bob")
+    assert named["corp.contoso.example\\alice"] == "CONTOSO\\alice" and named["bob@corp.contoso.example"] == "CONTOSO\\bob"
+
+
+def test_users_who_only_look_alike_keep_their_names():
+    for accounts in (["CORP\\alice", "LAB\\alice"], ["CORP\\alice", "CORP\\bob"], ["CORP\\alice", "alice"],
+                     ["FS01\\administrator", "CORP\\administrator"],
+                     # Machines installed from one image have one SID; two domains may share a first label.
+                     [("FS01\\administrator", SID), ("FS02\\administrator", SID)],
+                     [("CORP\\alice", SID), ("alice@corp.other.example", OTHER)]):
+        named = shown(*accounts)
+        assert len(set(named.values())) == 2 and all(name == spelled for spelled, name in named.items())
+
+
 def test_each_claim_labels_the_flow_that_fits_it_best():
     flows = {(WS, FS): [(T + 5, 50001, 80, "tcp"), (T + 30, 50002, 445, "tcp"), (T + 200, 50003, 445, "tcp")],
              (FS, DC): [(T + 50, 50010, 3389, "tcp")]}
@@ -134,12 +209,13 @@ def test_each_claim_labels_the_flow_that_fits_it_best():
               (WS, ("name", "FS01"), T - 500, "CORP\\carol", 4624, 3, SMB, "e"),   # no flow near it
               (WS, ("name", "nowhere"), T, "CORP\\dave", 4624, 3, SMB, "f"),       # a name not known
               (WS, ("name", "ws-042"), T, "CORP\\erin", 4624, 3, SMB, "g")]        # to itself
-    assert logons.match(claims, names, between, 120) == [
+    claims = [logons.Claim(*c) for c in claims]
+    assert logons.match(claims, names, between, None, 120) == [
         (WS, FS, T + 30, 50002, 445, "tcp", "CORP\\alice", 4624, 3, T, "FS01", "a"),
         (WS, FS, T + 5, 50001, 80, "tcp", "CORP\\bob", 4769, None, T, "FS01", "c"),
         (FS, DC, T + 50, 50010, 3389, "tcp", "CORP\\admin", 4648, None, T + 45, "fs01", "d")]
     # Closer in time, the only flow near alice's logon is not on a port it prefers: still hers.
-    assert [m[2:7] for m in logons.match(claims, names, between, 10)][:2] == [
+    assert [m[2:7] for m in logons.match(claims, names, between, None, 10)][:2] == [
         (T + 5, 50001, 80, "tcp", "CORP\\alice"), (T + 5, 50001, 80, "tcp", "CORP\\bob")]
 
 
@@ -305,15 +381,13 @@ def test_the_accounts_that_made_a_connections_flows(tmp_path):
     assert c.get(q).get_json() == {
         "src": WS, "dst": FS, "start": "2024-05-01T12:00:00.000Z", "end": "2024-05-01T14:00:00.000Z", "accounts": [
             {"account": "CORP\\alice", "flows": 2, "first_seen": "2024-05-01T12:01:00.000Z",
-             "last_seen": "2024-05-01T12:15:00.000Z", "events": [4624]},
-            {"account": "alice@CORP.EXAMPLE", "flows": 1, "first_seen": "2024-05-01T12:15:00.000Z",
-             "last_seen": "2024-05-01T12:15:00.000Z", "events": [4769]},
+             "last_seen": "2024-05-01T12:15:00.000Z", "events": [4624, 4769]},
             {"account": "CORP\\bob", "flows": 1, "first_seen": "2024-05-01T14:00:00.000Z",
              "last_seen": "2024-05-01T14:00:00.000Z", "events": [4624]}]}
     # The 4624 at 12:15:02 and the 4769 at 12:14:59 both name the flow at 12:15.
     r = c.get(f"/api/flows?src={WS}&dst={FS}&from=2024-05-01T12:10:00Z&to=2024-05-01T12:20:00Z").get_json()
     assert [(a["account"], a["event"]) for a in r["flows"][0]["accounts"]] == [
-        ("alice@CORP.EXAMPLE", 4769), ("CORP\\alice", 4624)]
+        ("CORP\\alice", 4769), ("CORP\\alice", 4624)]
     # A time range narrows the answer; POST takes the same.
     r = c.post("/api/accounts", json={"src": WS, "dst": FS, "from": "2024-05-01T12:00:00Z",
                                       "to": "2024-05-01T14:00:00Z", "range_to": "2024-05-01T12:10:00Z"},
@@ -323,6 +397,16 @@ def test_the_accounts_that_made_a_connections_flows(tmp_path):
                  ).get_json()["accounts"] == []
     assert c.get(f"/api/accounts?src=x&dst={FS}&from=2024-05-01T12:00:00Z&to=2024-05-01T14:00:00Z"
                  ).status_code == 400
+
+
+def test_a_logon_over_a_session_open_for_hours(tmp_path):
+    flows = [Flow(WS, FS, 50000, 445, "tcp", T, T + 9000, 2, 120, "x.pcap", "smb"),
+             Flow(WS, FS, 50001, 445, "tcp", T + 8000, T + 8001, 2, 120, "x.pcap", "smb")]
+    backend = CaseBackend(Config(backend="case"), flows=flows, dns={"fs01": {FS: [T, T]}},
+                          events=[logon("FS01", T + 8000, "alice", WS, port="50000")])
+    page = backend.flows(WS, FS, datetime.fromtimestamp(T, timezone.utc), datetime.fromtimestamp(T + 9000, timezone.utc), 0, 10)
+    assert [(f["sport"], [a["account"] for a in f["accounts"]]) for f in page["flows"]] == [
+        (50000, ["CORP\\alice"]), (50001, [])]
 
 
 def test_accounts_need_the_case_backend(tmp_path):

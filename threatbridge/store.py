@@ -3,10 +3,15 @@
 The graph (graph.py) keeps only host pairs and flow start times; anything that needs the
 flows themselves asks the store. The file is a derived cache of the evidence: it records
 which files it was built from, so a case can be reopened without re-reading them.
+
+A new one is built beside the file and takes its place when it is whole, so a build that is
+killed changes nothing, and a server that has the old one open goes on using that.
 """
 import json
+import os
 import sqlite3
 import threading
+from contextlib import suppress
 
 from . import beacons
 from .filters import in_network
@@ -14,7 +19,7 @@ from .model import STATES, Flow
 from .progress import QUIET, counted
 from .sources.unread import NotRead
 
-VERSION = "13"  # changes when flows are read or scored differently, so older stores are rebuilt
+VERSION = "14"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
 CREATE TABLE flow (src TEXT, dst TEXT, sport INTEGER, dport INTEGER, proto TEXT,
                    start_ts REAL, end_ts REAL, packets INTEGER, bytes INTEGER, source TEXT,
@@ -38,7 +43,6 @@ _INSERT_UNREAD = "INSERT INTO unread VALUES (?,?,?,?,?,?)"
 _BEACON_INDEX = "CREATE INDEX beacon_group ON beacon (src, dst, dport, proto);"
 _TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "unread", "meta"}
 _FAR = 1e18  # seconds
-_DROP = "".join(f"DROP TABLE IF EXISTS {t};" for t in sorted(_TABLES))
 _COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service, " \
     "f.state, f.bytes_sent, f.bytes_received"
 # Destination ports and protocols per peer, for flows between a host and its peers (one JSON
@@ -90,42 +94,101 @@ def _ports_and_protocols(rows):
 
 
 class NotAStore(Exception):
-    """The file is some other SQLite database."""
+    """The file is some other SQLite database, or no database."""
+
+
+def _connect(path, **options):
+    conn = sqlite3.connect(path, **options)
+    conn.create_function("ip_in_net", 2, in_network, deterministic=True)   # filters.py
+    return conn
 
 
 class FlowStore:
     def __init__(self, path):
-        self.path = path
+        """The store in the file `path`, as it is when it is first read or written."""
+        self.path, self._first = path, None
+        self._start_over()
+
+    def _start_over(self):
+        if self._first is not None:
+            self._first.close()
         self._local = threading.local()  # one connection per thread
+        self._first = self._file = None  # the first connection, and which file it opened
+        self._opening = threading.Lock()
+
+    def _on_disk(self):
+        """Which file has the store's name now; None if there is none."""
+        with suppress(OSError):
+            st = os.stat(self.path)
+            return st.st_dev, st.st_ino
+        return None
 
     def _db(self):
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = self._local.conn = sqlite3.connect(self.path)
-            conn.create_function("ip_in_net", 2, in_network, deterministic=True)   # filters.py
+            with self._opening:
+                if self._first is None:
+                    # Without Python's cache of statements, which two threads could fill in at once.
+                    self._first = _connect(self.path, check_same_thread=False, cached_statements=0)
+                    self._file = self._on_disk()
+                    conn = self._first
+            if conn is None and self._on_disk() == self._file:
+                conn = _connect(self.path)
+            if conn is None or self._on_disk() != self._file:
+                # Another start built the case anew: this one keeps to the file it read, which only
+                # its first connection still has. Threads may share it (SQLite's default, "serialized").
+                conn = self._first
+            self._local.conn = conn
         return conn
 
     # ---- building ---------------------------------------------------------------------
 
     def write(self, flows, dns, evidence, progress=None, leases=(), logons=None, unread=()):
-        """Replace the contents with `flows`, the passive DNS map, the DHCP holdings
+        """Replace the file with one that holds `flows`, the passive DNS map, the DHCP holdings
         (dhcp.holdings), the evidence manifest [(path, size, mtime_ns)] and what of the evidence
         wasn't read (`unread`: unread.NotRead). `logons`, if given,
-        is called with flows_between once the flows are in, and gives the logon labels
-        (logons.match). `progress` (see progress.py) shows how far it has got."""
-        progress = progress or QUIET
-        db = self._db()
+        is called with flows_between and flows_from_port once the flows are in, and gives the logon
+        labels (logons.match). `progress` (see progress.py) shows how far it has got."""
+        self._may_replace()
+        path = os.path.realpath(self.path)
+        new = path + ".new"
+        with suppress(FileNotFoundError):
+            os.remove(new)                 # of a build that was killed
+        self._start_over()
+        db = self._local.conn = _connect(new)
         try:
-            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self._fill(db, flows, dns, evidence, progress or QUIET, leases, logons, unread)
+            db.close()
+            with open(new, "rb+") as fh:   # whole on disk before it takes the old one's place
+                os.fsync(fh.fileno())
+            with suppress(FileNotFoundError):
+                os.chmod(new, os.stat(path).st_mode & 0o7777)
+            os.replace(new, path)
+        except BaseException:
+            db.close()
+            with suppress(FileNotFoundError):
+                os.remove(new)
+            raise
+        finally:
+            self._start_over()
+
+    def _may_replace(self):
+        """NotAStore if the file that is there now is something else than a store."""
+        if not os.path.exists(self.path):
+            return
+        try:
+            tables = {name for (name,) in self._db().execute("SELECT name FROM sqlite_master WHERE type='table'")}
         except sqlite3.OperationalError:   # e.g. locked: a database, but not one to touch now
             raise
-        except sqlite3.DatabaseError:      # some other kind of file
+        except sqlite3.DatabaseError:      # some other kind of file, or a damaged one
             tables = {"?"}
         if tables - _TABLES:
-            raise NotAStore(f"{self.path} is not a ThreatBridge case database; not overwriting it")
-        db.execute("PRAGMA journal_mode=OFF")  # a cache: if a build is interrupted, rebuild
+            raise NotAStore(f"{self.path} is not a ThreatBridge case database, or it is damaged; not overwriting it")
+
+    def _fill(self, db, flows, dns, evidence, progress, leases, logons, unread):
+        db.execute("PRAGMA journal_mode=OFF")  # if the build is interrupted, the file goes
         db.execute("PRAGMA synchronous=OFF")
-        db.executescript(_DROP + _SCHEMA)
+        db.executescript(_SCHEMA)
         with db, progress.stage("Saving the flows", len(flows)) as stage:
             db.executemany("INSERT INTO flow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ((f.src, f.dst, f.sport, f.dport, f.proto, f.start, f.end, f.packets,
@@ -154,10 +217,12 @@ class FlowStore:
             db.execute(_BEACON_INDEX)
         if logons is not None:
             with db, progress.stage("Matching logons"):
-                labels = list(logons(self.flows_between))      # reads the flows: before writing
+                db.execute("CREATE INDEX flow_port ON flow (src, dst, sport)")      # for this only
+                labels = list(logons(self.flows_between, self.flows_from_port))      # reads the flows: before writing
+                db.execute("DROP INDEX flow_port")
                 db.executemany("INSERT INTO logon VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", labels)
                 db.execute("CREATE INDEX logon_flow ON logon (src, dst, start_ts)")
-        with db:   # last: a build that stopped before here is never reused
+        with db:
             db.execute("INSERT INTO meta VALUES ('version', ?)", (VERSION,))
 
     def set_unread(self, items):
@@ -167,6 +232,8 @@ class FlowStore:
 
     def matches(self, evidence):
         """True if the store was built from exactly these files, unchanged."""
+        if not os.path.exists(self.path):
+            return False
         try:
             db = self._db()
             version = db.execute("SELECT value FROM meta WHERE key='version'").fetchone()
@@ -207,6 +274,13 @@ class FlowStore:
         wasn't stopped."""
         return self._db().execute("SELECT start_ts, sport, dport, proto FROM flow WHERE src = ? AND dst = ? "
                                   "AND start_ts BETWEEN ? AND ? AND state = ''", (src, dst, lo, hi)).fetchall()
+
+    def flows_from_port(self, src, dst, sport, lo, hi):
+        """(start, sport, dport, proto) of every flow src -> dst from the port `sport` that was open at
+        some time in [lo, hi] and wasn't stopped."""
+        return self._db().execute("SELECT start_ts, sport, dport, proto FROM flow WHERE src = ? AND dst = ? "
+                                  "AND sport = ? AND start_ts <= ? AND end_ts >= ? AND state = ''",
+                                  (src, dst, sport, hi, lo)).fetchall()
 
     def logons(self, src, dst, lo, hi):
         """The logon labels (logons.match) of the flows src -> dst that started in [lo, hi]:

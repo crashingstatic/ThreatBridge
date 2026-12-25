@@ -2891,6 +2891,13 @@
       "description": "DHCP holdings: who held which address when (D27)",
       "type": "integer"
      },
+     "dhcp_read_as_utc": {
+      "description": "Windows DHCP logs whose times, their server's local time, were read as UTC because TB_DHCP_TIMEZONE isn't set",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "logons": {
       "description": "flows labelled with the account that made them, from Windows Security events (D28)",
       "type": "integer"
@@ -2908,6 +2915,7 @@
      "end",
      "dns_names",
      "leases",
+     "dhcp_read_as_utc",
      "logons",
      "unread"
     ],

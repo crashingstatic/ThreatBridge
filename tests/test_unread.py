@@ -409,13 +409,14 @@ def test_ipv6_leases(tmp_path):
     left = {}
     assert dhcp.read_isc(LEASES6, left) == [
         ("2001:db8::5", "00:11:22:33:44:55", None, T - 4 * 3600, T + 8 * 3600, "assign"),
+        ("2001:db8::6", "66:77:88:99:aa:bb", None, T - 2 * 3600, None, "release"),
         ("2001:db8::7", "66:77:88:99:aa:bb", None, T - 3 * 3600, T + 9 * 3600, "assign")]
     assert left == {dhcp.UNKNOWN_CLIENT: 1}                                   # identified by a UUID
     rawbytes.pcap(tmp_path / "a.pcap", GOOD)
     (tmp_path / "dhcpd6.leases").write_text(LEASES6.split("\n", 1)[1])        # told without its first line
     observations = []
     _, unread = read(tmp_path, dhcp_observations=observations)
-    assert len(observations) == 2 and unread == [f"dhcpd6.leases: 1 {dhcp.UNKNOWN_CLIENT}"]
+    assert len(observations) == 3 and unread == [f"dhcpd6.leases: 1 {dhcp.UNKNOWN_CLIENT}"]
 
 
 # ---- bad lines and files (item 15) ---------------------------------------------------------------

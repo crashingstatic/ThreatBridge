@@ -84,6 +84,100 @@ def test_windows_audit_log_in_its_servers_time_zone():
         dhcp.timezone_named("Mars/Olympus")
 
 
+HEADER = "\t\tMicrosoft DHCP Service Activity Log\n\nID,Date,Time,Description,IP Address,Host Name,MAC Address,User Name, " \
+    "TransactionID, QResult,Probationtime, CorrelationID,Dhcid,VendorClass(Hex),VendorClass(ASCII),UserClass(Hex)," \
+    "UserClass(ASCII),RelayAgentInformation,DnsRegError.\r\n"
+
+
+def windows(*rows, tz=UTC):
+    """What read_windows gives for (event, date, time, host name, MAC address) rows about 10.0.0.5."""
+    left = {}
+    text = HEADER + "".join(f"{e},{date},{clock},Assign,10.0.0.5,{name},{mac},,77,0,,,,,,,,,0\r\n"
+                            for e, date, clock, name, mac in rows)
+    return dhcp.read_windows(text, tz, left), left
+
+
+def test_a_name_the_client_chose_cannot_hide_its_lease():
+    # Line breaks that aren't the log's own, quotes, a comma: the lease is still the machine's.
+    for name in ("a\x85b", "a\x0bb", "a\x1cb", "a\u2028b", '"a', 'a"b"', "a,b", '"a,b', ",", "a,,b,"):
+        obs, left = windows((10, "05/01/24", "12:00:00", name, "001122334455"), (10, "05/01/24", "13:00:00", "x", "66778899AABB"))
+        assert obs == [("10.0.0.5", A, name.strip() if name != "," else ",", T, None, "assign"),
+                       ("10.0.0.5", B, "x", T + 3600, None, "assign")] and left == {}, name
+    # A name that looks like the columns after it: nobody can tell, so nobody is named, the machine
+    # before it doesn't keep the address, and it is counted.
+    obs, left = windows((10, "05/01/24", "12:00:00", "x", "66778899AABB"),
+                        (10, "05/01/24", "13:00:00", "x,66778899AABB,,1,0", "001122334455"))
+    assert left == {dhcp.AMBIGUOUS: 1}
+    [held] = dhcp.holdings(obs)
+    assert held[1:5] == (B, "x", T, T + 3600)
+
+
+def test_older_windows_logs_have_fewer_columns():
+    text = "Microsoft DHCP Service Activity Log\nID Date,Time\nID,Date,Time,Description,IP Address,Host Name,MAC Address\n" \
+        "10,05/01/24,12:00:00,Assign,10.0.0.5,ws,001122334455,\n10,05/01/24,12:00:01,Assign,10.0.0.6\n"
+    left = {}
+    assert dhcp.read_windows(text, UTC, left) == [("10.0.0.5", A, "ws", T, None, "assign")]
+    assert left == {dhcp.UNREADABLE: 1}
+
+
+def test_an_expiry_that_names_no_machine_ends_the_lease():
+    obs, _ = windows((10, "05/01/24", "12:00:00", "ws", "001122334455"), (17, "05/01/24", "20:00:00", "", ""),
+                     (10, "05/01/24", "20:00:00", "other", "66778899AABB"), (18, "05/01/24", "23:00:00", "", ""))
+    assert [h[1:5] for h in dhcp.holdings(obs)] == [(A, "ws", T, T + 8 * 3600), (B, "other", T + 8 * 3600, T + 11 * 3600)]
+    # Written the other way round in the same second, it isn't of the lease just given.
+    assert [h[1:5] for h in dhcp.holdings([obs[0], obs[2], obs[1]])] == [
+        (A, "ws", T, T + 8 * 3600), (B, "other", T + 8 * 3600, None)]
+
+
+def test_a_release_and_a_new_lease_in_one_second_come_in_their_order():
+    given, over = ("10.0.0.5", A, "ws", T, None, "assign", "x"), ("10.0.0.5", A, "ws", T + 60, None, "release", "x")
+    again = ("10.0.0.5", A, "ws", T + 60, None, "assign", "x")
+    assert [h[3:5] for h in dhcp.holdings([given, over, again])] == [(T, T + 60), (T + 60, None)]
+    assert [h[3:5] for h in dhcp.holdings([given, again, over])] == [(T, T + 60)]
+
+
+def test_the_hour_that_comes_twice():
+    chicago = dhcp.timezone_named("America/Chicago")            # 2024-11-03: 01:59:59 CDT, then 01:00:00 CST
+    obs, _ = windows((10, "11/03/24", "01:10:00", "ws", "001122334455"), (24, "11/03/24", "01:50:00", "", ""),
+                     (11, "11/03/24", "01:05:00", "ws", "001122334455"), (11, "11/03/24", "01:55:00", "ws", "001122334455"),
+                     (12, "11/03/24", "02:05:00", "ws", "001122334455"), tz=chicago)
+    assert [o[3] for o in obs] == [at(f"2024-11-03T{t}:00") for t in ("06:10", "07:05", "07:55", "08:05")]
+    # On other days a line out of order keeps its time.
+    obs, _ = windows((10, "05/01/24", "01:10:00", "ws", "001122334455"), (11, "05/01/24", "01:05:00", "ws", "001122334455"),
+                     tz=chicago)
+    assert [o[3] for o in obs] == [at("2024-05-01T06:10:00"), at("2024-05-01T06:05:00")]
+
+
+def isc(*blocks):
+    """The holdings of a leases file for 10.0.0.7: (start, end, state, MAC address) in the order written."""
+    left = {}
+    text = "".join(f"lease 10.0.0.7 {{\n  starts 3 2024/05/01 {start};\n  ends 3 2024/05/01 {end};\n  binding state {state};\n"
+                   "  next binding state free;\n" + (f"  hardware ethernet {mac};\n" if mac else "") + "}\n"
+                   for start, end, state, mac in blocks)
+    held = dhcp.holdings([o + ("dhcpd.leases",) for o in dhcp.read_isc(text, left)])
+    assert left == {}
+    return [(h[1], *(datetime.fromtimestamp(t, timezone.utc).strftime("%H:%M") for t in h[3:5])) for h in held]
+
+
+def test_isc_releases_end_the_lease():
+    given, renewed = ("08:00:00", "12:00:00", "active", A), ("10:00:00", "14:00:00", "active", A)
+    assert isc(given, ("08:00:00", "09:00:00", "free", A)) == [(A, "08:00", "09:00")]             # released
+    assert isc(given, renewed, ("10:00:00", "11:00:00", "free", A)) == [(A, "08:00", "11:00")]
+    assert isc(given, ("08:00:00", "12:00:00", "free", A)) == [(A, "08:00", "12:00")]             # ran out
+    assert isc(given, ("08:00:00", "09:00:00", "free", None), ("09:00:00", "13:00:00", "active", B)) == [
+        (A, "08:00", "09:00"), (B, "09:00", "13:00")]
+    assert isc(given, ("08:00:00", "09:00:00", "released", A), ("09:30:00", "13:30:00", "active", A)) == [
+        (A, "08:00", "09:00"), (A, "09:30", "13:30")]
+    # Taken out of use, as when another machine is found to use it: over from then, whatever its end says.
+    assert isc(given, ("10:00:00", "23:00:00", "abandoned", None)) == [(A, "08:00", "10:00")]
+
+
+def test_isc_names_are_read_as_written():
+    text = 'lease 10.0.0.7 {\n  starts 3 2024/05/01 08:00:00;\n  ends never;\n  client-hostname "a;b\\"}\\\\\\303\\251";\n' \
+        '  hardware ethernet 00:11:22:33:44:55;\n}\n'
+    assert [(o[1], o[2]) for o in dhcp.read_isc(text)] == [(A, 'a;b"}\\\u00e9')]
+
+
 def test_isc_leases():
     held = dhcp.holdings([o + ("dhcpd.leases",) for o in dhcp.read_isc(ISC)])
     assert [(h[0], h[1], h[2], h[3], h[4]) for h in held] == [
@@ -127,6 +221,19 @@ def test_dhcp_in_a_capture(tmp_path):
     assert dhcp.holdings(dhcp.named(obs)) == [
         ("10.0.0.5", A, "WS-042", T + 0.01, T + 900, [str(path)]),
         ("10.0.0.5", B, None, T + 901, T + 1501, [str(path)])]
+
+
+def test_dhcp_through_a_relay(tmp_path):
+    """A relay and the server talk from port 67 to port 67."""
+    relay, server = "10.0.5.1", "10.0.0.2"
+    packets = [(T, udp(relay, server, 67, 67, dhcp_message(3, A, hostname="WS-042"))),
+               (T + 0.01, udp(server, relay, 67, 67, dhcp_message(5, A, yiaddr="10.0.5.9", lease=600))),
+               (T + 60, udp(relay, server, 67, 67, dhcp_message(7, A, ciaddr="10.0.5.9"))),
+               (T + 61, udp(server, relay, 67, 4011, dhcp_message(5, B, yiaddr="10.0.5.9", lease=600)))]     # not DHCP's ports
+    write_pcap(tmp_path / "cap.pcap", packets)
+    obs = []
+    sources.read(sources.find([str(tmp_path / "cap.pcap")]), None, 1, None, obs)
+    assert [h[:5] for h in dhcp.holdings(dhcp.named(obs))] == [("10.0.5.9", A, "WS-042", T + 0.01, T + 60)]
 
 
 def test_only_an_ack_in_a_capture_is_a_lease(tmp_path):
@@ -175,6 +282,22 @@ def test_a_case_keeps_who_held_each_address(tmp_path, caplog):
     assert CaseBackend(utc).store.leases()[0][3] == leases[0][3] - 5 * 3600
     (d / "dhcpd.leases").write_text(ISC.replace("ws-042", "ws-043"))
     assert any(name == "ws-043" for _, _, name, *_ in CaseBackend(cfg).store.leases())
+
+
+def test_a_time_zone_nobody_set_is_told(tmp_path, caplog):
+    d = tmp_path / "case"
+    d.mkdir()
+    write_pcap(d / "cap.pcap", [(T, tcp("10.0.0.5", "10.0.0.9", 50000, 445, SYN))])
+    (d / "DhcpSrvLog-Wed.log").write_text(WINDOWS)
+    (d / "dhcpd.leases").write_text(ISC)
+    cfg = Config(backend="case", case_paths=[str(d)], case_db=str(tmp_path / "case.db"))
+    assert CaseBackend(cfg).summary()["dhcp_read_as_utc"] == [str(d / "DhcpSrvLog-Wed.log")]
+    assert "TB_DHCP_TIMEZONE isn't set" in caplog.text and "dhcpd.leases" not in caplog.text
+    assert CaseBackend(cfg).summary()["dhcp_read_as_utc"] == [str(d / "DhcpSrvLog-Wed.log")]      # reopened
+    caplog.clear()
+    for zone in ("UTC", "America/Chicago"):
+        assert CaseBackend(Config(**{**cfg.__dict__, "dhcp_timezone": zone})).summary()["dhcp_read_as_utc"] == []
+    assert "TB_DHCP_TIMEZONE" not in caplog.text
 
 
 # ---- the machines API (D27) ----------------------------------------------------------------

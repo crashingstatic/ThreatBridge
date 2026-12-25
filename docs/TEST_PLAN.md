@@ -552,9 +552,9 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | ING-6 pcapng | `test_pcapng.py` (files written byte by byte; files written by Wireshark's `editcap` and `mergecap`) | |
 | ING-7 Two-way NetFlow records | `test_sources.py` (an IPFIX biflow through a real nfcapd) | |
 | ING-8 Community ID | `test_communityid.py` (the specification's test vectors); `ui_case.mjs` (flow list), `ui_marks.mjs` (CSV) | |
-| ING-9 DHCP leases | `test_dhcp.py` (each format, written by hand; DHCP in a capture; hand-overs, renewals, expiry) | WIN-01 steps 1, 4 |
+| ING-9 DHCP leases | `test_dhcp.py` (each format, written by hand; DHCP in a capture, through a relay too; hand-overs, renewals, expiry, releases; names meant to break a line; the hour that comes twice; no time zone set) | WIN-01 steps 1, 4 |
 | ING-10 Machine behind an address | `test_dhcp.py` (`/api/machines`); `ui_case.mjs` (outline, *Machine* and *Held by* rows, legend) | WIN-01 step 4 |
-| ING-11 Windows Security events | `test_logons.py` (records written by hand; a stand-in for the `evtx` library, and the library itself on an unreadable file) | WIN-01 steps 3, 5 |
+| ING-11 Windows Security events | `test_logons.py` (records written by hand; the client's port; the hosts file first; one name per user; a stand-in for the `evtx` library, and the library itself on an unreadable file) | WIN-01 steps 3, 5 |
 | ING-S2 Security Onion integration | `test_domains.py`, `test_backends.py` (Zeek DNS records); `test_soc.py` (Connect API against a stand-in); `ui_smoke.mjs` (PCAP links and download) | SO-03, SO-04, SO-05 |
 | GRA-1 Directed graph | `test_case.py`, `test_backends.py`; `ui_actions.mjs` | SO-02 |
 | GRA-2 Hosts and connections displayed | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` (elements, labels, layout) | VIS-01 |
@@ -624,7 +624,8 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | D14 Protocols, and the highlight | `test_sources.py` (payload signatures, ports, FTP data connections, both readers), `test_case.py`, `test_backends.py`, `test_query.py` (Zeek's `network.protocol`); `ui_case.mjs`, `ui_actions.mjs`, `ui_smoke.mjs` (drop-down, highlight, saved maps) | VIS-01 step 5; REAL-01 steps 4, 5; REAL-02 steps 2, 4; SO-02 step 8 |
 | D6, D7, D38 Inputs, connection rules; what never got through, bytes each way, every protocol | `test_sources.py`, `test_raw_evidence.py`, `test_flow_record.py`; `ui_case.mjs`; `test_query.py`, `test_config.py` (Zeek's `REJ` in Elasticsearch) | REAL-01, REAL-02 (against Zeek); SO-02 step 5 |
 | D8 Time order, hop limit | `test_analysis.py`, `test_case.py` | |
-| D9 Capture DNS, then live DNS | `test_domains.py`; `ui_smoke.mjs` | SO-03 |
+| D9 Capture DNS, then live DNS | `test_domains.py`, `test_sources.py` (records nobody knows, answers cut short); `ui_smoke.mjs` (every address listed) | SO-03 |
+| D40 The case database replaced whole | `test_case.py` (a build that fails or is killed; built anew under a running server, asked from many threads; a link, permissions; other files) | |
 | D10 Flows in time order; time range | `test_case.py`; `ui_actions.mjs` | |
 | D11 Paths between two hosts | `test_analysis.py`, `test_case.py`; `ui_case.mjs`, `ui_actions.mjs` | |
 | D12 PCAP from the sensors | `test_soc.py`, `test_backends.py`; `ui_smoke.mjs` | SO-04, SO-05 |

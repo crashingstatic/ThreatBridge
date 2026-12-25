@@ -108,7 +108,7 @@ class Config:
     hosts_file: str = None
 
     # The time zone Windows DHCP server audit logs are written in (their server's), an IANA name.
-    dhcp_timezone: str = "UTC"
+    dhcp_timezone: str = ""
 
     # The client's own networks: "inside" hosts, e.g. those listed as having talked to an
     # outside address. Default: the private, shared and link-local ranges.

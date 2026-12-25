@@ -493,6 +493,7 @@ class CaseBackend:
         can't be read; without it, that is an error unless cfg.skip_unreadable."""
         self.cfg, self.flags = cfg, filters.flag_limits(cfg)
         self.confirm, self.go_on = confirm, go_on
+        self.read_as_utc = []                      # DHCP logs in a local time nobody named
         self._tmp = None
         self._graphs, self._graphs_lock = OrderedDict(), threading.Lock()
         self._hashing, self._hashing_lock = None, threading.Lock()
@@ -534,7 +535,7 @@ class CaseBackend:
                 raise sources.SourceError(f"TB_HOSTS_FILE: can't read {self.cfg.hosts_file} ({e.strerror})")
         names = logons.Names(held, self.dns, hosts)
         tolerance = parse_window(self.cfg.logon_tolerance).total_seconds()
-        return lambda flows_between: logons.match(claims, names, flows_between, tolerance)
+        return lambda *flows: logons.match(claims, names, *flows, tolerance)
 
     def _load(self, paths, workers):
         unread = sources.Unread()
@@ -548,7 +549,13 @@ class CaseBackend:
                 raise sources.SourceError(f"TB_HOSTS_FILE: can't read {self.cfg.hosts_file} ({e.strerror})")
             evidence.append((os.path.abspath(self.cfg.hosts_file), st.st_size, st.st_mtime_ns))
         # The settings that change what is stored rebuild the case too.
-        evidence += [(f"setting TB_DHCP_TIMEZONE={self.cfg.dhcp_timezone}", 0, 0),
+        zone = self.cfg.dhcp_timezone or "UTC"
+        if not self.cfg.dhcp_timezone:
+            self.read_as_utc = [p for p in found["dhcp"] if dhcp.in_local_time(p)]
+        if self.read_as_utc:
+            log.warning("TB_DHCP_TIMEZONE isn't set: the server's local times in these DHCP logs are read as UTC:\n%s",
+                        "\n".join(f"  {p}" for p in self.read_as_utc))
+        evidence += [(f"setting TB_DHCP_TIMEZONE={zone}", 0, 0),
                      (f"setting TB_LOGON_TOLERANCE={self.cfg.logon_tolerance}", 0, 0)]
         if self.store.matches(evidence) and not netflow.now_readable(self.store.unread()):
             before = self.store.unread()
@@ -562,7 +569,7 @@ class CaseBackend:
             self._ask(unread.to_ask())
             looked = len(unread.items)
             self.dns, observations, claims = {}, [], []
-            tz = dhcp.timezone_named(self.cfg.dhcp_timezone)
+            tz = dhcp.timezone_named(zone)
             total = sum(size for _, size, _ in files)
             with self.progress.stage(f"Reading {len(files)} evidence file(s)", total) as stage:
                 flows = sources.read(found, self.dns, workers, self._projected(stage, total), observations, tz, claims,
@@ -649,6 +656,7 @@ class CaseBackend:
             "end": fmt_time(self.span[1]) if self.span else None,
             "dns_names": len(self.dns),
             "leases": sum(map(len, self.leases.values())),
+            "dhcp_read_as_utc": self.read_as_utc,
             "logons": self.store.logon_count(),
             "unread": {"files": sum(i.whole for i in self.unread),
                        "in_part": len({i.file for i in self.unread if not i.whole}), "total": len(self.unread),

@@ -156,6 +156,8 @@ class CaseSummary(Shape):
     end: Optional[Time] = Field(description="the last flow's start; null for an empty case")
     dns_names: int = Field(description="names in the evidence's DNS answers")
     leases: int = Field(description="DHCP holdings: who held which address when (D27)")
+    dhcp_read_as_utc: list[str] = Field(description="Windows DHCP logs whose times, their server's local time, were "
+                                                    "read as UTC because TB_DHCP_TIMEZONE isn't set")
     logons: int = Field(description="flows labelled with the account that made them, from Windows Security events (D28)")
     unread: Unread
 

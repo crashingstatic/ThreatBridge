@@ -5,27 +5,32 @@ writes them ({"Event": {"System": ..., "EventData": ...}}). Four events:
 
 - 4624, an account logged on: on the host logged on to (Computer), from IpAddress. Network
   logons only (types 3, 8 and 10).
-- 4648, a logon with explicit credentials: on the host the account came from (Computer), to
-  IpAddress or TargetServerName.
+- 4648, a logon with explicit credentials, on the host where they were used (Computer): from there
+  to TargetServerName, if it names another host; and from IpAddress to there, as Microsoft
+  describes the field. With a service's port, not a client's, IpAddress is the server's instead,
+  as Windows writes it for file shares.
 - 4768, a Kerberos ticket-granting ticket: on the domain controller (Computer), for the client
   at IpAddress.
 - 4769, a Kerberos service ticket: on the domain controller, for the client at IpAddress, to
   ServiceName; also the client's connection to that service's host.
 
-Machine accounts (ending in "$") and ANONYMOUS LOGON are left out. Each event makes claims:
-(source, destination, time, account, event, logon type, preferred ports, file), an end being an
-address or a host name. Names are resolved at the claim's time (Names), and each claim labels
-the one flow between its ends within the tolerance that fits best: a preferred port first, then
-the nearest in time. Labels only: nothing is scored or ranked.
+Machine accounts (ending in "$") and ANONYMOUS LOGON are left out. Each event makes claims (Claim).
+Names are resolved at the claim's time (Names). An event that tells the client's port labels the
+connection from that port that was open then, or none. Any other labels the one flow between its
+ends within the tolerance that fits best: a preferred port first, then the nearest in time. One
+user that Windows spells in several ways gets one name (one_name). Labels only: nothing is scored
+or ranked.
 """
 import ipaddress
 import json
 import os
+import re
 import struct
+from collections import namedtuple
 
 from .files import File, lines, text as as_text
 from .unread import Unreadable
-from .values import epoch
+from .values import epoch, port
 
 MAGIC = b"ElfFile\0"
 EVENTS = (4624, 4648, 4768, 4769)
@@ -34,6 +39,14 @@ EXPLICIT_PORTS = {445, 135, 3389, 5985, 5986}
 KERBEROS = {88}
 SERVICE_PORTS = {"cifs": {445, 139}, "host": {445, 135, 139}, "http": {80, 443}, "mssqlsvc": {1433},
                  "termsrv": {3389}, "ldap": {389, 636, 3268}, "wsman": {5985, 5986}, "rpcss": {135}}
+SERVICES = set().union(EXPLICIT_PORTS, KERBEROS, *NETWORK_LOGONS.values(), *SERVICE_PORTS.values())
+_DOMAIN_SID = re.compile(r"(S-1-5-21-\d+-\d+-\d+)-\d+")
+
+# What an event says of a connection: `src` and `dst` are addresses or ("name", host name);
+# `ports` the destination ports it would rather have; `client_port` the source port, if it tells
+# it; `domain_sid` the SID of the account's domain, or None.
+Claim = namedtuple("Claim", "src dst time account event logon_type ports source client_port domain_sid",
+                   defaults=(None, None))
 
 
 def kind(head):
@@ -68,10 +81,20 @@ def _address(v):
 
 def _account(data, user="TargetUserName", domain="TargetDomainName"):
     name = str(_value(data.get(user)) or "").strip()
-    if not name or name == "-" or name.endswith("$") or name.upper() == "ANONYMOUS LOGON":
+    if not name or name == "-" or name.split("@")[0].endswith("$") or name.upper() == "ANONYMOUS LOGON":
         return None
     dom = str(_value(data.get(domain)) or "").strip()
     return f"{dom}\\{name}" if dom and dom != "-" and "@" not in name else name
+
+
+def _client_port(data):
+    """The source port of the client's connection; None if the event doesn't tell."""
+    return port(_value(data.get("IpPort"))) or None
+
+
+def _domain_sid(data, field="TargetUserSid"):
+    found = _DOMAIN_SID.fullmatch(str(_value(data.get(field)) or "").strip())
+    return found[1] if found else None
 
 
 def _time(system):
@@ -92,9 +115,8 @@ INCOMPLETE = "logon event(s) without a time or a host name"
 
 
 def claims_of(record, source="", left=None):
-    """The claims one event record ({"Event": {...}}) makes: [(src, dst, time, account, event,
-    logon type, ports, source)], each end an address or ("name", host name). One of the four events
-    that lacks its time or host is counted in `left` ({reason: count})."""
+    """The claims (Claim) one event record ({"Event": {...}}) makes. One of the four events that lacks
+    its time or host is counted in `left` ({reason: count})."""
     event = record.get("Event", record)
     system = event.get("System") if isinstance(event, dict) else None
     if not isinstance(system, dict):
@@ -114,24 +136,33 @@ def claims_of(record, source="", left=None):
         src, account = _address(data.get("IpAddress")), _account(data)
         if logon_type not in NETWORK_LOGONS or not src or not account:
             return []
-        return [(src, here, t, account, number, logon_type, NETWORK_LOGONS[logon_type], source)]
+        return [Claim(src, here, t, account, number, logon_type, NETWORK_LOGONS[logon_type], source,
+                      _client_port(data), _domain_sid(data))]
     if number == 4648:
-        account = _account(data)
-        dst = _address(data.get("IpAddress"))
+        account, address, its_port = _account(data), _address(data.get("IpAddress")), _client_port(data)
         server = str(_value(data.get("TargetServerName")) or "").strip()
-        dst = dst or (("name", server) if server and server not in ("-", "localhost") else None)
-        return [(here, dst, t, account, number, None, EXPLICIT_PORTS, source)] if account and dst else []
+        if not account:
+            return []
+        if address and its_port in SERVICES:
+            return [Claim(here, address, t, account, number, None, {its_port}, source)]
+        out = []
+        if server and server.lower() not in ("-", "localhost"):
+            out.append(Claim(here, ("name", server), t, account, number, None, EXPLICIT_PORTS, source))
+        if address:
+            out.append(Claim(address, here, t, account, number, None, EXPLICIT_PORTS, source, its_port))
+        return out
     client, account = _address(data.get("IpAddress")), _account(data)
     if not client or not account:
         return []
-    out = [(client, here, t, account, number, None, KERBEROS, source)]
+    sid = _domain_sid(data, "TargetSid")           # only a 4768 has it
+    out = [Claim(client, here, t, account, number, None, KERBEROS, source, _client_port(data), sid)]
     if number == 4769:
         service = str(_value(data.get("ServiceName")) or "").strip()
         cls, _, host = service.rpartition("/") if "/" in service else ("", "", service)
         host = host.split(":")[0].rstrip("$")
         if host and host.lower() != "krbtgt":
-            out.append((client, ("name", host), t, account, number, None,
-                        SERVICE_PORTS.get(cls.split("/")[0].lower(), set()), source))
+            out.append(Claim(client, ("name", host), t, account, number, None,
+                             SERVICE_PORTS.get(cls.split("/")[0].lower(), set()), source))
     return out
 
 
@@ -213,12 +244,13 @@ def _short(name):
 
 
 class Names:
-    """Host names to addresses at a time: from DHCP holdings (dhcp.holdings), the capture's DNS
-    answers ({name: {ip: [first, last]}}), and a hosts file ({name: [ip]}). A full name matches
-    the same full name; any name also matches by its first label."""
+    """Host names to addresses at a time: from a hosts file ({name: [ip]}), the analyst's own word;
+    then DHCP holdings (dhcp.holdings) and the capture's DNS answers ({name: {ip: [first, last]}}).
+    A full name matches the same full name; any name also matches by its first label, but in the
+    hosts file not another full name."""
 
     def __init__(self, holdings=(), dns=None, hosts=None):
-        self.leases, self.dns, self.hosts = {}, {}, {}
+        self.leases, self.dns, self.hosts, self.first_labels = {}, {}, {}, {}
         for ip, _mac, name, start, until, _src in holdings:
             if name:
                 self.leases.setdefault(_short(name), []).append((start, until, ip))
@@ -227,12 +259,17 @@ class Names:
                 self.dns.setdefault(name.lower().rstrip("."), []).append((first, last, ip))
                 self.dns.setdefault(_short(name), []).append((first, last, ip))
         for name, ips in (hosts or {}).items():
-            self.hosts[name.lower()] = list(ips)
-            self.hosts.setdefault(_short(name), list(ips))
+            name = name.lower().rstrip(".")
+            self.hosts.setdefault(name, set()).update(ips)
+            if "." in name:
+                self.first_labels.setdefault(_short(name), set()).update(ips)
 
     def resolve(self, name, t):
         """The address `name` had at time t, or None when nothing says or the sources disagree."""
         full, short = name.strip().lower().rstrip(".").rstrip("$"), _short(name)
+        known = self.hosts.get(full) or self.hosts.get(short) or (self.first_labels.get(short) if full == short else None)
+        if known and len(known) == 1:
+            return next(iter(known))
         held = {ip for start, until, ip in self.leases.get(short, []) if start <= t and (until is None or t <= until)}
         if len(held) == 1:
             return held.pop()
@@ -246,9 +283,6 @@ class Names:
                     return ips.pop()
                 nearest = min(seen, key=lambda s: 0 if s[0] <= t <= s[1] else min(abs(t - s[0]), abs(t - s[1])))
                 return nearest[2]
-            ips = self.hosts.get(key)
-            if ips and len(set(ips)) == 1:
-                return ips[0]
         return None
 
 
@@ -268,22 +302,68 @@ def read_hosts(path):
     return out
 
 
-def match(claims, names, flows_between, tolerance):
+def _parts(account):
+    """(domain, user) of an account as an event spells it, in lower case: DOMAIN\\user or user@domain."""
+    account = account.lower()
+    if "\\" in account:
+        return tuple(account.split("\\", 1))
+    user, _, domain = account.partition("@")
+    return domain, user
+
+
+def _short_domains(claims):
+    """{a domain's DNS name: its short name}, for the DNS names that belong to a short name in
+    `claims`: the one whose accounts have the same domain SID, or, when no SID says, the one that is
+    the DNS name's first label."""
+    sids = {}
+    for c in claims:
+        sids.setdefault(_parts(c.account)[0], set()).update({c.domain_sid} - {None})
+    short = {d for d in sids if d and "." not in d}
+    out = {}
+    for domain in sids:
+        if "." not in domain:
+            continue
+        same = [s for s in short if sids[s] & sids[domain]]
+        label = domain.split(".")[0]
+        if len(same) == 1:
+            out[domain] = same[0]
+        elif not same and label in short and not (sids[label] and sids[domain]):
+            out[domain] = label
+    return out
+
+
+def one_name(claims):
+    """{an account as spelled: the spelling to show}. Windows writes one user as CORP\\alice,
+    alice@CORP.EXAMPLE and corp.example\\Alice; the spelling with the short domain name is shown, or
+    else the first."""
+    short, shown = _short_domains(claims), {}
+    spelled = list(dict.fromkeys(c.account for c in sorted(claims, key=lambda c: c.time)))
+    for account in sorted(spelled, key=lambda a: "." in _parts(a)[0]):       # stable: the first of each
+        domain, user = _parts(account)
+        shown.setdefault((short.get(domain, domain), user), account)
+    return {a: shown[short.get(_parts(a)[0], _parts(a)[0]), _parts(a)[1]] for a in spelled}
+
+
+def match(claims, names, flows_between, flows_from_port, tolerance):
     """Labels: [(src, dst, start, sport, dport, proto, account, event, logon type, time, host,
     source)], one per claim that finds its flow; claims that put the same account on the same
     flow by the same event (Windows often logs a logon twice at once) give one label, the
     earliest. `flows_between(src, dst, lo, hi)` gives the flows src -> dst that started in
-    [lo, hi] as (start, sport, dport, proto)."""
-    out = {}
-    for src, dst, t, account, event, logon_type, ports, source in sorted(claims, key=lambda c: c[2]):
-        host = next((end[1] for end in (src, dst) if isinstance(end, tuple)), "")
-        ends = [names.resolve(end[1], t) if isinstance(end, tuple) else end for end in (src, dst)]
-        if None in ends or ends[0] == ends[1]:
+    [lo, hi] as (start, sport, dport, proto); `flows_from_port(src, dst, sport, lo, hi)` those from
+    one port that were open at some time in [lo, hi]."""
+    out, shown = {}, one_name(claims)
+    for c in sorted(claims, key=lambda c: c.time):
+        t, host = c.time, next((end[1] for end in (c.src, c.dst) if isinstance(end, tuple)), "")
+        src, dst = (names.resolve(end[1], t) if isinstance(end, tuple) else end for end in (c.src, c.dst))
+        if None in (src, dst) or src == dst:
             continue
-        found = flows_between(ends[0], ends[1], t - tolerance, t + tolerance)
+        if c.client_port:
+            found = flows_from_port(src, dst, c.client_port, t - tolerance, t + tolerance)
+        else:
+            found = flows_between(src, dst, t - tolerance, t + tolerance)
         if not found:
             continue
-        best = min(found, key=lambda f: (f[2] not in ports, abs(f[0] - t)))
-        label = (ends[0], ends[1], best[0], best[1], best[2], best[3], account, event, logon_type)
-        out.setdefault(label, label + (t, host, source))
+        best = min(found, key=lambda f: (f[2] not in c.ports, abs(f[0] - t)))
+        label = (src, dst, *best[:4], shown[c.account], c.event, c.logon_type)
+        out.setdefault(label, label + (t, host, c.source))
     return list(out.values())

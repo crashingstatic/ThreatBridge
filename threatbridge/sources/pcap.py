@@ -9,13 +9,11 @@ from contextlib import contextmanager
 from heapq import heappop, heappush
 from itertools import islice
 
-import dpkt
-
 from .. import protocols
 from ..model import icmp_flags, idle_timeout, oriented, proto_name, refused, settle
 from ..progress import counted
 from . import dhcp as dhcp_logs
-from . import packets, pcapfile, pcapng
+from . import dnsmessage, packets, pcapfile, pcapng
 from .files import File
 from .unread import PASSED, Failed, NoRoom, Unread, Unreadable, attempt, size_of, why
 from .values import LAST_TIME
@@ -25,7 +23,7 @@ log = logging.getLogger(__name__)
 
 SWEEP_EVERY = 60.0  # capture seconds between sweeps for idle connections
 RESET_DELAY = 5.0   # seconds after a RST in which packets still belong to the connection (Zeek's)
-_SYN, _ACK, _FIN, _RST = dpkt.tcp.TH_SYN, dpkt.tcp.TH_ACK, dpkt.tcp.TH_FIN, dpkt.tcp.TH_RST
+_FIN, _SYN, _RST, _ACK = 1, 2, 4, 16
 
 
 class _Conn:
@@ -262,64 +260,60 @@ def _first_timestamp(path):
         return min((ts for ts, _, _ in islice(frames, 2)), default=float("inf"))
 
 
-def _name(n):
-    return n.rstrip(".").lower()
+MOST_NAMES = 100      # a DNS response's; resolvers give up on far shorter chains of aliases
 
 
-def _follow_cnames(names, answers):
-    """Add to `names` every name a CNAME chain from them reaches, whatever order the answer
-    records come in."""
-    chained = True
-    while chained:
-        chained = False
-        for owner, rr in answers:
-            if rr.type == dpkt.dns.DNS_CNAME and owner in names and _name(rr.cname) not in names:
-                names.add(_name(rr.cname))
-                chained = True
-
-
-def _address(rr):
-    """An A or AAAA record's address, or None for any other record."""
-    if rr.type == dpkt.dns.DNS_A and len(rr.rdata) == 4:
-        return socket.inet_ntop(socket.AF_INET, rr.rdata)
-    if rr.type == dpkt.dns.DNS_AAAA and len(rr.rdata) == 16:
-        return socket.inet_ntop(socket.AF_INET6, rr.rdata)
-    return None
+def _follow_aliases(names, records):
+    """Add to `names` every name a chain of aliases (CNAME) from them reaches, whatever order the
+    records come in; no more once there are MOST_NAMES."""
+    aliases = {}
+    for owner, what, value in records:
+        if what == "alias":
+            aliases.setdefault(owner, []).append(value)
+    waiting = list(names)
+    while waiting and len(names) <= MOST_NAMES:
+        found = aliases.pop(waiting.pop(), ())
+        names.update(found)
+        waiting += found
 
 
 def record_dns(payload, ts, dns):
-    """Add the A/AAAA answers of a DNS response to `dns`: {name: {ip: [first, last]}}.
+    """Add the addresses a DNS response gives to `dns`: {name: {ip: [first, last]}}. False if part of
+    it can't be read.
 
-    Every name on the chain from the question (the question and each CNAME on the way) maps
-    to every address the chain leads to. Answer records for other names are ignored: a
-    resolver wouldn't use them, and a crafted response could otherwise tie a benign name to
-    an attacker's address."""
-    try:
-        msg = dpkt.dns.DNS(payload)
-    except (dpkt.Error, IndexError, struct.error, UnicodeDecodeError):
-        return
-    if msg.qr != dpkt.dns.DNS_R or msg.rcode != dpkt.dns.DNS_RCODE_NOERR:
-        return
-    names = {_name(q.name) for q in msg.qd}
-    answers = [(_name(rr.name), rr) for rr in msg.an]
-    _follow_cnames(names, answers)
-    ips = {_address(rr) for owner, rr in answers if owner in names} - {None}
+    Every name on the chain from the question (the question and each alias on the way) maps to
+    every address the chain leads to. Records for other names are ignored, as a resolver ignores
+    them. Whoever forges a response can still tie any name to any address."""
+    found = dnsmessage.answers(payload)
+    if found is None:
+        return True
+    names, records, whole = found
+    _follow_aliases(names, records)
+    if len(names) > MOST_NAMES:                    # made to waste time and memory: every name has every address
+        return False
+    ips = {value for owner, what, value in records if what == "address" and owner in names}
     names.discard("")
     _merge_dns(dns, {name: {ip: (ts, ts) for ip in ips} for name in names})
+    return whole
 
 
 REPORT_EVERY = 4096   # packets between progress reports
 
 
-class _DnsStreams:
-    """DNS over TCP: each message follows its length, and may be spread over several segments.
-    Only what servers send (from port 53) is followed."""
+class _Dns:
+    """The DNS responses of one capture, added to `dns` (record_dns). Over TCP, each message follows
+    its length and may be spread over several segments; only what servers send (from port 53) is
+    followed."""
     MOST = 10_000                                  # streams followed at once
 
-    def __init__(self, dns):
-        self.dns, self.streams = dns, {}           # stream -> [next sequence number, bytes waiting]
+    def __init__(self, dns, counts):
+        self.dns, self.counts, self.streams = dns, counts, {}      # stream -> [next sequence number, bytes waiting]
 
-    def add(self, stream, sequence, flags, payload, ts):
+    def message(self, payload, ts):
+        if not record_dns(payload, ts, self.dns):
+            self.counts.skip("DNS answer(s) that can't be read whole")
+
+    def segment(self, stream, sequence, flags, payload, ts):
         if flags & _SYN:
             sequence += 1
         elif not payload:
@@ -341,7 +335,7 @@ class _DnsStreams:
             end = 2 + int.from_bytes(waiting[:2], "big")
             if len(waiting) < end:
                 break
-            record_dns(waiting[2:end], ts, self.dns)
+            self.message(waiting[2:end], ts)
             waiting = waiting[end:]
         state[1] = waiting
 
@@ -351,7 +345,7 @@ def _decoded(path, dns, counts, report=None, dhcp=None):
     bytes, TCP flags, protocol code, note), with the addresses as packed bytes. DNS answers go into
     `dns` unless it is None. The note is None, or the (host, port) of a data connection an FTP
     control message announces. `report` is called with the bytes read since its last call."""
-    streams = None if dns is None else _DnsStreams(dns)
+    names = None if dns is None else _Dns(dns, counts)
     unsupported = 0
     with File(path) as file:
         place = 0
@@ -366,7 +360,7 @@ def _decoded(path, dns, counts, report=None, dhcp=None):
                 unsupported += 1
                 continue
             try:
-                found = _packet(path, ts, buf, packets.internet(buf, where(buf)), dns, streams, dhcp)
+                found = _packet(path, ts, buf, packets.internet(buf, where(buf)), names, dhcp)
             except packets.NotIP as e:
                 if e.kind in packets.QUIET:
                     counts.quiet[e.kind] = counts.quiet.get(e.kind, 0) + 1
@@ -388,7 +382,7 @@ def _decoded(path, dns, counts, report=None, dhcp=None):
         raise Unreadable(f"unsupported link type {linktype}")
 
 
-def _packet(path, ts, buf, ip, dns, streams, dhcp):
+def _packet(path, ts, buf, ip, dns, dhcp):
     """What _decoded gives for one IP packet (packets.Packet) after its time; None for None."""
     if ip is None:
         return None
@@ -404,16 +398,16 @@ def _packet(path, ts, buf, ip, dns, streams, dhcp):
                 code = signal[0]
                 if signal[2] is not None:
                     note = signal[1:]
-        if sport == 53 and streams is not None and sequence is not None:
-            streams.add((ip.src, ip.dst, dport), sequence, flags, payload, ts)
+        if sport == 53 and dns is not None and sequence is not None:
+            dns.segment((ip.src, ip.dst, dport), sequence, flags, payload, ts)
     elif ip.protocol == packets.UDP:
         sport, dport = packets.ports(buf, ip)
         payload = buf[ip.start + 8:ip.end]
         code = protocols.from_payload(False, sport, dport, payload)
-        if dhcp is not None and {sport, dport} == {67, 68}:
+        if dhcp is not None and sport in (67, 68) and dport in (67, 68):         # both 67: a relay's
             dhcp_logs.record_message(payload, ts, dhcp, path)
         if sport == 53 and dns is not None:
-            record_dns(payload, ts, dns)
+            dns.message(payload, ts)
     elif ip.protocol in (packets.ICMP, packets.ICMPV6) and ip.end > ip.start:
         flags = icmp_flags(ip.protocol, buf[ip.start])
     return ip.version, ip.protocol, ip.src, ip.dst, sport, dport, ip.size, flags, code, note

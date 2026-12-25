@@ -116,6 +116,8 @@ try {
     ["Machine", "ws-042 (00:11:22:33:44:55)"],
     ["Held by", "ws-042 (00:11:22:33:44:55), 2024-05-01T06:00:00.000Z → 2024-05-01T12:30:00.000Z"],
     ["Held by", "laptop-7 (66:77:88:99:aa:bb), 2024-05-01T12:30:00.000Z → end"]]);
+  // The lease its machine is known from came from a log in UTC: nothing to say about its times.
+  assert.ok(!(await page.textContent("#detail-body")).includes("read as UTC"));
   assert.ok(await page.locator("#legend-shared").isVisible());
   // Timestamps in the details never break across lines (D34).
   assert.deepEqual(await page.$$eval("#detail-body dd span.nowrap", (l) => l.map((x) => x.getClientRects().length)), [1, 1, 1, 1]);

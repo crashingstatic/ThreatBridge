@@ -14,6 +14,9 @@ what a schema can't say.
 
 ## Changes
 
+- **DHCP times read as UTC (D27).** `case` in `GET /api/config` has `dhcp_read_as_utc`: the Windows
+  DHCP logs whose local times were read as UTC because `TB_DHCP_TIMEZONE` isn't set. An addition, so
+  `api_version` stays 1.
 - **What wasn't read (D39).** `case` in `GET /api/config` has `unread`: how many files weren't read,
   how many were read in part, and the list, each with its reason; `limits.unread` is how many it
   lists. Additions, so `api_version` stays 1.

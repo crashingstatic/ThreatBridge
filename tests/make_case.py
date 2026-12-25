@@ -11,7 +11,8 @@ apart, to page through; 12 two-hop routes 10.0.2.1 -> 10.0.2.10..21 -> 10.0.2.2;
 and filters (ui_marks.mjs), the timeline E -> A -> X -> B, X -> C, B -> F, A -> Y (10.9.0.1-7),
 with 10.9.1.1 -> 10.9.1.2 on its own.
 
-DHCP (dhcpd.leases): 10.0.0.5 was ws-042's until 12:30, then laptop-7's.
+DHCP (dhcpd.leases): 10.0.0.5 was ws-042's until 12:30, then laptop-7's. A Windows DHCP log, in a
+time zone nobody names (DhcpSrvLog-Wed.log): 10.8.0.6 was nas's from 13:00.
 
 Windows Security events (Security.jsonl), the servers named by DNS answers (fs01.corp.example
 is 10.0.0.9, dc01.corp.example is 10.0.0.20): CORP\\alice logged on to FS01 over SMB and to DC01
@@ -72,18 +73,27 @@ lease 10.0.0.5 {
 """
 
 
-def logon(computer, t, user, ip, logon_type):
-    """A 4624 record as evtx_dump writes it, one JSON line."""
+WINDOWS_DHCP = """\t\tMicrosoft DHCP Service Activity Log
+
+ID,Date,Time,Description,IP Address,Host Name,MAC Address
+10,05/01/24,13:00:00,Assign,10.8.0.6,nas,0A0B0C0D0E0F
+"""
+
+
+def logon(computer, t, user, ip, logon_type, server, port):
+    """A 4624 record as evtx_dump writes it, one JSON line, over the connection ip -> server (port)."""
+    client_port = 50000 + next(i for i, c in enumerate(CONNECTIONS) if c[:3] == (ip, server, port))
     when = datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f0Z")
     return json.dumps({"Event": {"System": {"EventID": 4624, "TimeCreated": {"#attributes": {"SystemTime": when}},
                                             "Computer": computer},
                                  "EventData": {"TargetUserName": user, "TargetDomainName": "CORP",
-                                               "LogonType": logon_type, "IpAddress": ip, "IpPort": "50001"}}})
+                                               "LogonType": logon_type, "IpAddress": ip,
+                                               "IpPort": str(client_port)}}})
 
 
-EVENTS = [logon("FS01.corp.example", T + 601, "alice", "10.0.0.5", 3),
-          logon("DC01.corp.example", T + 901, "alice", "10.0.0.5", 3),
-          logon("DC01.corp.example", T + 1203, "admin", "10.0.0.9", 10)]
+EVENTS = [logon("FS01.corp.example", T + 601, "alice", "10.0.0.5", 3, "10.0.0.9", 445),
+          logon("DC01.corp.example", T + 901, "alice", "10.0.0.5", 3, "10.0.0.20", 5985),
+          logon("DC01.corp.example", T + 1203, "admin", "10.0.0.9", 10, "10.0.0.20", 3389)]
 
 
 def beacon():
@@ -118,6 +128,8 @@ def main(outdir):
         fh.write("Not evidence.\n")
     with open(os.path.join(outdir, "dhcpd.leases"), "w") as fh:
         fh.write(LEASES)
+    with open(os.path.join(outdir, "DhcpSrvLog-Wed.log"), "w") as fh:
+        fh.write(WINDOWS_DHCP)
     with open(os.path.join(outdir, "Security.jsonl"), "w") as fh:
         fh.write("".join(e + "\n" for e in EVENTS))
 

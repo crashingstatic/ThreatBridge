@@ -9,10 +9,8 @@ Read from, as evidence files found among the others:
 And from the DHCP messages in packet captures (pcap.py passes them in as observations).
 
 Each source gives observations: (address, MAC, host name or None, time, held until or None,
-kind), kind "assign" or "release". holdings() turns them into who held each address when.
+kind), kind "assign" or "release" (whose MAC may be None: unknown). holdings() turns them into who held each address when.
 """
-import csv
-import io
 import ipaddress
 import re
 from datetime import datetime, timezone
@@ -20,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..model import SourceError
 from . import zeek
-from .files import read_text
+from .files import head, read_text, text as as_text
 from .unread import Unreadable
 from .values import address as _address, epoch, number
 
@@ -30,6 +28,7 @@ SNIFF = 4096        # bytes read to tell what a file is
 # Windows DHCP audit log event IDs: a lease given or renewed; a lease that ended.
 _WIN_ASSIGN = {"10", "11", "20", "21"}
 _WIN_END = {"12", "16", "17", "18"}
+_WIN_MAC = re.compile("[0-9A-Fa-f]{12,}")
 _ISC_TIME = re.compile(r"(?:\d\s+)?(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2}):(\d{2})")
 
 
@@ -67,28 +66,68 @@ def _count(left, reason):
 UNREADABLE = "line(s) that can't be read"
 
 
+AMBIGUOUS = "line(s) with too many commas to tell the client's name from its MAC address"
+
+
+def _windows_time(date, clock):
+    """A Windows DHCP log's "05/01/24" and "07:00:00", the server's local time."""
+    month, day, year = map(int, date.split("/"))
+    return datetime(year + 2000 if year < 100 else year, month, day, *map(int, clock.split(":")))
+
+
+def _in_order(local, tz, last):
+    """When a log line was written: `local` in the zone `tz`. The hour that comes twice as the clocks
+    go back is told apart by the line before it, written at `last`: time goes on."""
+    t = local.replace(tzinfo=tz).timestamp()
+    if last is not None and t < last - 60:
+        again = local.replace(tzinfo=tz, fold=1).timestamp()
+        if again >= last - 60:
+            return again
+    return t
+
+
+def _windows_client(row, columns):
+    """The client's (name, MAC address) in a line of a Windows DHCP log, split at its commas, that
+    should have `columns`. The client chooses its name: one with commas in it moves what follows,
+    so the MAC address is looked for. None if it could be more than one."""
+    extra = max(0, len(row) - columns)
+    found = [k for k in range(6, min(7 + extra, len(row))) if _WIN_MAC.fullmatch(row[k].strip())]
+    if len(found) > 1 or (extra and not found and any(row[columns:])):
+        return None
+    at = found[0] if found else 6
+    return ",".join(row[5:at]).strip() or None, _mac(row[at]) if found else None
+
+
 def read_windows(text, tz, left=None):
     """Observations from a Windows DHCP server audit log, its times in zone `tz`."""
-    lines = text.splitlines()
+    lines = text.split("\n")                       # only there: a client's name may hold other line breaks
     start = next((i for i, line in enumerate(lines) if line.startswith("ID,Date,Time")), None)
     if start is None:
         return []
-    out = []
-    for row in csv.reader(io.StringIO("\n".join(lines[start + 1:]))):
-        if not row or row[0].strip() not in _WIN_ASSIGN | _WIN_END:
-            continue
+    out, last, columns = [], None, lines[start].count(",") + 1
+    for line in lines[start + 1:]:
+        row = line.rstrip("\r").split(",")
+        what = row[0].strip()
         try:
-            local = datetime.strptime(f"{row[1].strip()} {row[2].strip()}", "%m/%d/%y %H:%M:%S")
-            ip, mac = _address(row[4]), _mac(row[6])
-        except (IndexError, ValueError):
+            t = last = _in_order(_windows_time(row[1], row[2]), tz, last)
+            ip = _address(row[4])
+        except (IndexError, ValueError, TypeError, OverflowError):
             ip = None
-        if not ip:
+        if what not in _WIN_ASSIGN | _WIN_END:
+            continue
+        if not ip or len(row) < 7:
             _count(left, UNREADABLE)
             continue
-        if not mac:
-            continue
-        t = local.replace(tzinfo=tz).timestamp()
-        out.append((ip, mac, _name(row[5]), t, None, ASSIGN if row[0].strip() in _WIN_ASSIGN else RELEASE))
+        client = _windows_client(row, columns)
+        if client is None:
+            _count(left, AMBIGUOUS)
+        name, mac = client or (None, None)
+        if what in _WIN_END or client is None:     # whose lease it was, or now is, may be unknown
+            out.append((ip, mac, name, t, None, RELEASE))
+        elif mac:
+            out.append((ip, mac, name, t, None, ASSIGN))
+        else:
+            _count(left, "lease(s) without a MAC address")
     return out
 
 
@@ -105,17 +144,23 @@ def _isc_time(value):
         return None
 
 
-_ISC_KEYS = ("starts", "ends", "cltt", "hardware ethernet", "client-hostname", "binding state")
+_ISC_STATEMENT = re.compile(r'^[ \t]*(starts|ends|cltt|hardware ethernet|client-hostname|binding state)[ \t]+'
+                            r'("(?:[^"\\\n]|\\.)*"|[^;\n]*)', re.M)
+
+
+def _isc_text(text):
+    """The bytes of a quoted ISC string, as it writes them: \\ooo in octal, or \\ and the character."""
+    return re.sub(rb"\\([0-7]{3}|.)", lambda m: bytes([int(m[1], 8) & 255]) if len(m[1]) == 3 else m[1],
+                  text.encode("latin-1", "replace"), flags=re.S)
 
 
 def _isc_fields(body):
     """{key: value} of the statements in a lease, the first of each."""
     fields = {}
-    for line in body.split("\n"):
-        line = line.split(";")[0].strip()              # "starts epoch 1714575600; # Wed May ..."
-        for key in _ISC_KEYS:
-            if line.startswith(key + " "):
-                fields.setdefault(key, line[len(key):].strip())
+    for key, value in _ISC_STATEMENT.findall(body):
+        if value.startswith('"'):
+            value = _isc_text(value[1:-1]).decode("utf-8", "replace")
+        fields.setdefault(key, value.strip())
     return fields
 
 
@@ -133,40 +178,48 @@ UNKNOWN_CLIENT = "IPv6 lease(s) whose client identifier holds no MAC address"
 
 
 def read_isc(text, left=None):
-    """Observations from an ISC dhcpd leases file, for IPv4 or IPv6: each lease from its start to
-    its end."""
-    out = []
+    """Observations from an ISC dhcpd leases file, for IPv4 or IPv6: each lease from its start to its
+    end. The file grows as leases change, and what it says last of a lease is what counts."""
+    blocks, out = {}, []                           # (address, MAC, start) -> (name, end, whether it is over)
     for lease, body in _isc_blocks(text, r"^lease\s+(\S+)", left):
         ip, fields = _address(lease), _isc_fields(body)
-        mac = _mac(fields.get("hardware ethernet"))
-        if not mac:                                    # free, or abandoned
+        mac, state = _mac(fields.get("hardware ethernet")), fields.get("binding state", "active")
+        start, until = _isc_time(fields.get("starts", "")), _isc_time(fields.get("ends", "never"))
+        if state == "abandoned":                   # taken out of use at its start
+            mac, until = None, start
+        over = state != "active"
+        if not mac and not over:
             continue
-        start, until = _isc_time(fields.get("starts", "")), fields.get("ends", "never")
-        if not ip or start is None or (until != "never" and _isc_time(until) is None):
+        if not ip or (start is None and not over) or (until is None and fields.get("ends", "never") != "never"):
             _count(left, INCOMPLETE)
             continue
-        out.append((ip, mac, _name(fields.get("client-hostname")), start, _isc_time(until), ASSIGN))
+        blocks.pop((ip, mac, start), None)         # what is said last comes last
+        blocks[ip, mac, start] = _name(fields.get("client-hostname")), until, over
+    for (ip, mac, start), (name, until, over) in blocks.items():
+        if mac and start is not None:
+            out.append((ip, mac, name, start, until, ASSIGN))
+        if over and until is not None:
+            out.append((ip, mac, name, until, None, RELEASE))
     for client, body in _isc_blocks(text, r'^ia-[nt]a\s+"((?:[^"\\\n]|\\.)*)"', left):
         mac, start = _duid_mac(client), _isc_time(_isc_fields(body).get("cltt", ""))
         for lease, inner in re.findall(r"^\s*iaaddr\s+(\S+)\s*\{(.*?)\}", body, re.M | re.S):
             ip, fields = _address(lease), _isc_fields(inner)
-            until = fields.get("ends", "never")
-            if not fields.get("binding state", "active").startswith("active"):
-                continue
-            if not ip or start is None or (until != "never" and _isc_time(until) is None):
+            until, over = _isc_time(fields.get("ends", "never")), fields.get("binding state", "active") != "active"
+            if not ip or (start is None and not over) or (until is None and fields.get("ends", "never") != "never"):
                 _count(left, INCOMPLETE)
             elif not mac:
                 _count(left, UNKNOWN_CLIENT)
-            else:
-                out.append((ip, mac, None, start, _isc_time(until), ASSIGN))
+            elif not over:
+                out.append((ip, mac, None, start, until, ASSIGN))
+            elif until is not None:
+                out.append((ip, mac, None, until, None, RELEASE))
     return out
 
 
 def _duid_mac(text):
     """The MAC address in an IPv6 client's identifier (DUID-LLT or DUID-LL, for Ethernet), which
     follows 4 bytes that number its interface; None if it is of another kind."""
-    data = re.sub(rb"\\([0-7]{3}|.)", lambda m: bytes([int(m[1], 8) & 255]) if len(m[1]) == 3 else m[1],
-                  text.encode("latin-1", "replace"), flags=re.S)[4:]
+    data = _isc_text(text)[4:]
     skip = {b"\0\1\0\1": 8, b"\0\3\0\1": 4}.get(data[:4])
     return _mac(data[skip:].hex()) if skip and len(data) == skip + 6 else None
 
@@ -258,6 +311,14 @@ def timezone_named(name):
         raise SourceError(f"TB_DHCP_TIMEZONE: unknown time zone {name!r} ({e}); on Windows, pip install tzdata")
 
 
+def in_local_time(path):
+    """Whether a DHCP log gives its server's local time, without saying which that is."""
+    try:
+        return kind(as_text(head(path, SNIFF))) == "windows"
+    except OSError:
+        return False
+
+
 def read_file(path, tz, left):
     """Observations from one DHCP log file (kind() says which), each with its path. What is left out
     is told in `left` ({reason: count or None})."""
@@ -276,16 +337,18 @@ def holdings(observations):
     A machine holds an address from its first assignment and keeps it through renewals and
     re-assignments, up to the latest lease end seen; the holding ends at a release or expiry,
     or when another machine is given the address. With no lease end known (Windows logs), it
-    lasts until one of those, or stays open."""
+    lasts until one of those, or stays open. What happened in the same second is taken in the order
+    it was written."""
     by_ip = {}
     for ip, mac, name, t, until, what, *source in observations:
-        by_ip.setdefault(ip, []).append((t, 0 if what == ASSIGN else 1, mac, name, until, source[0] if source else ""))
+        by_ip.setdefault(ip, []).append((t, what == RELEASE, mac, name, until, source[0] if source else ""))
     out = []
     for ip, events in by_ip.items():
         current = None          # [mac, name, from, until, sources]
-        for t, release, mac, name, until, source in sorted(events, key=lambda e: e[:2]):
+        for t, release, mac, name, until, source in sorted(events, key=lambda e: e[0]):
             if release:
-                if current and current[0] == mac:
+                # One that doesn't say whose it was isn't of a lease given that very moment.
+                if current and (current[0] == mac if mac else current[2] < t):
                     current[3] = t if current[3] is None else min(current[3], t)
                     out.append((ip, *current[:4], sorted(current[4])))
                     current = None

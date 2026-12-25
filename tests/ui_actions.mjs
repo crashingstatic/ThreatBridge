@@ -168,7 +168,7 @@ try {
   await page.mouse.click(q.x, q.y, { button: "right" });
   assert.deepEqual(await rows(), ["Host", "10.0.0.9", "Anchor", "2024-05-01T15:40:00.000Z", "IOC root", "yes",
     "Compromised", "no", "Hops from IOC", "0", "Inbound expanded", "yes", "Outbound expanded", "no", "Degree", "2",
-    "Machine", "unknown"]);
+    "Machine", "unknown", "Lease times", "the DHCP server's local time, read as UTC"]);
   await page.keyboard.press("Escape");
 
   // 3b. Right-clicking a connection of a case shows its details and flows, and no menu (no SOC

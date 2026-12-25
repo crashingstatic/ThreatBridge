@@ -274,7 +274,7 @@ try {
   await page.unroute("**/api/neighbors?*");
 
   // 5e. What each entry on the exclude list stands for: the capture's DNS answers, a live
-  //     lookup, both, an error, nothing, or more addresses than fit.
+  //     lookup, both, an error, nothing, or many addresses: every one is listed.
   await checkpoint(page, "smoke-2");
   await page.route("**/api/excludes", (route) => (route.request().method() !== "GET" ? route.continue() :
     route.fulfill({ json: {
@@ -293,7 +293,7 @@ try {
     ["10.0.0.0/24", null],
     ["both.test", "capture: 10.0.0.77 · DNS: 192.0.2.2"],
     ["live.test", "DNS: 192.0.2.1"],
-    ["many.test", "capture: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4 +2 more"],
+    ["many.test", "capture: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5, 10.0.0.6"],
     ["none.test", "no addresses found"],
     ["slow.test", "capture: 10.0.0.9 · DNS lookup timed out"]]);
   await page.unroute("**/api/excludes");

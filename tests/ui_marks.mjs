@@ -296,10 +296,13 @@ try {
   assert.deepEqual(read.tables["Marked hosts"], [["Host", "Time", "Note", "Marked", "Marked flows"], [B, "—", NOTE, "direct", "1"]]);
   const files = read.tables["Evidence files"];
   assert.deepEqual(files[0], ["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"]);
-  assert.deepEqual(files.slice(1).map((r) => r[0].split("/").pop()).sort(), ["Security.jsonl", "chain.pcap", "dhcpd.leases"]);
+  assert.deepEqual(files.slice(1).map((r) => r[0].split("/").pop()).sort(),
+                   ["DhcpSrvLog-Wed.log", "Security.jsonl", "chain.pcap", "dhcpd.leases"]);
+  assert.match(read.tables.Case.find((r) => r[0] === "DHCP logs whose local times were read as UTC")[1], /^\/.*DhcpSrvLog-Wed\.log$/);
   assert.ok(files.slice(1).every((r) => /^[0-9a-f]{64}$/.test(r[3])), JSON.stringify(files));
   assert.deepEqual(files.slice(1).map((r) => [r[0].split("/").pop(), r[4]]).sort(),
-                   [["Security.jsonl", "unchanged"], ["chain.pcap", "changed"], ["dhcpd.leases", "unchanged"]]);
+                   [["DhcpSrvLog-Wed.log", "unchanged"], ["Security.jsonl", "unchanged"], ["chain.pcap", "changed"],
+                    ["dhcpd.leases", "unchanged"]]);
   assert.deepEqual(read.tables["Not read"].map((r) => [r[0].split("/").pop(), r[1]]), [["File", "What"],
     ["notes.txt", "not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log file"],
     ["chain.pcap", "1 damaged part(s), 100 bytes, skipped"]]);

@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batch 1 is done; batch 2 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 and 2 are done; batch 3 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -220,7 +220,7 @@ Unreadable folders, linked folders, `.pcap.gz`, UTF-16 logs and IPv6 leases are 
 
 ### Evidence an attacker can edit
 
-**17. A DNS answer can hide the attacker (high, medium).** `sources/pcap.py:318`, `sources/zeek.py:229`,
+**17. A DNS answer can hide the attacker (high, medium) — done, 2026-12-25.** `sources/pcap.py:318`, `sources/zeek.py:229`,
 `static/app.js:1149`. One forged answer ties an excluded name to the attacker's address, and they leave the
 map. In Zeek logs an honest resolver is enough: every CNAME, MX or TXT value counts as a name.
 `README.md:107` says this can't happen. The panel shows four addresses, then "+N more".
@@ -230,11 +230,11 @@ map. In Zeek logs an honest resolver is enough: every CNAME, MX or TXT value cou
 - *Fix:* list every address hidden; correct `README.md:107`; skip an unknown record instead of the whole answer
   (`sources/pcap.py:325`).
 
-**18. A DHCP host name can hide the attacker's lease (high, small).** `sources/dhcp.py:73`, `:166`. A special
+**18. A DHCP host name can hide the attacker's lease (high, small) — done, 2026-12-25.** `sources/dhcp.py:73`, `:166`. A special
 line break, a quote or a comma in the name the client sends breaks the log line.
 - *Fix:* split on real line ends only, read quotes as text, warn when the column count is wrong.
 
-**19. Accounts land on the wrong connection or host (high, medium).** `sources/logons.py`.
+**19. Accounts land on the wrong connection or host (high, medium) — done, 2026-12-25.** `sources/logons.py`.
 - The client port in the event is ignored, though Windows records it (`:251`).
 - A name from DHCP beats the analyst's own hosts file (`:201`).
 - Machine accounts written `WS01$@DOMAIN` aren't recognised (`:71`).
@@ -242,14 +242,14 @@ line break, a quote or a comma in the name the client sends breaks the log line.
   is needed to be sure.
 - One user spelled three ways shows as "account changed".
 
-**20. Relayed DHCP is ignored (high, small).** `sources/pcap.py:382`. Relays use port 67 on both sides, so most
+**20. Relayed DHCP is ignored (high, small) — done, 2026-12-25.** `sources/pcap.py:382`. Relays use port 67 on both sides, so most
 large networks show no leases from captures.
 
-**21. Leases end at the wrong time (medium, medium).** `sources/dhcp.py:82`, `:88`, `:263`. Expiry rows without
+**21. Leases end at the wrong time (medium, medium) — done, 2026-12-25.** `sources/dhcp.py:82`, `:88`, `:263`. Expiry rows without
 a hardware address, ISC releases, the repeated hour when clocks go back, and a release and new lease in
 the same second. An unset time zone says nothing.
 
-**22. The case database can be overwritten in use (high, small).** `store.py:120`. A second start with the same
+**22. The case database can be overwritten in use (high, small) — done, 2026-12-25.** `store.py:120`. A second start with the same
 `--db` rewrites it under the running server. A killed build leaves a file the next start refuses (*reported*).
 - *Fix:* build a new file, then rename it into place.
 
@@ -467,7 +467,9 @@ times (`query.py:245`); two sensors count a connection twice.
 These need the owner, or a pilot:
 
 - **A live Security Onion:** the type of `event.duration`, the Suricata fields, the time format of the packet link, and everything in batch 6.
-- **Real Windows logs:** event 4648's address (19), and DHCP expiry rows without a hardware address (21).
+- **Real Windows logs:** event 4648's address (19: read as Microsoft describes it, or as the server's when its
+  port is a service's), DHCP expiry rows without a hardware address and what a real DHCP server writes for a
+  name with commas or line breaks (18, 21), and ISC's blocks for released and abandoned leases (21).
 - **A real capture and a real NetFlow archive.** Nobody has yet measured detection on a real intrusion.
 - **Real analysts:** the action counts in batch 4 come from a reviewer who knew the answer.
 

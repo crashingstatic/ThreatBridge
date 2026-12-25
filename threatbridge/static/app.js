@@ -458,6 +458,9 @@
   let machinesAsked = 0;
   const hasLeases = () => Boolean(cfg.case && cfg.case.leases);
   const hasLogons = () => Boolean(cfg.case && cfg.case.logons);   // D28: accounts from Windows events
+  // Whether a machine's lease, or that there is none, rests on a local time read as UTC.
+  const readAsUtc = (m) => cfg.case && cfg.case.dhcp_read_as_utc.length &&
+    (!m || m.sources.some((s) => cfg.case.dhcp_read_as_utc.includes(s)));
   const machineText = (m) => (m ? `${m.name || "no name"} (${m.mac})` : "unknown");
 
   async function refreshMachines() {
@@ -765,6 +768,7 @@
       ["Degree", n.degree()],
     ];
     if (hasLeases()) rows.push(["Machine", machineText(n.data("machine"))]);
+    if (readAsUtc(n.data("machine"))) rows.push(["Lease times", "the DHCP server's local time, read as UTC"]);
     showDetails(rows);
     if (hasLeases() && n.data("shared")) showHolders(n.id()).catch(() => {});
   }
@@ -1148,11 +1152,9 @@
   // ---- shared exclude list --------------------------------------------------
   // What a domain entry stands for: DNS answers seen in the capture, and a live lookup.
   function resolutionText(r) {
-    const list = (ips) => (ips.length > 4 ? `${ips.slice(0, 4).join(", ")} +${ips.length - 4} more`
-                                          : ips.join(", "));
     const parts = [];
-    if (r.capture.length) parts.push(`capture: ${list(r.capture)}`);
-    if (r.dns.length) parts.push(`DNS: ${list(r.dns)}`);
+    if (r.capture.length) parts.push(`capture: ${r.capture.join(", ")}`);
+    if (r.dns.length) parts.push(`DNS: ${r.dns.join(", ")}`);
     if (r.error) parts.push(r.error);
     if (!r.capture.length && !r.dns.length && !r.error) parts.push("no addresses found");
     return parts.join(" · ");
@@ -1956,6 +1958,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
                     ["Refused connections, not counted", c.refused], ["Denied connections, not counted", c.denied],
                     ["Hosts", c.hosts],
                     ["Names in DNS answers", c.dns_names], ["DHCP holdings", c.leases], ["Flows with an account", c.logons]);
+      if (c.dhcp_read_as_utc.length) {
+        caseRows.push(["DHCP logs whose local times were read as UTC", c.dhcp_read_as_utc.join(", ")]);
+      }
     }
     sections.push({ title: "Case", parts: [table(["", ""], caseRows)] });
     if (evidence) {

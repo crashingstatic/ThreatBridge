@@ -64,8 +64,10 @@ Local mode serves plain HTTP, so it guards itself (D23):
 
 - **Inputs.** Packet captures in pcap (tcpdump) or pcapng (Wireshark) format, nfcapd files, Zeek logs, DHCP logs, and Windows Security event logs.
   - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON. Other Zeek logs are skipped. Refused connections (`REJ`) stay off the map, as from captures. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
-  - DHCP logs say which machine (MAC address, host name) held which address when: Windows DHCP server audit logs (`DhcpSrvLog-*.log`, written in the server's local time: set `TB_DHCP_TIMEZONE`), ISC dhcpd leases files (`dhcpd.leases`, and `dhcpd6.leases` for clients whose identifier holds their MAC address), and Zeek's `dhcp.log` (tab-separated or JSON). DHCP messages in the captures count too. They are recognised by their content, whatever their names.
-  - Windows Security event logs say which account made a connection: `.evtx` files (export one with `wevtutil epl Security Security.evtx`), or JSON lines of the same records as `evtx_dump` writes them. Read: network logons (4624, types 3, 8 and 10), logons with explicit credentials (4648), and Kerberos tickets (4768, 4769); not failed logons. The computer names in them are turned into addresses through the DHCP logs, the capture's DNS answers, and `TB_HOSTS_FILE`. Each event labels the flow between its two ends within `TB_LOGON_TOLERANCE` (2 minutes) of it, on the port the event implies if there is one (SMB, RDP, WinRM, Kerberos, ...).
+  - DHCP logs say which machine (MAC address, host name) held which address when: Windows DHCP server audit logs (`DhcpSrvLog-*.log`, written in the server's local time: set `TB_DHCP_TIMEZONE`, or the times are read as UTC, and a host's details and the report say so), ISC dhcpd leases files (`dhcpd.leases`, and `dhcpd6.leases` for clients whose identifier holds their MAC address), and Zeek's `dhcp.log` (tab-separated or JSON). DHCP messages in the captures count too, those between a relay and the server included. They are recognised by their content, whatever their names.
+  - Windows Security event logs say which account made a connection: `.evtx` files (export one with `wevtutil epl Security Security.evtx`), or JSON lines of the same records as `evtx_dump` writes them. Read: network logons (4624, types 3, 8 and 10), logons with explicit credentials (4648), and Kerberos tickets (4768, 4769); not failed logons. The computer names in them are turned into addresses through `TB_HOSTS_FILE`, then the DHCP logs, then the capture's DNS answers.
+    - An event that tells the client's port labels the flow from that port that was open at the time, or none. Any other labels the flow between its two ends that started within `TB_LOGON_TOLERANCE` (2 minutes) of it, on the port the event implies if there is one (SMB, RDP, WinRM, Kerberos, ...).
+    - Windows spells one user in several ways (`CORP\alice`, `alice@CORP.EXAMPLE`); the map shows one name, with the domain's short name if any event has it.
   - Supported link types: Ethernet, Linux `any` (SLL/SLL2), raw IP and loopback, with µs or ns timestamps. VLAN tags, MPLS labels, PPPoE sessions and LLC/SNAP are looked through. Tunnels (GRE, VXLAN, IP in IP) are not: the map shows their ends.
   - pcapng: every interface is read, each with its own link type and timestamp resolution. Simple packet blocks carry no timestamp, so they are left out.
   - Any of them may be gzip-compressed, except nfcapd and `.evtx` files. Logs may be UTF-8 or UTF-16.
@@ -113,13 +115,14 @@ Local mode serves plain HTTP, so it guards itself (D23):
 
 Enter a name such as `updates.example.com` and it stands for every address it resolved to.
 
-- **Capture answers:** what the name pointed to during the incident, taken from the DNS answers in the pcaps (UDP port 53). CNAME chains are followed: a name and its aliases share all addresses in the answer. Answer records for names outside the question's chain are ignored, so a crafted response can't tie a benign name to an attacker's address.
-- **In Security Onion mode** the capture answers come from the sensors' Zeek DNS records in Elasticsearch (`event.dataset` `dns` or `zeek.dns`; the question in `dns.query.name`, the addresses in `dns.resolved_ip`; see `TB_DNS_DATASETS`, `TB_FIELD_DNS_QUERY`, `TB_FIELD_DNS_IP`). All domain entries are looked up in one request, cached for `TB_DNS_TTL`, up to 1,000 addresses each. Zeek records every address in an answer without its owner name, so the CNAME-chain check above can't be made there: a crafted response can tie a name to any address.
+- **Capture answers:** what the name pointed to during the incident, taken from the DNS answers in the pcaps (port 53, UDP and TCP) and in Zeek's `dns.log`. CNAME chains are followed: a name and its aliases share all addresses in the answer. In a pcap, records for names outside the question's chain are ignored, as a resolver ignores them.
+- **In Security Onion mode** the capture answers come from the sensors' Zeek DNS records in Elasticsearch (`event.dataset` `dns` or `zeek.dns`; the question in `dns.query.name`, the addresses in `dns.resolved_ip`; see `TB_DNS_DATASETS`, `TB_FIELD_DNS_QUERY`, `TB_FIELD_DNS_IP`). All domain entries are looked up in one request, cached for `TB_DNS_TTL`, up to 1,000 addresses each. Zeek records every address in an answer without its owner name, so the CNAME-chain check above can't be made there.
 - **Live lookup:** done through the system resolver and cached for 5 minutes (`TB_DNS_TTL`, `TB_DNS_TIMEOUT`).
   - A name behind a CDN may resolve differently now than during the incident, which is why the capture answers come first.
   - Set `TB_LIVE_DNS=false` on an isolated analysis machine; otherwise each lookup waits for its timeout (2 s).
 - **Wildcards:** `*.example.com` matches subdomains in the capture answers only, since a live lookup can't expand a wildcard.
-- **Where to see it:** the side panel shows what each name resolved to and from which source. Hosts at those addresses leave the map.
+- **Where to see it:** the side panel lists every address each name resolved to and from which source. Hosts at those addresses leave the map, inside hosts too.
+- **An attacker can hide this way.** Whoever can forge a DNS answer, or point a domain of their own at an excluded name, can tie that name to their address, and it leaves the map with the rest. ThreatBridge can't tell such an answer from a true one: look for addresses in the list that don't belong there.
 - **Caution:** excluding a name excludes its addresses for all traffic. On shared hosting or a CDN that can hide unrelated hosts, attacker infrastructure included.
 
 ### Filter expressions
@@ -186,6 +189,7 @@ The searches are exact under that rule. An attacker may have reached a host at s
 - **Storage.** The flows go into a SQLite file. The map and searches use a graph holding one edge per host pair, with the start times of that pair's flows.
   - Without `--db` (`TB_CASE_DB`) the file is temporary. With it, the case reopens without re-reading the evidence until a file is added or changed.
   - Nothing is written to the evidence directories. Keep the `--db` file with your working files. Next to it, `<file>.lock` lets several workers share it: one builds it, the others wait and reuse it.
+  - A new one is built beside it (`<file>.new`) and takes its place when it is whole, so there must be room for both. A server that has the old one open goes on with the case it read.
 - **Loading time and memory in testing** (same test): the worst case is every flow between a different pair of hosts. A 93 MiB capture of 1.25M minimum-size packets took 35 s to build and 13 s to reopen with `--db`, and peaked at 1.6 GiB of memory.
 - **Don't load overlapping evidence.** A pcap and NetFlow of the same traffic are counted twice.
 - **The command above serves plain HTTP on 127.0.0.1.** To share the map, run it under gunicorn with mutual TLS, as for Security Onion. Use `TB_BACKEND=case TB_CASE_PATHS=/cases/incident-42 TB_WORKERS=1`; each worker loads its own copy of the data (with `TB_CASE_DB` set, they share the parsed flows).
@@ -288,8 +292,8 @@ Deployment on a live Security Onion install has **not been tested**. These point
 | `TB_BEACON_SCORE` / `TB_BEACON_MIN` | `0.8` / `10` | a source, destination, port and protocol whose flows score at least this (0 to 1) over at least this many flows is a beacon |
 | `TB_LONG_CONNECTION` | `1h` | a flow lasting this long or more is long |
 | `TB_LOGON_TOLERANCE` | `2m` | how far apart in time a Windows Security event and the flow it labels may be |
-| `TB_HOSTS_FILE` | – | a hosts file (`address name ...`) naming hosts that Windows events name, besides DHCP and the capture's DNS answers |
-| `TB_DHCP_TIMEZONE` | `UTC` | the time zone Windows DHCP server audit logs are written in (their server's local time), an IANA name such as `America/Chicago` |
+| `TB_HOSTS_FILE` | – | a hosts file (`address name ...`) naming hosts that Windows events name; it comes before DHCP and the capture's DNS answers |
+| `TB_DHCP_TIMEZONE` | – (`UTC`) | the time zone Windows DHCP server audit logs are written in (their server's local time), an IANA name such as `America/Chicago` |
 | `TB_INTERNAL_NETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10` | the client's own networks: inside hosts, as *Who talked to* lists them |
 | `TB_ALLOWED_HOSTS` | – | `python -m threatbridge`: names the `Host` header may carry besides `localhost`, `127.0.0.1`, `[::1]` and the listening address |
 | `TB_TOKEN` | – (new at each start) | `python -m threatbridge`: the login token, at least 20 characters |

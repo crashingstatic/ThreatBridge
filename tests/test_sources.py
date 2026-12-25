@@ -453,6 +453,73 @@ def test_a_cname_target_of_sixteen_bytes_is_not_an_address():
     assert dns == {"x.test": {"192.0.2.1": [T, T]}, "abcdefghij.net": {"192.0.2.1": [T, T]}}
 
 
+def dns_bytes(*records, question=b"\x01a\x04test\0", flags=0x8180, asked=1):
+    """A DNS response written byte by byte: each record (name, type, data), the question at offset 12."""
+    out = struct.pack(">HHHHHH", 7, flags, asked, len(records), 0, 0) + question + b"\0\1\0\1"
+    for name, kind, data in records:
+        out += name + struct.pack(">HHIH", kind, 1, 60, len(data)) + data
+    return out
+
+
+ASKED = b"\xc0\x0c"                              # "the name at offset 12"
+
+
+def test_a_dns_record_nobody_knows_costs_only_itself():
+    dns = {}
+    assert record_dns(dns_bytes((ASKED, 65, b"\0\1\0"), (ASKED, 46, b"\xff" * 40), (ASKED, 1, b"\xc0\0\2\7"),
+                                (ASKED, 65280, b""), (ASKED, 28, b"\x20\1\r\xb8" + bytes(11) + b"\5")), T, dns)
+    assert dns == {"a.test": {"192.0.2.7": [T, T], "2001:db8::5": [T, T]}}
+
+
+def test_a_dns_answer_is_read_as_far_as_it_goes():
+    whole = dns_bytes((ASKED, 1, b"\xc0\0\2\7"), (ASKED, 1, b"\xc0\0\2\x08"))
+    for cut, found in ((len(whole) - 1, {"192.0.2.7"}), (len(whole) - 17, set()), (15, set()), (11, set())):
+        dns = {}
+        assert record_dns(whole[:cut], T, dns) is (cut < 12)       # too short to be DNS at all: nothing to tell
+        assert set(dns.get("a.test", {})) == found
+    # An alias that can't be read, and names that would go round for ever.
+    dns = {}
+    assert not record_dns(dns_bytes((ASKED, 5, b"\x3fshort"), (ASKED, 1, b"\xc0\0\2\7")), T, dns)
+    assert dns == {"a.test": {"192.0.2.7": [T, T]}}
+    for loop in (b"\xc0\x0c", b"\x01a\xc0\x0c", b"\xc0\x0e\xc0\x0c", b"\xc0\xff", b"\x41" + b"a" * 65 + b"\0"):
+        assert not record_dns(dns_bytes((ASKED, 1, b"\xc0\0\2\7"), question=loop), T, {})
+    # A question, and an error: nothing.
+    for flags in (0x0100, 0x8183):
+        dns = {}
+        assert record_dns(dns_bytes((ASKED, 1, b"\xc0\0\2\7"), flags=flags), T, dns) and dns == {}
+
+
+def test_a_dot_inside_a_dns_label_makes_another_name():
+    dns = {}
+    record_dns(dns_bytes((ASKED, 1, b"\xc0\0\2\7"), question=b"\x06a.test\0"), T, dns)
+    assert "a.test" not in dns
+
+
+def test_a_dns_answer_made_to_waste_time_is_left_out():
+    """A long chain of aliases, last one first, and many addresses: as large as a message can be."""
+    def name(n):
+        return b"\x04%04d\0" % n
+    chain = [(name(n), 5, name(n + 1)) for n in range(1500)][::-1]
+    asked = b"\x040000\0"
+    dns, start = {}, time.monotonic()
+    for _ in range(20):
+        assert not record_dns(dns_bytes(*chain, *[(name(1500), 1, struct.pack(">I", n)) for n in range(1000)], question=asked),
+                              T, dns)
+    assert dns == {} and time.monotonic() - start < 5
+    # A chain no resolver would mind.
+    assert record_dns(dns_bytes(*chain[-20:], (name(20), 1, b"\xc0\0\2\7"), question=asked), T, dns)
+    assert len(dns) == 21 and dns["0000"] == {"192.0.2.7": [T, T]}
+
+
+def test_a_dns_answer_cut_short_is_told(tmp_path):
+    answer = dns_bytes((ASKED, 1, b"\xc0\0\2\7"), (ASKED, 1, b"\xc0\0\2\x08"))
+    write_pcap(tmp_path / "cap.pcap", [(T, udp("10.0.0.53", "10.0.0.5", 53, 40000, answer[:-3]))])
+    dns, unread = {}, sources.Unread()
+    sources.read(sources.find([str(tmp_path / "cap.pcap")]), dns, 1, None, unread=unread)
+    assert dns == {"a.test": {"192.0.2.7": [T, T]}}
+    assert [(i.reason, i.count) for i in unread.items] == [("DNS answer(s) that can't be read whole", 1)]
+
+
 def test_only_port_53_answers_count(tmp_path):
     path = tmp_path / "cap.pcap"
     answer = dns_answer("printer.local", [("printer.local", "A", "10.0.0.66")])

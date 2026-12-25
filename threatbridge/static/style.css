@@ -61,6 +61,7 @@ main { display: flex; flex: 1; min-height: 300px; }
 .entries .resolved { display: block; color: var(--muted); font-size: 11px; }
 .entries li.path { cursor: pointer; display: block; word-break: normal; }
 .entries li.path:hover { background: var(--hover); }
+#exclude-list small { max-height: 9em; overflow-y: auto; }
 .entries li.path small { display: block; color: var(--muted); font-size: 11px; }
 .entries li.path small span { white-space: nowrap; }
 .entries li.pair { color: var(--muted); font-size: 12px; padding-top: 8px; }
