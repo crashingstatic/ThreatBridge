@@ -10,7 +10,7 @@ from threatbridge.backends import CaseBackend, DemoBackend
 from threatbridge.beacons import FLOOR, groups, score
 from threatbridge.config import Config
 from threatbridge.model import Flow
-from threatbridge.sources.netflow import pair_records
+from threatbridge.sources.netflow import Record, pair_records
 
 T = 1_714_564_800.0
 WRITE = {"X-ThreatBridge": "1"}
@@ -148,7 +148,7 @@ def test_flag_words_in_the_language():
     assert filters.parse("(long)").text == "(long)"
     with pytest.raises(filters.FilterError, match="fields are in lower case: write beacon"):
         filters.parse("Beacon")
-    assert filters.vocabulary()["flags"].keys() == {"beacon", "long"}
+    assert filters.vocabulary()["flags"].keys() == {"beacon", "long", "refused", "denied"}
     limits = {"long": 100.0, "beacon_score": 0.9, "beacon_min": 12}
     assert filters.to_sql(filters.parse("long").core, "f.", limits) == ("(f.end_ts - f.start_ts) >= ?", [100.0])
     sql, params = filters.to_sql(filters.parse("beacon").core, "f.", limits)
@@ -178,7 +178,7 @@ def test_the_demo_has_no_flagged_list(tmp_path):
 def test_a_connection_netflow_split_is_one_long_connection():
     # An exporter's active timeout cuts a long connection into records; they rejoin into one
     # flow that lasts the whole time.
-    halves = [(T + 1800 * i, T + 1800 * (i + 1), "tcp", INFECTED, 50000, C2, 22, 10, 1000, 0x18, False, "nf")
+    halves = [Record(T + 1800 * i, T + 1800 * (i + 1), "tcp", INFECTED, 50000, C2, 22, 10, 1000, 0x18)
               for i in range(3)]
     [f] = pair_records(halves)
     assert f.end - f.start == 5400 and f.end - f.start >= 3600

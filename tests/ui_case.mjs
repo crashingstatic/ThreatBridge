@@ -166,7 +166,7 @@ try {
   assert.equal(await page.textContent("#flows .pager span"), "1–1 of 1");
   assert.equal(await page.$eval("#flows ol.flows li", (li) => li.firstChild.textContent),
                "2024-05-01T12:10:00.000Z");
-  assert.match(await page.textContent("#flows ol.flows li small"), /^SMB · tcp 50001 → 445 · 0\.001 s · 2 pkts · \d+ B$/);
+  assert.match(await page.textContent("#flows ol.flows li small"), /^SMB · tcp 50001 → 445 · 0\.001 s · 2 pkts · 80 B \(40 sent, 40 received\)$/);
   // Its Community ID: the string Zeek, Suricata and Arkime record for 10.0.0.5:50001 -> 10.0.0.9:445/tcp.
   assert.equal(await page.textContent("#flows ol.flows li code.cid"), "1:8MBOhLc7pAkGPTFKiKHeNLwIK0Q=");
   // The account that made it (D28), from the Windows event on FS01, and the connection's accounts.
@@ -226,15 +226,15 @@ try {
     ["2024-05-01T12:00:00.000Z", "", "203.0.113.66 → 10.0.0.5", ""],
     ["2024-05-01T12:10:00.000Z", "+10 min", "10.0.0.5 → 10.0.0.9", "Account: CORP\\alice"],
     ["2024-05-01T12:20:00.000Z", "+10 min", "10.0.0.9 → 10.0.0.20", "Account: CORP\\admin"]]);
-  assert.match(hops[1][4], /^SMB · tcp 50001 → 445 · 2 pkts · \d+ B$/);
+  assert.match(hops[1][4], /^SMB · tcp 50001 → 445 · 2 pkts · 80 B \(40 sent, 40 received\)$/);
   const tsv = (await copied("#detail-body button.copy")).trimEnd().split("\n").map((l) => l.split("\t"));
   assert.deepEqual(tsv[0], ["Time", "Gap", "From", "To", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
-                            "Accounts"]);
-  assert.deepEqual(tsv.slice(1).map((r) => [r[1], r[2], r[3], r[5], r[6], r[7], r[10]]), [
+                            "Bytes sent", "Bytes received", "Accounts"]);
+  assert.deepEqual(tsv.slice(1).map((r) => [r[1], r[2], r[3], r[5], r[6], r[7], r[12]]), [
     ["", "203.0.113.66", "10.0.0.5", "50000", "443", "TLS", ""],
     ["+10 min", "10.0.0.5", "10.0.0.9", "50001", "445", "SMB", "CORP\\alice"],
     ["+10 min", "10.0.0.9", "10.0.0.20", "50002", "3389", "RDP", "CORP\\admin"]]);
-  assert.ok(tsv.slice(1).every((r) => r.length === 11 && /^\d+$/.test(r[9])), "bytes as plain numbers");
+  assert.ok(tsv.slice(1).every((r) => r.length === 13 && r.slice(9, 12).join() === "80,40,40"), "bytes as plain numbers");
   await shot("attack-path");
   // A path from the keyboard (D33): Enter on the entry.
   await page.locator("#path-list li.path").nth(0).focus();
@@ -418,6 +418,22 @@ try {
     const dt = [...d.querySelectorAll("dt")].find((x) => x.textContent === "Beacon");
     return dt.nextElementSibling.textContent;
   }), /^every (5[4-9]|6[0-6]) s \(±\d+%\) to 443\/tcp, 30 flows, score 0\.9\d$/);
+
+  // Refused connections: counted, off the map, and shown when a filter asks for them.
+  await page.goto(BASE);
+  await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)$/);
+  await page.fill("#ip", "10.7.0.1");
+  await page.selectOption("#direction", "out");
+  await clickMap(page);
+  await waitStatus(/^10\.7\.0\.1: .*0 distinct peer/);
+  await page.fill("#filter", "refused");
+  await page.press("#filter", "Enter");
+  await waitStatus(/^Re-ran 1 of 1 query with 1 filter\(s\): 2 host\(s\), 1 connection\(s\)/);
+  const refused = await at("edge#10\\.7\\.0\\.1-\\>10\\.7\\.0\\.2", "edge");
+  await page.mouse.click(refused.x, refused.y);
+  await page.waitForFunction(() => document.querySelectorAll("#flows ol.flows li").length === 3);
+  assert.match(await page.textContent("#flows ol.flows li small"), / · tcp 50000 → 1001 · .* · refused$/);
+  await waitStatus(/^10\.7\.0\.1 → 10\.7\.0\.2 never got through: no threat line$/);
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("Case-mode UI test passed");

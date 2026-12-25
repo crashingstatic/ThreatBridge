@@ -376,7 +376,8 @@ def test_a_filter_picks_the_flow_each_hop_of_a_path_shows():
     [path] = backend.paths_between(E, B, None, None, hour, 6, [], scope=scope)["paths"]
     assert [(h["source"], h["protocols"]) for h in path["hops"]] == [(E, ["ssl"]), (A, ["http"]), (X, ["rdp"])]
     assert path["hops"][1] == {"source": A, "target": X, "start": iso(T + 5 * M), "sport": 50001, "dport": 80,
-                               "proto": "tcp", "packets": 2, "bytes": 120, "protocols": ["http"], "accounts": []}
+                               "proto": "tcp", "packets": 2, "bytes": 120, "bytes_sent": None, "bytes_received": None,
+                               "protocols": ["http"], "accounts": []}
     [pair] = backend.attack_paths({E: None, B: None}, hour, 6, [], scope=scope)["pairs"]
     assert pair["paths"] == [path]
 
@@ -547,23 +548,25 @@ class FlowLists:
 def test_marked_flows_exported_with_what_the_backend_knows_of_them():
     ax, xc, ea = (comp.parse_flow(key(f)) for f in (STORY[1], STORY[3], STORY[0]))
     row = {"start": ax["start"], "duration": 1.5, "sport": 50000, "dport": 445, "proto": "tcp",
-           "protocols": ["smb"], "packets": 2, "bytes": 120}
+           "protocols": ["smb"], "packets": 2, "bytes": 120, "bytes_sent": 40, "bytes_received": 80}
     backend = FlowLists({(A, X): [dict(row, sport=1), row], (X, C): [dict(row, start=xc["start"], duration=None)]})
     drawn = [(A, X, 0, 0), (X, C, 0, 0)]
     rows = marked_flow_rows(backend, drawn, [ea, ax, xc], 10)                 # E -> A is not drawn
     assert rows == [
         {"start": ax["start"], "end": "2024-05-01T12:05:01.500Z", "src": A, "sport": 50000, "dst": X, "dport": 445,
-         "proto": "tcp", "protocols": ["smb"], "packets": 2, "bytes": 120,
+         "proto": "tcp", "protocols": ["smb"], "packets": 2, "bytes": 120, "bytes_sent": 40, "bytes_received": 80,
          "community_id": community_id(A, X, "tcp", 50000, 445), "accounts": [], "status": "marked"},
         {"start": xc["start"], "end": None, "src": X, "sport": 50000, "dst": C, "dport": 445, "proto": "tcp",
-         "protocols": ["smb"], "packets": 2, "bytes": 120, "community_id": community_id(X, C, "tcp", 50000, 445),
+         "protocols": ["smb"], "packets": 2, "bytes": 120, "bytes_sent": 40, "bytes_received": 80,
+         "community_id": community_id(X, C, "tcp", 50000, 445),
          "accounts": [], "status": "marked"}]
     t = parse_time(ax["start"])
     assert backend.asked[0] == (A, X, t, t + timedelta(milliseconds=1), 0, 50)
     # Not found: what the mark says, the rest unknown; and no more than the limit.
     assert marked_flow_rows(FlowLists({}), drawn, [ax, xc], 1) == [
         {"start": ax["start"], "end": None, "src": A, "sport": 50000, "dst": X, "dport": 445, "proto": "tcp",
-         "protocols": [], "packets": None, "bytes": None, "community_id": community_id(A, X, "tcp", 50000, 445),
+         "protocols": [], "packets": None, "bytes": None, "bytes_sent": None, "bytes_received": None,
+         "community_id": community_id(A, X, "tcp", 50000, 445),
          "accounts": [], "status": "marked"}]
 
 
@@ -571,7 +574,8 @@ def test_elasticsearch_exports_marked_hosts_and_flows(monkeypatch):
     backend = ElasticBackend(Config())
     ax = comp.parse_flow(key(STORY[1]))
     lists = FlowLists({(A, X): [{"start": ax["start"], "duration": 1.0, "sport": 50000, "dport": 445, "proto": "tcp",
-                                 "protocols": ["smb"], "packets": 2, "bytes": 120}]})
+                                 "protocols": ["smb"], "packets": 2, "bytes": 120, "bytes_sent": 120,
+                                 "bytes_received": None}]})
     monkeypatch.setattr(backend, "flows", lists.flows)
     assert backend.export([(A, X, 0, 0)], [comp.parse_host({"ip": B})], [ax], 10) == {
         "hosts": [{"ip": B, "time": None, "note": "", "count": 1, "marked": "direct"},
@@ -579,6 +583,7 @@ def test_elasticsearch_exports_marked_hosts_and_flows(monkeypatch):
                   {"ip": X, "time": ax["start"], "note": "", "count": 1, "marked": "flows"}],
         "flows": [{"start": ax["start"], "end": "2024-05-01T12:05:01.000Z", "src": A, "sport": 50000, "dst": X,
                    "dport": 445, "proto": "tcp", "protocols": ["smb"], "packets": 2, "bytes": 120,
+                   "bytes_sent": 120, "bytes_received": None,
                    "community_id": community_id(A, X, "tcp", 50000, 445), "accounts": [], "status": "marked"}],
         "truncated": False}
 
@@ -594,7 +599,8 @@ def test_exports(client):
         (E, A, "suspect"), (A, X, "suspect"), (X, B, "marked"), (X, C, "suspect"), (B, F, "suspect")]
     assert r["flows"][0] == {"start": "2024-05-01T12:00:00.000Z", "end": "2024-05-01T12:00:01.000Z", "src": E,
                              "sport": 50000, "dst": A, "dport": 443, "proto": "tcp", "protocols": ["ssl"],
-                             "packets": 2, "bytes": 120, "community_id": community_id(E, A, "tcp", 50000, 443),
+                             "packets": 2, "bytes": 120, "bytes_sent": None, "bytes_received": None,
+                             "community_id": community_id(E, A, "tcp", 50000, 443),
                              "accounts": [], "status": "suspect"}
     assert r["truncated"] is False
     assert client.post("/api/export", json={"edges": EDGES, "window": "1h", "marks": {"hosts": [], "flows": []}},
@@ -696,15 +702,15 @@ def test_elasticsearch_queries_carry_filters_and_marked_flows(monkeypatch):
     assert backend.edge(A, X, t0, t1, scope) == {
         "source": A, "target": X, "count": 3, "first_seen": "2024-05-01T12:05:00.000Z",
         "last_seen": "2024-05-01T12:06:00.000Z", "ports": [445], "protocols": ["smb"]}
-    clause = es_scope(cfg, scope)
-    assert sent[-1] == es_details_body(cfg, A, "out", t0, t1, [X], [], clause)
+    assert sent[-1] == es_details_body(cfg, A, "out", t0, t1, [X], [], es_scope(cfg, scope))
+    clause = es_scope(cfg, scope).query
     assert len(sent) == 5 and all(clause in body["query"]["bool"]["filter"] for body in sent)
     assert clause["bool"]["minimum_should_match"] == 1 and len(clause["bool"]) == 2
     assert clause["bool"]["should"][1] == {"bool": {"filter": [
         {"term": {"source.ip": A}}, {"term": {"destination.ip": X}}, {"term": {"source.port": 50000}},
         {"term": {"destination.port": 445}}, {"term": {"network.transport": "tcp"}},
         {"range": {"@timestamp": {"gte": 1714565100000, "lt": 1714565100001, "format": "epoch_millis"}}}]}}
-    assert es_scope(cfg, Scope(filters.parse("SMB"))) == filters.to_es(filters.parse("SMB").core, cfg)
+    assert es_scope(cfg, Scope(filters.parse("SMB"))) == (filters.to_es(filters.parse("SMB").core, cfg), False)
     assert es_scope(cfg, None) is None
     reply["aggregations"] = {}
     assert backend.edge(A, X, t0, t1) == {"source": A, "target": X, "count": 0, "first_seen": None,

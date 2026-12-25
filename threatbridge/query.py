@@ -2,6 +2,7 @@
 import ipaddress
 import re
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 from urllib.parse import quote, urlencode
 
 DIRECTIONS = {
@@ -158,9 +159,26 @@ def peer_fields(cfg, direction):
     return (cfg.f_dst, cfg.f_src) if direction == "in" else (cfg.f_src, cfg.f_dst)
 
 
+def refused_records(cfg):
+    """The clause for refused connections (Zeek's REJ). A match query finds the value whether the
+    field is mapped as keyword or as text."""
+    return {"match": {cfg.f_conn_state: "REJ"}}
+
+
+def bytes_each_way(cfg):
+    """The fields holding the client's and the server's bytes: TB_FIELD_BYTES when it names two."""
+    return tuple(cfg.f_bytes) if len(cfg.f_bytes) == 2 else (None, None)
+
+
+class Clause(NamedTuple):
+    """What the analyst's filters add to a query (backends.es_scope)."""
+    query: dict
+    refused: bool = False       # whether refused connections may show
+
+
 def es_filter(cfg, ip, direction, start, end, exclude, peers=None, scope=None):
-    """The records a query counts: the host's (every host's if `ip` is None). `scope`: a clause
-    they must also match (the analyst's filters, backends.es_scope), or None."""
+    """The records a query counts: the host's (every host's if `ip` is None). `scope`: a Clause
+    they must also match (the analyst's filters), or None."""
     match_field, peer_field = peer_fields(cfg, direction)
     filters = [{"range": {cfg.f_ts: {"gte": fmt_time(start), "lte": fmt_time(end),
                                      "format": "strict_date_optional_time"}}}]
@@ -171,13 +189,11 @@ def es_filter(cfg, ip, direction, start, end, exclude, peers=None, scope=None):
     if peers is not None:
         filters.append({"terms": {peer_field: list(peers)}})
     if scope is not None:
-        filters.append(scope)
+        filters.append(scope.query)
     # term on an ip field accepts CIDR notation.
     must_not = [{"term": {peer_field: e}} for e in exclude]
-    if cfg.f_conn_state:
-        # Refused connections (Zeek's REJ): a single port scan would swamp the map. A match
-        # query finds the value whether the field is mapped as keyword or as text.
-        must_not.append({"match": {cfg.f_conn_state: "REJ"}})
+    if cfg.f_conn_state and not (scope and scope.refused):     # a single port scan would swamp the map
+        must_not.append(refused_records(cfg))
     return {"bool": {"filter": filters, "must_not": must_not}}
 
 
@@ -247,6 +263,7 @@ def es_flows_body(cfg, src, dst, start, end, offset, size, scope=None):
         "fields": [{"field": cfg.f_ts, "format": "strict_date_optional_time"}, cfg.f_sport,
                    cfg.f_dport, cfg.f_proto, cfg.f_duration, *cfg.f_packets, *cfg.f_bytes,
                    *([cfg.f_service] if cfg.f_service else []),
+                   *([cfg.f_conn_state] if cfg.f_conn_state else []),
                    *([cfg.f_community_id] if cfg.f_community_id else [])],
         "query": es_filter(cfg, src, "out", start, end, [], peers=[dst], scope=scope),
     }

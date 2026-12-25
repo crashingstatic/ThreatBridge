@@ -17,6 +17,8 @@ Windows Security events (Security.jsonl), the servers named by DNS answers (fs01
 is 10.0.0.9, dc01.corp.example is 10.0.0.20): CORP\\alice logged on to FS01 over SMB and to DC01
 over WinRM from 10.0.0.5, then CORP\\admin to DC01 over remote desktop from 10.0.0.9.
 
+10.7.0.1 -> 10.7.0.2, ports 1001 to 1003: refused.
+
 And on hosts of their own: a beacon, 10.8.0.5 -> 198.51.100.9 (443) about every minute (10%
 jitter, 30 times, from 13:23:20), and a long connection, 10.8.0.6 -> 198.51.100.10 (22), kept
 alive for two hours from 13:40.
@@ -28,7 +30,7 @@ import sys
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # for threatbridge
-from evidence import ACK, SYN, dns_answer, tcp, udp, write_pcap  # noqa: E402
+from evidence import ACK, RST, SYN, dns_answer, tcp, udp, write_pcap  # noqa: E402
 
 T = 1_714_564_800.0  # 2024-05-01T12:00:00Z
 CONNECTIONS = [
@@ -95,6 +97,9 @@ def main(outdir):
     packets = []
     for i, (c, s, port, t) in enumerate(CONNECTIONS + BUSY + FAN + STORY + beacon()):
         packets += [(t, tcp(c, s, 50000 + i, port, SYN)), (t + 0.001, tcp(s, c, port, 50000 + i, SYN | ACK))]
+    for port in (1001, 1002, 1003):
+        packets += [(T + port, tcp("10.7.0.1", "10.7.0.2", 50000, port, SYN)),
+                    (T + port + 0.001, tcp("10.7.0.2", "10.7.0.1", port, 50000, RST | ACK))]
     # The long connection: a keep-alive every 4 minutes, under TCP's 5-minute idle timeout.
     long_c, long_s, start = "10.8.0.6", "198.51.100.10", T + 6000
     packets += [(start, tcp(long_c, long_s, 41000, 22, SYN)), (start + 0.001, tcp(long_s, long_c, 22, 41000, SYN | ACK))]

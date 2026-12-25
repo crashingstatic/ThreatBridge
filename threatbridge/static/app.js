@@ -834,7 +834,9 @@
     return [f.protocols.map(protocolName).join("/"), `${f.proto || "?"}${ports}`,
             f.duration == null ? null : `${f.duration.toFixed(3)} s`,
             f.packets == null ? null : `${n(f.packets)} pkts`,
-            f.bytes == null ? null : `${n(f.bytes)} B`].filter((x) => x).join(" · ");
+            f.bytes == null ? null : `${n(f.bytes)} B` + (f.bytes_sent == null || f.bytes_received == null ? ""
+              : ` (${n(f.bytes_sent)} sent, ${n(f.bytes_received)} received)`),
+            f.state].filter((x) => x).join(" · ");
   }
 
   function renderFlows(conn, r) {
@@ -1231,6 +1233,7 @@
       }
     });
     if (!say) return;
+    if (!r.edges.length) { setStatus(`${a} → ${b} never got through: no threat line`); return; }
     relayout();
     focus(line);
     const ROLES = { up: "up", down: "down", both: "up down" };
@@ -1564,13 +1567,14 @@
 
   // {title, columns, rows: [{cells (the copied text), time, gap, hosts, meta, accounts, part}]}.
   function pathTimeline(p, what) {
-    const columns = ["Time", "Gap", "From", "To", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes"];
+    const columns = ["Time", "Gap", "From", "To", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
+                     "Bytes sent", "Bytes received"];
     if (hasLogons()) columns.push("Accounts");
     const rows = p.hops.map((h, i) => {
       const gap = i ? gapText(p.hops[i - 1].start, h.start) : "";
       const accounts = accountNames(h.accounts);
       const cells = [h.start, gap, h.source, h.target, h.proto, h.sport, h.dport,
-                     h.protocols.map(protocolName).join("/"), h.packets, h.bytes];
+                     h.protocols.map(protocolName).join("/"), h.packets, h.bytes, h.bytes_sent, h.bytes_received];
       if (hasLogons()) cells.push(accounts.join(", "));
       return { cells, time: h.start, gap, hosts: `${h.source} → ${h.target}`, meta: flowMeta(h), accounts };
     });
@@ -1903,7 +1907,7 @@
     saveFile(new Blob([csv(["ip", "time", "note", "marked", "count"], r.hosts)], { type: "text/csv" }),
              `threatbridge-${name}-hosts.csv`);
     saveFile(new Blob([csv(["start", "end", "src", "sport", "dst", "dport", "proto", "protocols", "packets", "bytes",
-                            "community_id", "accounts", "status"], r.flows)], { type: "text/csv" }),
+                            "bytes_sent", "bytes_received", "community_id", "accounts", "status"], r.flows)], { type: "text/csv" }),
              `threatbridge-${name}-flows.csv`);
     setStatus(`Exported ${r.hosts.length} marked host(s) and ${r.flows.length} marked or suspect flow(s)` +
               (r.truncated ? " (the first ones only)" : ""), false, r.truncated);
@@ -1948,7 +1952,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const sections = [];
     const caseRows = [["Source", cfg.backend === "case" ? "Evidence files (post-mortem mode)" : "Security Onion"]];
     if (c) {
-      caseRows.push(["First flow", dash(c.start)], ["Last flow", dash(c.end)], ["Flows", c.flows], ["Hosts", c.hosts],
+      caseRows.push(["First flow", dash(c.start)], ["Last flow", dash(c.end)], ["Flows", c.flows],
+                    ["Refused connections, not counted", c.refused], ["Denied connections, not counted", c.denied],
+                    ["Hosts", c.hosts],
                     ["Names in DNS answers", c.dns_names], ["DHCP holdings", c.leases], ["Flows with an account", c.logons]);
     }
     sections.push({ title: "Case", parts: [table(["", ""], caseRows)] });
@@ -1965,10 +1971,10 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
               exported.hosts.map((h) => [h.ip, dash(h.time), h.note, h.marked, h.count]))
       : none] });
     const flowColumns = ["start", "end", "src", "sport", "dst", "dport", "proto", "protocols", "packets", "bytes",
-                         "community_id", "accounts", "status"];
+                         "bytes_sent", "bytes_received", "community_id", "accounts", "status"];
     const flowParts = [exported.flows.length
       ? table(["Start", "End", "Source", "Src port", "Destination", "Dst port", "Proto", "Protocols", "Packets", "Bytes",
-               "Community ID", "Accounts", "Status"],
+               "Bytes sent", "Bytes received", "Community ID", "Accounts", "Status"],
               exported.flows.slice().sort((x, y) => x.start.localeCompare(y.start))
                 .map((f) => flowColumns.map((k) => (k === "protocols" ? f[k].map(protocolName).join("/")
                   : Array.isArray(f[k]) ? f[k].join(", ") : f[k]))))
@@ -2361,7 +2367,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     $("ts").placeholder = "blank = end of data (inbound) / start (outbound)";
     $("range-from").placeholder = "blank = start of data";
     $("range-to").placeholder = "blank = end of data";
-    setStatus(`Case: ${cfg.case.flows} flows between ${cfg.case.hosts} hosts, ${cfg.case.start} → ${cfg.case.end}`);
+    const stopped = ["refused", "denied"].filter((s) => cfg.case[s]).map((s) => `${cfg.case[s].toLocaleString("en-US")} ${s}`);
+    setStatus(`Case: ${cfg.case.flows} flows between ${cfg.case.hosts} hosts, ${cfg.case.start} → ${cfg.case.end}` +
+              (stopped.length ? `. Not shown: ${stopped.join(" and ")} connection(s)` : ""));
   }
 
   // The map a link names (rememberInUrl): its fields, and a choice only if it is one.

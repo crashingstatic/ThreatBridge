@@ -190,6 +190,40 @@ def ipfix_biflows(records, unix_secs):
     return struct.pack("!HHIII", 10, 16 + len(body), unix_secs, 1, 7) + body
 
 
+def netflow_v9(fields, records, unix_secs):
+    """One NetFlow v9 datagram: `fields` as [(element, length)], each record as {element: number}."""
+    template = struct.pack("!HH", 256, len(fields)) + b"".join(struct.pack("!HH", *f) for f in fields)
+    data = b"".join(int(r.get(e, 0)).to_bytes(n, "big") for r in records for e, n in fields)
+    data += bytes(-len(data) % 4)
+    return (struct.pack("!HHIIII", 9, 1 + len(records), 10_000_000, unix_secs, 1, 0)
+            + struct.pack("!HH", 0, 4 + len(template)) + template + struct.pack("!HH", 256, 4 + len(data)) + data)
+
+
+def firewall_events(records, unix_secs):
+    """What a Cisco ASA exports (NetFlow Secure Event Logging). records: (src, dst, sport, dport,
+    event, time, bytes from the source, bytes back); event 1 created, 2 torn down, 3 denied."""
+    # connection ID, addresses, ports, protocol, event, extended event, event time (ms), bytes each way
+    fields = [(148, 4), (8, 4), (12, 4), (7, 2), (11, 2), (4, 1), (233, 1), (33002, 2), (323, 8), (231, 4), (232, 4)]
+    return netflow_v9(fields, [
+        {148: i, 8: _number(src), 12: _number(dst), 7: sport, 11: dport, 4: 6, 233: event,
+         33002: 1001 if event == 3 else 0, 323: round(t * 1000), 231: sent, 232: received}
+        for i, (src, dst, sport, dport, event, t, sent, received) in enumerate(records, 1)], unix_secs)
+
+
+def dropped_flows(records, unix_secs):
+    """Flows with a router's forwarding status (RFC 7270). records: (src, dst, sport, dport,
+    status, time); 64 to 127 forwarded, 128 to 191 dropped."""
+    fields = [(8, 4), (12, 4), (7, 2), (11, 2), (4, 1), (6, 1), (89, 1), (22, 4), (21, 4), (1, 4), (2, 4)]
+    return netflow_v9(fields, [
+        {8: _number(src), 12: _number(dst), 7: sport, 11: dport, 4: 6, 6: 2, 89: status, 1: 60, 2: 1,
+         22: 10_000_000 - round((unix_secs - t) * 1000), 21: 10_000_000 - round((unix_secs - t) * 1000)}
+        for src, dst, sport, dport, status, t in records], unix_secs)
+
+
+def _number(address):
+    return int.from_bytes(socket.inet_aton(address), "big")
+
+
 def have_nfdump():
     return bool(shutil.which("nfcapd") and shutil.which("nfdump"))
 

@@ -14,6 +14,12 @@ what a schema can't say.
 
 ## Changes
 
+- **Refused and denied connections, bytes each way, every protocol.** A flow has `bytes_sent` and
+  `bytes_received` beside `bytes`, and `state`; hops and exported flows have the bytes too. The
+  filter fields `bytes_sent` and `bytes_received` and the words `refused` and `denied` are new, and
+  connections that never got through are left out unless a filter names them. `case` in
+  `GET /api/config` counts them. `protocols` lists every protocol Zeek named. Additions, so
+  `api_version` stays 1.
 - **Long tasks (D37).** `GET /api/evidence/estimate` says how long hashing the evidence files
   would take; `GET /api/evidence` has `left`, the seconds still to go. Additions, so
   `api_version` stays 1.
@@ -164,7 +170,7 @@ disjunction = conjunction , { ( "OR" | "||" ) , conjunction } ;
 conjunction = negation , { ( "AND" | "&&" ) , negation } ;
 negation    = ( "NOT" | "!" ) , negation | term ;
 term        = "(" , disjunction , ")" | comparison | flag | protocol ;
-flag        = "beacon" | "long" ;
+flag        = "beacon" | "long" | "refused" | "denied" ;
 comparison  = field , [ "==" | "!=" | "<" | ">" | "<=" | ">=" ] , value ;   (* none: == *)
 value       = number | number , "-" , number | address | transport | time ;
 protocol    = a name in "protocols", or another Zeek service in capitals ;

@@ -47,13 +47,13 @@ class _Conn:
     """A connection being followed. `orig` is the side seen first in the capture; who started
     it is settled when it closes (flows)."""
     __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last", "packets",
-                 "bytes", "source", "closing", "reset", "first_flags", "other_flags", "time_flip",
+                 "obytes", "rbytes", "source", "closing", "reset", "first_flags", "other_flags", "time_flip",
                  "oall", "rall", "code", "ftp")
 
     def __init__(self, orig, oport, resp, rport, proto, ts, source, flags):
         self.orig, self.oport, self.resp, self.rport = orig, oport, resp, rport
         self.proto, self.start, self.last, self.source = proto, ts, ts, source
-        self.packets = self.bytes = 0
+        self.packets = self.obytes = self.rbytes = 0       # what each side sent
         self.closing = False
         self.reset = None                  # when it was reset (a RST), if it was
         # Each side's first packet's flags (None: the other side not seen yet), and what time
@@ -67,12 +67,13 @@ class _Conn:
         """A packet from `side` ((address, port)) at `ts`, with its TCP `flags` and size."""
         if side == (self.orig, self.oport):
             self.oall |= flags
+            self.obytes += nbytes
         else:
             self.rall |= flags
+            self.rbytes += nbytes
             if self.other_flags is None:
                 self.answer(ts, flags)
         self.packets += 1
-        self.bytes += nbytes
         if ts < self.start:             # comparisons: cheaper than min() and max() per packet
             self.start = ts
         elif ts > self.last:
@@ -86,15 +87,14 @@ class _Conn:
             self.time_flip = ts < self.start
 
     def flows(self):
-        """As flows (see model.oriented); none if it was refused. The first packets' flags tell
-        who started it, then time, then the ports."""
-        if refused(self.oall, self.rall):
-            return []
+        """As flows (see model.oriented). The first packets' flags tell who started it, then
+        time, then the ports."""
         flip = settle(self.first_flags, self.other_flags, self.time_flip, self.oport, self.rport, packets=True)
         server, client = (self.oport, self.rport) if flip else (self.rport, self.oport)
         return oriented(flip, self.orig, self.oport, self.resp, self.rport, self.proto,
-                        self.start, self.last, self.packets, self.bytes, self.source,
-                        protocols.name(self.proto, self.code, server, client))
+                        self.start, self.last, self.packets, self.obytes, self.rbytes, self.source,
+                        protocols.name(self.proto, self.code, server, client),
+                        "refused" if refused(self.oall, self.rall) else "")
 
 
 def _ftp_signature(conn, state, code, side):
@@ -133,7 +133,7 @@ class FlowTracker:
     A connection ends after its idle timeout, on a TCP RST, or when a new SYN arrives after
     a FIN. For RESET_DELAY after a RST, what isn't a new SYN still belongs to it: data that
     was on its way, and the resets that answer it. Who started it is decided by flags, then
-    time, then ports (see _Conn). Refused connections are counted, not kept.
+    time, then ports (see _Conn).
 
     FTP data connections are named FTP as Zeek names them: an FTP control connection
     announces one (PORT/EPRT, or a 227/229 reply), and the first connection to the announced
@@ -234,13 +234,13 @@ class FlowTracker:
     def _close(self, key):
         flows = self.open.pop(key).flows()
         self.flows.extend(flows)
-        self.refused += not flows
+        self.refused += flows[0].state == "refused"
 
     def finish(self):
         for key in list(self.open):
             self._close(key)
         if self.refused:
-            log.info("%d refused connection(s) left out", self.refused)
+            log.info("%d refused connection(s) kept off the map", self.refused)
         return self.flows
 
 

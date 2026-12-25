@@ -10,23 +10,48 @@ import logging
 import os
 import subprocess
 import tempfile
+from collections import Counter
+from typing import NamedTuple
 
 from .. import protocols
-from ..model import SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
+from ..model import STATES, SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
 from .workers import in_order
 
 log = logging.getLogger(__name__)
 
 # nfdump's custom output format: start|end|proto|src|sport|dst|dport|TCP flags|packets|bytes|
-# reverse packets|reverse bytes, each padded with spaces. Times are epoch seconds, unaffected by
+# reverse packets|reverse bytes|firewall event|forwarding status, each padded with spaces. Times are epoch seconds, unaffected by
 # the local time zone (unlike "csv" and "json"); -N prints plain numbers (protocol, packets,
 # bytes); -6 prints IPv6 addresses in full (otherwise they are shortened, losing digits). The
-# reverse ("out") counts are those of the other direction in a two-way record, 0 otherwise.
+# reverse ("out") counts are those of the other direction in a two-way record, 0 otherwise. The
+# event is a firewall's (NetFlow Secure Event Logging: ADD, DELETE, DENIED, ...; INVALID for other
+# records), the status a router's (RFC 7270: 128 to 191, dropped; 0, not said).
 # "-o pipe", read before, is not in nfdump 1.7.6.
-FORMAT = "fmt:%tsr|%ter|%pr|%sa|%sp|%da|%dp|%flg|%pkt|%byt|%opkt|%obyt"
+FORMAT = "fmt:%tsr|%ter|%pr|%sa|%sp|%da|%dp|%flg|%pkt|%byt|%opkt|%obyt|%evt|%fwd"
 FIELDS = FORMAT.count("|") + 1
-TESTED = "tested with nfdump 1.7.3 and 1.7.6"
+TESTED = "tested with nfdump 1.7.3"
+FIREWALL_EVENTS = {"ADD", "CREATE", "DELETE", "DENIED", "DENY", "ALERT", "UPDATE"}
+DENIED_EVENTS = {"DENIED", "DENY"}
+DROPPED = range(128, 192)
 TCP_FLAG_LETTERS = "CEUAPRSF"      # bits 7 to 0, as nfdump prints them ("." for a flag not set)
+
+
+class Record(NamedTuple):
+    """One NetFlow record. `packets` cover both directions of a two-way record; `bytes` are the
+    source's, `back` the other way's (None: a one-way record)."""
+    start: float
+    end: float
+    proto: str
+    src: str
+    sport: int
+    dst: str
+    dport: int
+    packets: int
+    bytes: int
+    flags: int
+    back: int | None = None
+    denied: bool = False
+    source: str = ""
 
 
 def _tcp_flags(text):
@@ -40,9 +65,8 @@ def _tcp_flags(text):
 
 
 def parse_line(line):
-    """One line of nfdump FORMAT output -> (start, end, proto, src, sport, dst, dport, packets,
-    bytes, TCP flags, two-way). Packets and bytes cover both directions of a two-way record.
-    An ICMP record has no ports; nfdump prints "type.code" as its destination port, and the
+    """One line of nfdump FORMAT output as a Record. A firewall's event is of the whole
+    connection, so it is two-way even before a byte went back. An ICMP record has no ports; nfdump prints "type.code" as its destination port, and the
     type gives its flags (see model.icmp_flags)."""
     f = [field.strip() for field in line.split("|")]
     if len(f) != FIELDS:
@@ -54,10 +78,11 @@ def parse_line(line):
             sport, dport, flags = 0, 0, icmp_flags(number, int(f[6].partition(".")[0]))
         else:
             sport, dport, flags = int(f[4]), int(f[6]), _tcp_flags(f[7])
-        back_packets, back_bytes = int(f[10]), int(f[11])
-        return (float(f[0]), float(f[1]), proto, str(ipaddress.ip_address(f[3])), sport,
-                str(ipaddress.ip_address(f[5])), dport, int(f[8]) + back_packets, int(f[9]) + back_bytes,
-                flags, bool(back_packets or back_bytes))
+        back_packets, back_bytes, event = int(f[10]), int(f[11]), f[12].upper()
+        two_way = back_packets or back_bytes or event in FIREWALL_EVENTS
+        return Record(float(f[0]), float(f[1]), proto, str(ipaddress.ip_address(f[3])), sport,
+                      str(ipaddress.ip_address(f[5])), dport, int(f[8]) + back_packets, int(f[9]), flags,
+                      back_bytes if two_way else None, event in DENIED_EVENTS or int(f[13]) in DROPPED)
     except ValueError as e:
         raise SourceError(f"unexpected nfdump output ({e}); {TESTED}")
 
@@ -91,60 +116,62 @@ def read_records(path):
 
 class _Conn:
     __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last", "packets",
-                 "bytes", "source", "reverse_seen", "tie", "oflags", "rflags")
+                 "obytes", "rbytes", "source", "reverse_seen", "tie", "oflags", "rflags", "denied")
 
-    def __init__(self, record, source):
-        start, end, proto, src, sport, dst, dport = record[:7]
-        self.orig, self.oport, self.resp, self.rport = src, sport, dst, dport
-        self.proto, self.start, self.last, self.source = proto, start, end, source
-        self.packets = self.bytes = 0
+    def __init__(self, record):
+        self.orig, self.oport, self.resp, self.rport = record.src, record.sport, record.dst, record.dport
+        self.proto, self.start, self.last, self.source = record.proto, record.start, record.end, record.source
+        self.packets = self.obytes = self.rbytes = 0       # what each side sent
         self.reverse_seen = self.tie = False
+        self.denied = True                 # until a record says it got through
         self.oflags = self.rflags = 0      # each half's TCP flags, ORed together (0: not seen)
 
     def see(self, record):
         """Count one of its records, from either side. A two-way record has seen both sides,
         the first being its source's."""
-        start, end, _, src, sport, _, _, packets, nbytes, flags, two_way = record[:11]
-        if (src, sport) == (self.orig, self.oport):
-            self.oflags |= flags
-            self.reverse_seen = self.reverse_seen or two_way
+        back = record.back or 0
+        if (record.src, record.sport) == (self.orig, self.oport):
+            self.oflags |= record.flags
+            self.reverse_seen = self.reverse_seen or record.back is not None
+            self.obytes += record.bytes
+            self.rbytes += back
         else:
-            self.tie = self.tie or (not self.reverse_seen and start == self.start)
+            self.tie = self.tie or (not self.reverse_seen and record.start == self.start)
             self.reverse_seen = True
-            self.rflags |= flags
-        self.packets += packets
-        self.bytes += nbytes
-        self.last = max(self.last, end)
+            self.rflags |= record.flags
+            self.rbytes += record.bytes
+            self.obytes += back
+        self.packets += record.packets
+        self.denied = self.denied and record.denied
+        self.last = max(self.last, record.end)
 
     def flows(self):
-        """As flows (see model.oriented); none if it was refused. The flags decide who started
+        """As flows (see model.oriented). The flags decide who started
         the connection; then time, when both halves were recorded and one started first (records
         are taken in start order, so this one); then the ports."""
-        if refused(self.oflags, self.rflags):
-            return []
+        state = "denied" if self.denied else "refused" if refused(self.oflags, self.rflags) else ""
         time_flip = False if self.reverse_seen and not self.tie else None
         flip = settle(self.oflags, self.rflags, time_flip, self.oport, self.rport)
         server, client = (self.oport, self.rport) if flip else (self.rport, self.oport)
         return oriented(flip, self.orig, self.oport, self.resp, self.rport, self.proto,
-                        self.start, self.last, self.packets, self.bytes, self.source,
-                        protocols.name(self.proto, 0, server, client))   # no payload: by port
+                        self.start, self.last, self.packets, self.obytes,
+                        self.rbytes if self.reverse_seen else None, self.source,
+                        protocols.name(self.proto, 0, server, client), state)   # no payload: by port
 
 
 def pair_records(records):
-    """Merge records (start, end, proto, src, sport, dst, dport, packets, bytes, TCP flags,
-    two-way, source) into connections. Records of the same endpoints (either way round) closer
+    """Merge Records into connections. Records of the same endpoints (either way round) closer
     together than the idle timeout belong to one connection; that also rejoins long
     connections split by the exporter."""
-    flows, open_, left_out = [], {}, 0
+    flows, open_, stopped = [], {}, Counter()
 
     def close(conn):
-        nonlocal left_out
         out = conn.flows()
         flows.extend(out)
-        left_out += not out             # refused
+        stopped[out[0].state] += 1
 
-    for rec in sorted(records, key=lambda r: r[0]):
-        start, _, proto, src, sport, dst, dport, *_, source = rec
+    for rec in sorted(records, key=lambda r: r.start):
+        start, _, proto, src, sport, dst, dport = rec[:7]
         key = (proto, src, sport, dst, dport) if (src, sport) <= (dst, dport) \
             else (proto, dst, dport, src, sport)
         conn = open_.get(key)
@@ -152,18 +179,19 @@ def pair_records(records):
             close(open_.pop(key))
             conn = None
         if conn is None:
-            conn = open_[key] = _Conn(rec, source)
+            conn = open_[key] = _Conn(rec)
         conn.see(rec)
     for c in open_.values():
         close(c)
-    if left_out:
-        log.info("%d refused connection(s) left out", left_out)
+    for state in STATES:
+        if stopped[state]:
+            log.info("%d %s connection(s) kept off the map", stopped[state], state)
     return flows
 
 
 def _file_records(path):
     """One nfcapd file's records, each with the file it came from (run in a worker process)."""
-    return [r + (path,) for r in read_records(path)]
+    return [r._replace(source=path) for r in read_records(path)]
 
 
 def read_nfcapd(paths, workers=1, stage=None):

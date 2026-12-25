@@ -1,7 +1,7 @@
 """Zeek logs as evidence (D36): conn.log and dns.log, tab-separated or JSON lines, plain or
 gzip-compressed, from samples written in the format real Zeek output has (headers copied from
 Zeek 6 logs). Checked by hand on a real Zeek conn.log of 1,021,950 records (Brim's sample data):
-its 223,175 refused connections left out, the other 798,775 read as flows."""
+223,175 refused connections and 798,775 others."""
 import gzip
 import json
 import logging
@@ -82,10 +82,11 @@ def flows_of(path):
 
 
 EXPECTED = ([
-    ("10.0.0.5", "10.0.0.9", 50000, 445, "tcp", 1714564800.255387, 1.5, 16, 1072, "smb"),       # not ntlm or gssapi
+    ("10.0.0.5", "10.0.0.9", 50000, 445, "tcp", 1714564800.255387, 1.5, 16, 1072, "smb,ntlm,gssapi"),
+    ("10.0.0.5", "10.0.0.9", 50817, 23189, "tcp", 1714564801.411148, 0.000486, 4, 184, "unknown"),  # refused
     ("10.0.0.5", "10.0.0.1", 0, 0, "icmp", 1714564802.0, 0.001, 2, 184, "icmp"),                # ICMP: no ports
     ("2001:db8::5", "2001:db8::9", 50001, 3389, "tcp", 1714564803.0, 0.0, 1, 80, "rdp"),        # by its port
-    ("10.0.0.5", "203.0.113.7", 50002, 443, "tcp", 1714564804.0, 2.0, None, None, "gssapi")],   # only helpers
+    ("10.0.0.5", "203.0.113.7", 50002, 443, "tcp", 1714564804.0, 2.0, None, None, "gssapi,ntlm")],   # only helpers
     1, 1)                                                                                         # REJ, a bad address
 
 
@@ -170,7 +171,7 @@ def test_both_captures_and_conn_logs_are_read_with_a_warning(tmp_path, caplog):
     found = sources.find([str(d)])
     assert "counted twice" in caplog.text
     flows = sources.read(found)
-    assert len(flows) == 5 and flows == sorted(flows, key=lambda f: (f.start, f.src, f.dst, f.sport, f.dport))
+    assert len(flows) == 6 and flows == sorted(flows, key=lambda f: (f.start, f.src, f.dst, f.sport, f.dport))
 
 
 def test_a_case_from_zeek_logs(tmp_path):
@@ -185,7 +186,7 @@ def test_a_case_from_zeek_logs(tmp_path):
     assert backend.summary()["flows"] == 4 and backend.summary()["dns_names"] == 2
     c = create_app(cfg, backend).test_client()
     r = c.get("/api/neighbors?ip=10.0.0.9&direction=in&ts=2024-05-01T12:00:00.255Z&window=1h").get_json()
-    assert [(p["peer"], p["ports"], p["protocols"]) for p in r["peers"]] == [("10.0.0.5", [445], ["smb"])]
+    assert [(p["peer"], p["ports"], p["protocols"]) for p in r["peers"]] == [("10.0.0.5", [445], ["gssapi", "ntlm", "smb"])]
     r = c.get("/api/flows?src=10.0.0.5&dst=10.0.0.9&from=2024-05-01T12:00:00Z&to=2024-05-01T12:01:00Z").get_json()
     assert [(f["packets"], f["bytes"], f["duration"]) for f in r["flows"]] == [(16, 1072, 1.5)]
     # A domain on the exclude list stands for what Zeek saw it resolve to.
@@ -210,4 +211,4 @@ def test_several_conn_logs_read_at_once(tmp_path):
     found = sources.find([str(tmp_path)])
     assert len(found["zeek"]) == 2
     assert sources.read(found, workers=2) == sources.read(found, workers=1)
-    assert len(sources.read(found, workers=2)) == 4
+    assert len([f for f in sources.read(found, workers=2) if not f.state]) == 4

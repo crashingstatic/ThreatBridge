@@ -391,7 +391,7 @@ capture's.
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
-| 1 | Compare the status line's case summary with REAL-01's (port 5056). | Flows: the count of `zc conn_state < $W/conn.log \| grep -vc REJ`. Hosts and time span close to the capture's. | Every connection Zeek recorded, refused ones left out (D36). | |
+| 1 | Compare the status line's case summary with REAL-01's (port 5056). | Flows: the count of `zc conn_state < $W/conn.log \| grep -vc REJ`. Hosts and time span close to the capture's. | Every connection Zeek recorded, the refused ones counted apart (D36, D38). | |
 | 2 | Map a busy host of REAL-01 inbound on both pages. | The same peers and counts, within the few connections Zeek and ThreatBridge split differently (REAL-01, *Expect*). | Flows from conn.log as from the capture (ING-12). | |
 | 3 | Left-click one arrow on both pages; compare a flow's line. | The same ports, packets and protocol; bytes may differ by link headers only (REAL-01). | Packets, bytes and services from Zeek's fields (D36). | |
 | 4 | Add REAL-01's domain name to the exclude list here. | It resolves to the same addresses as on port 5056. | DNS answers from dns.log (D36). | |
@@ -621,7 +621,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | EVA-2 Measured on public data | `test_lanl.py` (the loader on files written in LANL's format) | DATA-01 |
 | D3 Edge left-click / right-click | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | XB-01 (other browsers) |
 | D14 Protocols, and the highlight | `test_sources.py` (payload signatures, ports, FTP data connections, both readers), `test_case.py`, `test_backends.py`, `test_query.py` (Zeek's `network.protocol`); `ui_case.mjs`, `ui_actions.mjs`, `ui_smoke.mjs` (drop-down, highlight, saved maps) | VIS-01 step 5; REAL-01 steps 4, 5; REAL-02 steps 2, 4; SO-02 step 8 |
-| D6, D7 Inputs, connection rules; refused connections left out | `test_sources.py`; `test_query.py`, `test_config.py` (Zeek's `REJ` in Elasticsearch) | REAL-01, REAL-02 (against Zeek); SO-02 step 5 |
+| D6, D7, D38 Inputs, connection rules; what never got through, bytes each way, every protocol | `test_sources.py`, `test_raw_evidence.py`, `test_flow_record.py`; `ui_case.mjs`; `test_query.py`, `test_config.py` (Zeek's `REJ` in Elasticsearch) | REAL-01, REAL-02 (against Zeek); SO-02 step 5 |
 | D8 Time order, hop limit | `test_analysis.py`, `test_case.py` | |
 | D9 Capture DNS, then live DNS | `test_domains.py`; `ui_smoke.mjs` | SO-03 |
 | D10 Flows in time order; time range | `test_case.py`; `ui_actions.mjs` | |

@@ -8,10 +8,9 @@ files, ...) are recognised and left out.
 
 conn.log: each record is a flow, oriented as Zeek oriented it (originator -> responder). It
 starts at ts and ends duration later; its packets are orig_pkts + resp_pkts and its bytes
-orig_ip_bytes + resp_ip_bytes (the IP layer, as captures count them). Its protocol is the
-service Zeek named (of several, the first that isn't an authentication helper: ntlm, gssapi),
-else that of a well-known port, as for NetFlow. Refused connections (conn_state REJ) are left
-out, as from captures and in Security Onion; ICMP flows have no ports, as from captures.
+orig_ip_bytes + resp_ip_bytes (the IP layer, as captures count them). Its protocols are the
+services Zeek named (the first that isn't an authentication helper, ntlm or gssapi, before the
+rest), else that of a well-known port, as for NetFlow. Refused connections are conn_state REJ; ICMP flows have no ports, as from captures.
 
 dns.log: a NOERROR answer maps its query and each name among its answers (the CNAME chain) to
 each address among them, at its time, as a capture's DNS answers do.
@@ -182,14 +181,13 @@ def _sum(*values):
 
 
 def service(named, proto, dport, sport):
-    """A flow's protocol from Zeek's service field (module docstring)."""
-    names = protocols.split(", ".join(named) if isinstance(named, list) else named)
-    main = next((n for n in names if n not in HELPERS), names[0] if names else None)
-    return main or protocols.name(proto, 0, dport, sport)
+    """A flow's protocols from Zeek's service field (module docstring), by commas."""
+    names = dict.fromkeys(protocols.split(", ".join(named) if isinstance(named, list) else named))
+    return ",".join(sorted(names, key=HELPERS.__contains__)) or protocols.name(proto, 0, dport, sport)
 
 
 def conn_flows(path):
-    """(flows, refused left out, records unreadable) from one conn.log."""
+    """(flows, how many of them refused, records unreadable) from one conn.log."""
     out, refused, bad, name = [], 0, 0, path
     for rec in records(path):
         src, dst, ts = _address(rec.get("id.orig_h")), _address(rec.get("id.resp_h")), _time(rec.get("ts"))
@@ -197,9 +195,8 @@ def conn_flows(path):
         if not src or not dst or ts is None or not proto:
             bad += 1
             continue
-        if rec.get("conn_state") in REFUSED:
-            refused += 1
-            continue
+        state = "refused" if rec.get("conn_state") in REFUSED else ""
+        refused += bool(state)
         if proto == "icmp":
             sport = dport = 0
         else:
@@ -208,7 +205,8 @@ def conn_flows(path):
         out.append(Flow(src, dst, sport, dport, proto, ts, ts + duration,
                         _sum(rec.get("orig_pkts"), rec.get("resp_pkts")),
                         _sum(rec.get("orig_ip_bytes"), rec.get("resp_ip_bytes")),
-                        name, service(rec.get("service") or "", proto, dport, sport)))
+                        name, service(rec.get("service") or "", proto, dport, sport), state,
+                        _int(rec.get("orig_ip_bytes")), _int(rec.get("resp_ip_bytes"))))
     return out, refused, bad
 
 
@@ -247,7 +245,7 @@ def read_conn(paths, workers, stage, in_order):
         log.info("%s: %d connections", path, len(found))
         stage(os.path.getsize(path), f"Zeek log {i} of {len(files)}, {len(flows):,} connections")
     if refused:
-        log.info("%d refused connection(s) left out", refused)
+        log.info("%d refused connection(s) kept off the map", refused)
     if bad:
         log.warning("%d Zeek conn record(s) without addresses, a time or a protocol left out", bad)
     return flows

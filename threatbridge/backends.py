@@ -40,8 +40,9 @@ from .communityid import community_id
 from . import analysis, filters, hashing, protocols, sources
 from .compromised import flow_key, marked_hosts, reached
 from .graph import build_graph, count_between
+from .model import STATES
 from .progress import Progress, _duration, counted
-from .query import (ValidationError, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
+from .query import (Clause, ValidationError, bytes_each_way, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
                     es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
 from .sources import dhcp, logons
 from .store import FlowStore, NotAStore
@@ -97,8 +98,7 @@ def _start(iso):
 
 
 def es_scope(cfg, scope):
-    """The Elasticsearch clause a record must match in `scope`: the filter, or being a marked
-    flow."""
+    """What a record must match in `scope` (query.Clause): the filter, or being a marked flow."""
     if scope is None:
         return None
     tests = [filters.to_es(scope.filter.core, cfg)]
@@ -109,7 +109,8 @@ def es_scope(cfg, scope):
             {"term": {cfg.f_sport: m["sport"]}}, {"term": {cfg.f_dport: m["dport"]}},
             {"term": {cfg.f_proto: m["proto"]}},
             {"range": {cfg.f_ts: {"gte": ms, "lt": ms + 1, "format": "epoch_millis"}}}]}})
-    return tests[0] if len(tests) == 1 else {"bool": {"should": tests, "minimum_should_match": 1}}
+    query = tests[0] if len(tests) == 1 else {"bool": {"should": tests, "minimum_should_match": 1}}
+    return Clause(query, "refused" in filters.shows(scope.filter.core))
 
 
 def host_rows(hosts, flows):
@@ -123,7 +124,8 @@ def _flow_row(f, status):
     """A case flow (model.Flow) as an export row."""
     return {"start": fmt_time(_utc(f.start)), "end": fmt_time(_utc(f.end)), "src": f.src,
             "sport": f.sport, "dst": f.dst, "dport": f.dport, "proto": f.proto,
-            "protocols": [f.service], "packets": f.packets, "bytes": f.bytes,
+            "protocols": f.protocols, "packets": f.packets, "bytes": f.bytes, "bytes_sent": f.bytes_sent,
+            "bytes_received": f.bytes_received,
             "community_id": community_id(f.src, f.dst, f.proto, f.sport, f.dport), "accounts": [], "status": status}
 
 
@@ -137,7 +139,7 @@ def marked_flow_rows(backend, edges, flows, limit):
             continue
         t = _utc(_start(m["start"]))
         row = {"start": m["start"], "end": None, "src": m["src"], "sport": m["sport"], "dst": m["dst"],
-               "dport": m["dport"], "proto": m["proto"], "protocols": [], "packets": None, "bytes": None,
+               "dport": m["dport"], "proto": m["proto"], "protocols": [], "packets": None, "bytes": None, "bytes_sent": None, "bytes_received": None,
                "community_id": community_id(m["src"], m["dst"], m["proto"], m["sport"], m["dport"]),
                "accounts": [], "status": "marked"}
         found = backend.flows(m["src"], m["dst"], t, t + timedelta(milliseconds=1), 0, 50)["flows"]
@@ -146,6 +148,7 @@ def marked_flow_rows(backend, edges, flows, limit):
                 end = (None if f.get("duration") is None
                        else fmt_time(parse_time(f["start"]) + timedelta(seconds=f["duration"])))
                 row.update(end=end, protocols=f["protocols"], packets=f["packets"], bytes=f["bytes"],
+                           bytes_sent=f["bytes_sent"], bytes_received=f["bytes_received"],
                            accounts=sorted({a["account"] for a in f.get("accounts", [])}))
                 break
         rows.append(row)
@@ -275,6 +278,10 @@ class ElasticBackend:
             except (TypeError, ValueError):
                 return None
 
+        def count(name):
+            value = number(name)
+            return None if value is None else int(value)
+
         def total(names):
             values = [v for v in map(number, names) if v is not None]
             return int(sum(values)) if values else None
@@ -290,7 +297,9 @@ class ElasticBackend:
         flow = {"start": fmt_time(start), "duration": number(cfg.f_duration),
                 "sport": one(cfg.f_sport), "dport": one(cfg.f_dport), "proto": proto,
                 "packets": total(cfg.f_packets), "bytes": total(cfg.f_bytes),
-                "protocols": named or ["icmp" if proto == "icmp" else protocols.UNKNOWN]}
+                "bytes_sent": count(bytes_each_way(cfg)[0]), "bytes_received": count(bytes_each_way(cfg)[1]),
+                "protocols": named or ["icmp" if proto == "icmp" else protocols.UNKNOWN],
+                "state": "refused" if cfg.f_conn_state and one(cfg.f_conn_state) == "REJ" else None}
         if cfg.f_community_id and one(cfg.f_community_id):
             flow["community_id"] = str(one(cfg.f_community_id))      # as Zeek recorded it
         if hit.get("_id"):
@@ -421,6 +430,8 @@ class DemoBackend:
         rows = [{"start": fmt_time(t), "duration": round(rng.expovariate(0.2), 3),
                  "sport": rng.randint(1024, 65535), "dport": rng.choice(self.PORTS), "proto": "tcp",
                  "packets": rng.randint(2, 400), "bytes": rng.randint(120, 500000)} for t in starts]
+        for row in rows:
+            row.update(bytes_sent=row["bytes"] // 4, bytes_received=row["bytes"] - row["bytes"] // 4, state=None)
         for i, row in enumerate(rows):   # links as Security Onion's flows have them
             row["protocols"] = [protocols.name("tcp", 0, row["dport"], 0)]
             row["id"] = f"demo{hashlib.sha256(f'{src}>{dst}>{i}'.encode()).hexdigest()[:16]}"
@@ -434,6 +445,11 @@ def _summary(rows):
             "last_seen": rows[-1]["start"] if rows else None,
             "ports": _top_ports(Counter(r["dport"] for r in rows)),
             "protocols": sorted({p for r in rows for p in r["protocols"]})}
+
+
+def _between(g, a, b, first, last):
+    """(flows, first, last) from a to b that started in [first, last]; (0, None, None) if none."""
+    return count_between(g[a][b]["times"], first, last) if g.has_edge(a, b) else (0, None, None)
 
 
 def _line_nodes(a, b, start, end, up, down):
@@ -491,7 +507,7 @@ class CaseBackend:
                 held = dhcp.holdings(leases or [])
                 claims = [c for rec in (events or []) for c in logons.claims_of(rec, "events")]
                 self._write(flows, [], held, self._labeller(claims, held))
-                self.graph = build_graph((f.src, f.dst, f.start) for f in flows)
+                self.graph = build_graph((f.src, f.dst, f.start) for f in flows if not f.state)
             else:
                 self._load(cfg.case_paths, cfg.read_workers or os.cpu_count() or 1)
         self.leases = {}
@@ -601,6 +617,7 @@ class CaseBackend:
     def summary(self):
         return {
             "flows": self.flow_count,
+            **self.store.stopped(),
             "hosts": self.graph.number_of_nodes(),
             "start": fmt_time(self.span[0]) if self.span else None,
             "end": fmt_time(self.span[1]) if self.span else None,
@@ -620,24 +637,30 @@ class CaseBackend:
                 out.setdefault((m["src"], m["dst"]), []).extend(found)
         return out
 
-    def _where(self, scope):
+    def _where(self, scope, moving=False):
         """The store's condition for `scope` (store._where): the flows that pass the filter,
-        or are marked. None (every flow) without a scope."""
+        or are marked, and that weren't stopped (model.STATES) unless the filter names what
+        stopped them. With `moving`, for paths and suspects, never those: nobody moved over a
+        connection that didn't get through. None (every flow not stopped) without a scope."""
         if scope is None:
             return None
         sql, params = filters.to_sql(scope.filter.core, "f.", self.flags)
         rows = sorted({r for found in self._marked(scope.marked).values() for r, _ in found})
         if rows:
-            return f"({sql}) OR f.rowid IN (SELECT value FROM json_each(?))", [*params, json.dumps(rows)]  # nosec B608
+            sql, params = f"({sql}) OR f.rowid IN (SELECT value FROM json_each(?))", [*params, json.dumps(rows)]  # nosec B608
+        shown = set() if moving else filters.shows(scope.filter.core)
+        hidden = [state for state in STATES if state not in shown]
+        if hidden:
+            sql, params = f"({sql}) AND f.state NOT IN ({', '.join('?' * len(hidden))})", [*params, *hidden]
         return sql, params
 
-    def _view(self, scope):
+    def _view(self, scope, moving=False):
         """(graph, store condition) for a query: the whole case, or a graph of only the flows
         `scope` lets through, built once and kept for the next queries with the same filters
-        and marked flows."""
+        and marked flows. `moving`: see _where."""
         if scope is None:
             return self.graph, None
-        where = self._where(scope)
+        where = self._where(scope, moving)
         key = json.dumps(where)
         with self._graphs_lock:
             g = self._graphs.get(key)
@@ -796,7 +819,8 @@ class CaseBackend:
         return {"total": total, "flows": [{
             "start": fmt_time(_utc(f.start)), "duration": round(f.end - f.start, 6),
             "sport": f.sport, "dport": f.dport, "proto": f.proto, "packets": f.packets,
-            "bytes": f.bytes, "protocols": [f.service],
+            "bytes": f.bytes, "bytes_sent": f.bytes_sent, "bytes_received": f.bytes_received,
+            "protocols": f.protocols, "state": f.state or None,
             "accounts": labels.get((f.start, f.sport, f.dport, f.proto), [])} for f in page]}
 
     def _labels(self, src, dst, lo, hi):
@@ -831,14 +855,18 @@ class CaseBackend:
     def threat_line(self, a, b, first, last, window, max_hops, exclude, max_hosts,
                     bounds=(None, None), scope=None):
         """Hosts and hops time-consistent with the conversation a -> b (see analysis.py),
-        using only flows within the analyst's time range `bounds`."""
+        using only flows within the analyst's time range `bounds`. No hops at all if it is on
+        the map but never got through: nobody moved over it."""
         first = first.timestamp() - TIME_SLACK
         last = last.timestamp() + TIME_SLACK
         window = window.total_seconds()
-        g, where = self._view(scope)
-        n, start, end = (count_between(g[a][b]["times"], first, last)
-                         if g.has_edge(a, b) else (0, None, None))
+        g, where = self._view(scope, moving=True)
+        n, start, end = _between(g, a, b, first, last)
         if not n:
+            n, start, end = _between(self._view(scope)[0], a, b, first, last)
+            if n:
+                none = analysis.Reach(True, {})
+                return {"nodes": _line_nodes(a, b, start, end, none, none), "edges": [], "truncated": False}
             raise ValidationError(f"no flows from {a} to {b} in that time range")
         up, down = analysis.threat_line(g, a, b, first, last, window, max_hops,
                                         _Excluded(exclude), max_hosts, _epochs(bounds))
@@ -860,7 +888,7 @@ class CaseBackend:
         """Time-respecting paths between each pair of compromised hosts ({ip: epoch or None};
         see analysis.attack_paths), using only flows within the time range `bounds`: up to
         max_paths per pair, shortest first."""
-        g, where = self._view(scope)
+        g, where = self._view(scope, moving=True)
         found = analysis.attack_paths(
             g, compromised, window.total_seconds(), max_hops, _Excluded(exclude),
             self._data_start(), TIME_SLACK, _epochs(bounds), max_paths)
@@ -872,7 +900,7 @@ class CaseBackend:
                       max_paths=None, scope=None):
         """Every time-respecting path from a to b (see analysis.paths_between). ta, tb: when
         each was compromised, datetimes or None if unknown."""
-        g, where = self._view(scope)
+        g, where = self._view(scope, moving=True)
         found, truncated = analysis.paths_between(
             g, a, b, _epoch(ta), _epoch(tb), window.total_seconds(), max_hops,
             _Excluded(exclude), self._data_start(), TIME_SLACK, _epochs(bounds), max_paths)
@@ -887,7 +915,7 @@ class CaseBackend:
         counting only its marked and suspect flows, "count", "first_seen", "last_seen",
         "ports", "protocols", "marked", "suspect" and "within", the intervals to list them
         by), "hidden", or "unaffected" (no marked host in its part of the map)."""
-        where = self._where(scope)
+        where = self._where(scope, moving=True)
         lo_b, hi_b = _epochs(bounds)
         drawn = {(src, dst) for src, dst, _, _ in edges}
         marked = {pair: [t for _, t in found] for pair, found in self._marked(flows).items() if pair in drawn}
@@ -925,7 +953,7 @@ class CaseBackend:
         `limit` flows."""
         kept = self.suspects(edges, hosts, flows, window, max_hops, exclude, bounds, scope)["edges"]
         keys = {flow_key(m) for m in flows}
-        where, rows, truncated = self._where(scope), [], False
+        where, rows, truncated = self._where(scope, moving=True), [], False
         for e in kept:
             if e["status"] != "kept":
                 continue
@@ -950,7 +978,8 @@ class CaseBackend:
             flows[h] = self.store.flow_at(h.src, h.dst, h.start, where)
         return [{"hops": [{"source": f.src, "target": f.dst, "start": fmt_time(_utc(f.start)),
                            "sport": f.sport, "dport": f.dport, "proto": f.proto,
-                           "packets": f.packets, "bytes": f.bytes, "protocols": [f.service],
+                           "packets": f.packets, "bytes": f.bytes, "bytes_sent": f.bytes_sent,
+                           "bytes_received": f.bytes_received, "protocols": f.protocols,
                            "accounts": self._flow_accounts(f)}
                           for f in (flows[h] for h in hops)]} for hops in found]
 

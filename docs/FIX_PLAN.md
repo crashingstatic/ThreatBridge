@@ -169,17 +169,17 @@ two sensors disagree by milliseconds, a SYN-ACK that arrives "first" turns the c
 - *Test:* the SYN-ACK is stamped before the SYN; direction is still the SYN's.
 - *Fix:* SYN and SYN-ACK decide first, then time, then ports.
 
-**8. Refused and denied connections (high, medium).** `model.py:89`, `sources/netflow.py:26`. Connections a
+**8. Refused and denied connections (high, medium) — done, 2026-12-25.** `model.py:89`, `sources/netflow.py:26`. Connections a
 Cisco firewall denied are drawn as real RDP connections. In captures the opposite happens: data sent over
 refused connections left no flow, and the summary didn't say so.
 - *Test:* a denied record and a refused connection appear only with a filter that asks for them.
 - *Fix:* store a state on each connection.
 
-**9. One protocol per connection (medium, medium).** `sources/zeek.py:184`. Zeek can name several; only one
+**9. One protocol per connection (medium, medium) — done, 2026-12-25.** `sources/zeek.py:184`. Zeek can name several; only one
 is kept, so `NOT SMB` showed an SMB connection.
 - *Fix:* store them all; `NOT SMB` means none of them is SMB.
 
-**10. Bytes sent and received are added together (high, medium).** `model.py:35`. A 5 GB upload can't be told
+**10. Bytes sent and received are added together (high, medium) — done, 2026-12-25.** `model.py:35`. A 5 GB upload can't be told
 from a download.
 - *Test:* a capture, a NetFlow file and a Zeek log of one upload each give the same two numbers.
 - *Fix:* store both directions; where the source can't tell, say unknown.

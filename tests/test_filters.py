@@ -133,7 +133,8 @@ def test_nesting_counts_only_what_encloses_a_term():
     ("sport 1-2-3", "at character 7: sport takes a whole number, not '2-3'"),
     ("sport 1.5", "at character 7: sport takes a whole number, not '1.5'"),
     ("445", "at character 1: unknown term '445': write a protocol as the map shows it (e.g. SMB, TLS, "
-            "Kerberos), or a field (sport, dport, port, src, dst, host, proto, packets, bytes, duration, time)"),
+            "Kerberos), or a field (sport, dport, port, src, dst, host, proto, packets, bytes, "
+            "bytes_sent, bytes_received, duration, time)"),
 ])
 def test_error_messages_in_full(text, error):
     with pytest.raises(F.FilterError) as e:
@@ -175,7 +176,7 @@ def test_several_filters_combine_with_and():
 
 def test_the_sql_a_filter_stands_for():
     assert F.to_sql(F.parse("NOT (SMB OR sport 5)").core, "f.") == (
-        "NOT ((coalesce(f.service IN (?), 0)) OR (f.sport IS NOT NULL AND f.sport >= ? AND f.sport <= ?))",
+        "NOT ((f.service IN (SELECT c.service FROM carries AS c WHERE c.name IN (?))) OR (f.sport IS NOT NULL AND f.sport >= ? AND f.sport <= ?))",
         ["smb", 5, 5])
     assert F.to_sql(F.parse("sport 5").core) == ("sport IS NOT NULL AND sport >= ? AND sport <= ?", [5, 5])
 
@@ -281,14 +282,15 @@ def test_what_expressions_match(text, flow, expect):
 
 PEERS = ["10.0.0.5", "10.0.0.9", "10.0.1.7", "192.168.5.5", "2001:db8::5", "2001:db8:1::9"]
 PORTS = [0, 22, 53, 80, 443, 445, 3389, 42000, 50000, 65535]
-SERVICES = ["smb", "ssl", "dns", "http", "krb", "dce_rpc", "ftp", "icmp", "unknown", "quic"]
+SERVICES = ["smb", "ssl", "dns", "http", "krb", "dce_rpc", "ftp", "icmp", "unknown", "quic", "smb,ntlm,gssapi", "ftp,ssl"]
 
 
 def flow_values(f):
     """A case flow (model.Flow) as matches() reads it."""
     return {"src": f.src, "dst": f.dst, "sport": f.sport, "dport": f.dport, "proto": f.proto,
             "start": f.start, "duration": f.end - f.start, "packets": f.packets,
-            "bytes": f.bytes, "protocols": [f.service]}
+            "bytes": f.bytes, "bytes_sent": f.bytes_sent, "bytes_received": f.bytes_received,
+            "protocols": f.protocols, "state": f.state}
 
 
 def random_flow(rng):
@@ -296,13 +298,16 @@ def random_flow(rng):
     return Flow(rng.choice(PEERS), rng.choice(PEERS), rng.choice(PORTS), rng.choice(PORTS),
                 rng.choice(["tcp", "udp", "icmp", "47"]), start, start + rng.choice([0, 0.5, 1, 1.5, 30]),
                 rng.choice([1, 2, 10, 11, 1000]), rng.choice([60, 1000, 1001, 10 ** 6]), "x.pcap",
-                rng.choice(SERVICES))
+                rng.choice(SERVICES), rng.choice(["", "", "refused", "denied"]), rng.choice([0, 60, 1000, None]),
+                rng.choice([0, 1000, 10 ** 6, None]))
 
 
-def random_term(rng):
+def random_term(rng, stopped=2):
     kind = rng.random()
     if kind < 0.3:
         return rng.choice(["SMB", "TLS", "DNS", "HTTP", "Kerberos", "DCE-RPC", "FTP", "ICMP", "Unknown", "QUIC"])
+    if kind < 0.35:
+        return rng.choice(["refused", "denied"][:stopped])
     field = rng.choice(F.FIELDS)
     if field in ("src", "dst", "host"):
         value = rng.choice(["10.0.0.5", "10.0.0.0/24", "10.0.0.0/8", "2001:db8::/32", "192.168.5.5", "::/0"])
@@ -320,16 +325,16 @@ def random_term(rng):
     return f"{field} {rng.choice(['', '== ', '!= ', '< ', '<= ', '> ', '>= '])}{rng.choice(pool)}"
 
 
-def random_expression(rng, depth=0):
+def random_expression(rng, depth=0, stopped=2):
     roll = rng.random()
     if depth > 2 or roll < 0.4:
-        return random_term(rng)
+        return random_term(rng, stopped)
     if roll < 0.55:
-        return f"{rng.choice(['NOT ', '!'])}{random_expression(rng, depth + 1)}"
+        return f"{rng.choice(['NOT ', '!'])}{random_expression(rng, depth + 1, stopped)}"
     if roll < 0.7:
-        return f"({random_expression(rng, depth + 1)})"
+        return f"({random_expression(rng, depth + 1, stopped)})"
     op = rng.choice(["AND", "&&", "OR", "||"])
-    return f"{random_expression(rng, depth + 1)} {op} {random_expression(rng, depth + 1)}"
+    return f"{random_expression(rng, depth + 1, stopped)} {op} {random_expression(rng, depth + 1, stopped)}"
 
 
 @pytest.fixture(scope="module")
@@ -406,7 +411,7 @@ def es_range(field, test, values):
 ES_CLAUSES = {"bool": es_bool, "match_none": lambda body, doc: False, "script": es_script,
               "exists": lambda body, doc: bool(es_values(doc, body["field"]))}
 ES_FIELD_CLAUSES = {"terms": lambda field, test, values: any(v in test for v in values),
-                    "term": es_term, "wildcard": es_wildcard, "range": es_range}
+                    "term": es_term, "match": lambda field, test, values: test in values, "wildcard": es_wildcard, "range": es_range}
 
 
 def es_eval(q, doc):
@@ -434,7 +439,8 @@ def random_record(rng):
            "client.ip_bytes": rng.choice([60, 1000, None]), "server.ip_bytes": rng.choice([0, 1, None]),
            "network.protocol": rng.choice(["smb", "smb,ntlm,gssapi", "ntlm,smb", "SMB,NTLM", "NTLM,SMB,GSSAPI",
                                            "ssl", "dns", "krb_tcp", "ftp-data", "DCE_RPC", "quic", "", "-",
-                                           None, None])}
+                                           None, None]),
+           "connection.state": rng.choice(["SF", "S0", "REJ", None])}
     return {k: v for k, v in doc.items() if v is not None}
 
 
@@ -444,7 +450,7 @@ def test_elasticsearch_matches_the_same_records(seed):
     cfg = Config()
     backend = ElasticBackend(cfg)
     records = [random_record(rng) for _ in range(60)]
-    f = F.combine([random_expression(rng) for _ in range(rng.randint(1, 2))])
+    f = F.combine([random_expression(rng, stopped=1) for _ in range(rng.randint(1, 2))])
     query = F.to_es(f.core, cfg)
     for doc in records:
         flow = backend._flow({"fields": {k: [v] for k, v in doc.items()}})

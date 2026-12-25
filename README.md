@@ -62,7 +62,7 @@ Local mode serves plain HTTP, so it guards itself (D23):
   name they use in `TB_ALLOWED_HOSTS`; they still need the token.
 
 - **Inputs.** Packet captures in pcap (tcpdump) or pcapng (Wireshark) format, nfcapd files, Zeek logs, DHCP logs, and Windows Security event logs.
-  - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON, plain or gzip-compressed as Zeek archives them. Other Zeek logs are skipped. Refused connections (`REJ`) are left out, as from captures. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
+  - Zeek logs: `conn.log` gives the connections and `dns.log` the DNS answers (for domain names on the exclude list); `dhcp.log` is read as a DHCP log. Tab-separated (Zeek's default) or JSON, plain or gzip-compressed as Zeek archives them. Other Zeek logs are skipped. Refused connections (`REJ`) stay off the map, as from captures. Give either the captures or Zeek's logs of the same traffic, not both: a connection in both would count twice.
   - DHCP logs say which machine (MAC address, host name) held which address when: Windows DHCP server audit logs (`DhcpSrvLog-*.log`, written in the server's local time: set `TB_DHCP_TIMEZONE`), ISC dhcpd leases files, and Zeek's `dhcp.log` (tab-separated or JSON). DHCP messages in the captures count too. They are recognised by their content, whatever their names.
   - Windows Security event logs say which account made a connection: `.evtx` files (export one with `wevtutil epl Security Security.evtx`), or JSON lines of the same records as `evtx_dump` writes them. Read: network logons (4624, types 3, 8 and 10), logons with explicit credentials (4648), and Kerberos tickets (4768, 4769); not failed logons. The computer names in them are turned into addresses through the DHCP logs, the capture's DNS answers, and `TB_HOSTS_FILE`. Each event labels the flow between its two ends within `TB_LOGON_TOLERANCE` (2 minutes) of it, on the port the event implies if there is one (SMB, RDP, WinRM, Kerberos, ...).
   - Supported link types: Ethernet, Linux `any` (SLL/SLL2), raw IP and loopback, with µs or ns timestamps.
@@ -70,7 +70,7 @@ Local mode serves plain HTTP, so it guards itself (D23):
   - Directories are searched recursively; other files are skipped. A file named more than once (directly, through its directory, or through a symlink) is read once.
   - A capture cut off mid-packet (tcpdump killed) is read up to its last whole packet.
   - Packets cut by the snap length (`tcpdump -s`) still count, as long as the ports were captured. IPv4 and IPv6 fragments after the first are skipped.
-  - nfcapd files are read with the `nfdump` binary (tested with 1.7.3 and 1.7.6). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is skipped.
+  - nfcapd files are read with the `nfdump` binary (tested with 1.7.3; with 1.7.6 before firewall events were read). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is skipped.
   - Most NetFlow records are one-way, and the two halves of a connection are joined. A two-way record (an IPFIX biflow, RFC 5103, or a Cisco NSEL record) counts both directions; it is taken as a whole connection, from the side the exporter put first.
 - **One edge per connection,** from initiator to responder, like a Zeek conn record.
   - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. For 5 seconds after a RST, as in Zeek, whatever isn't a new SYN still belongs to it: data that was on its way, and further resets. UDP and ICMP end after 1 minute idle.
@@ -85,7 +85,11 @@ Local mode serves plain HTTP, so it guards itself (D23):
   - Failing that, and always for NetFlow (no payload), from the server's well-known port (e.g. 445 SMB, 3389 RDP, 5985 HTTP): a guess, so a service on an unusual port, or something else on a well-known one, is named after the port.
   - FTP data connections are FTP, as Zeek names them. An FTP control connection (port 21 or 2811, or any port where the server greets with 120/220, the client sends `USER`, and the server answers 230/331) announces each data connection with the client's `PORT`/`EPRT` or the server's 227/229 reply to `PASV`/`EPSV`; the first connection to the announced address and port, from the side expected, within 5 minutes is FTP. FTP over TLS hides these, from Zeek too. NetFlow names ports 20 and 21 FTP; Security Onion's `ftp-data` reads as FTP.
   - ICMP is ICMP; anything else is Unknown.
-- **Refused connections aren't mapped,** so a port scan doesn't swamp the map: a SYN answered only by a RST, never a SYN-ACK (Zeek's `REJ`). The log says how many were left out. A SYN nobody answered, a scan's hit on an open port (SYN, SYN-ACK, then the scanner's RST) and a SYN-ACK scan's reset are mapped.
+- **Connections that never got through stay off the map,** so a port scan doesn't swamp it, and no path or threat line uses one. The case summary counts them, and a filter that says `refused` or `denied` shows them.
+  - Refused: a SYN answered only by a RST, never a SYN-ACK (Zeek's `REJ`).
+  - Denied: a firewall's NetFlow event says so (Cisco ASA's NSEL), or a router's forwarding status does (dropped, 128 to 191). A connection that another record saw get through isn't denied.
+  - A SYN nobody answered, a scan's hit on an open port (SYN, SYN-ACK, then the scanner's RST) and a SYN-ACK scan's reset are mapped.
+- **Bytes** are counted each way: what the initiator sent, and what came back. When NetFlow holds only one half of a connection, the other is unknown and only the total shows.
 - **Who started a connection** (the initiator) is decided by TCP flags, then time, then ports:
   1. **TCP flags,** of each side's first packet, or of each NetFlow half. They come before time because two sensors' clocks can disagree by more than a reply takes.
      - A SYN without ACK is the client's.
@@ -121,17 +125,18 @@ A filter is matched against each flow; a connection on the map then stands for t
 | | |
 |---|---|
 | Protocols | As the map names them: `DNS`, `HTTP`, `TLS`, `SSH`, `SMB`, `RDP`, `DHCP`, `Kerberos`, `DCE-RPC`, `NTLM`, `GSSAPI`, `LDAP`, `NTP`, `SNMP`, `FTP`, `SMTP`, `POP3`, `IMAP`, `Telnet`, `Syslog`, `MSSQL`, `MySQL`, `PostgreSQL`, `VNC`, `RADIUS`, `ICMP`, `Unknown`; any other Zeek service in capitals, e.g. `QUIC`. `TLS` is TLS on any port. |
-| Fields | `sport`, `dport`, `port` (either end), `src`, `dst`, `host` (either end), `proto` (`tcp`, `udp`, `icmp` or an IP protocol number), `packets`, `bytes`, `duration` (seconds), `time` (the flow's start, ISO-8601, UTC unless it says; to the millisecond) |
+| Fields | `sport`, `dport`, `port` (either end), `src`, `dst`, `host` (either end), `proto` (`tcp`, `udp`, `icmp` or an IP protocol number), `packets`, `bytes` (both ways), `bytes_sent` (by the source), `bytes_received`, `duration` (seconds), `time` (the flow's start, ISO-8601, UTC unless it says; to the millisecond) |
 | Comparisons | `==` (also when none is written: `sport 42000`), `!=`, `<`, `>`, `<=`, `>=` |
 | Values | numbers; inclusive ranges `40000-42000` (with `==` or `!=`); IPs and CIDRs for `src`, `dst` and `host` (`==` inside, `!=` outside) |
-| Flags | `beacon` (the flow's source, destination, port and protocol are a beacon; post-mortem mode) and `long` (it lasted at least `TB_LONG_CONNECTION`) |
+| Flags | `beacon` (the flow's source, destination, port and protocol are a beacon; post-mortem mode), `long` (it lasted at least `TB_LONG_CONNECTION`), `refused` and `denied` (it never got through; left out unless a filter names it. `denied`: post-mortem mode) |
 | Operators | `NOT` / `!`, then `AND` / `&&`, then `OR` / `\|\|`; parentheses |
 
 - Words are case-sensitive: operators in capitals, fields in lower case, protocols as shown. A wrong case, or a name the map doesn't use (`SSL`, `HTTPS`, `FTP-DATA`), is refused with what to write instead.
 - `port != 445` and `host != 10.0.0.5` mean neither end.
+- A connection can carry several protocols (`SMB/NTLM/GSSAPI`). `SMB` keeps those that carry it, `NOT SMB` those that don't carry it at all.
 - A flow missing a value (Security Onion records without a packet count, say) fails every comparison on it.
 - Examples: `(SMB || TLS) && sport 42000` (one flow that is SMB or TLS and has source port 42000); `NOT DNS AND bytes > 10000`; `host 10.0.0.0/8 AND NOT (port 53 OR port 123)`; `time >= 2024-05-01T12:00:00Z AND duration > 60`.
-- In Security Onion mode `packets` and `bytes` add up `TB_FIELD_PACKETS` and `TB_FIELD_BYTES` with a script query, and protocols are matched in `network.protocol` whether it lists one service or several (`smb,ntlm`).
+- In Security Onion mode `packets` and `bytes` add up `TB_FIELD_PACKETS` and `TB_FIELD_BYTES` with a script query, `bytes_sent` and `bytes_received` are the first and the second of `TB_FIELD_BYTES`, and protocols are matched in `network.protocol` whether it lists one service or several (`smb,ntlm`).
 - SOC pivots are not filtered.
 
 ### Threat lines, compromised hosts and attack paths
@@ -232,7 +237,7 @@ Deployment on a live Security Onion install has **not been tested**. These point
 8. **Whether SOC Dashboards accepts `@timestamp:["…" TO "…"]` and `["…" TO *]`,** which pivots carry when a time range is set.
 9. **The Zeek DNS records** (`event.dataset` `dns`, `dns.query.name`, `dns.resolved_ip`; taken from Security Onion's 2.4 ingest parser). The question name must be a keyword field: names are matched exactly and case-insensitively, `*.suffix` with a wildcard query.
 10. **The PCAP links:** *PCAP in SOC* uses the same `/joblookup` link as SOC's own PCAP action. *Download PCAP* follows SOC's Connect API as published in its source (token, `/connect/joblookup/`, `/connect/job/{id}`, `/connect/stream/{id}`); it was tested against a stand-in, not a real SOC.
-11. **Refused connections** are left out by Zeek's `connection.state` `REJ` (`TB_FIELD_CONN_STATE`). The field name is from Security Onion's 2.4 ingest pipeline (`zeek.conn`); whether it is indexed as keyword or text isn't known, so a `match` query is used, which finds it either way.
+11. **Refused connections** are left out, unless a filter says `refused`, by Zeek's `connection.state` `REJ` (`TB_FIELD_CONN_STATE`). The field name is from Security Onion's 2.4 ingest pipeline (`zeek.conn`); whether it is indexed as keyword or text isn't known, so a `match` query is used, which finds it either way.
 12. **Protocols** come from Zeek's `service` as Security Onion stores it, `network.protocol` (`TB_FIELD_SERVICE`; from the same pipeline). It must be aggregatable (a keyword field): if it isn't, expanding a host fails with an Elasticsearch error, and `TB_FIELD_SERVICE=` (empty) turns protocols off.
 13. **Filters in Security Onion mode:** protocols are matched with `term` and `wildcard` queries on `network.protocol` with `case_insensitive` (Elasticsearch 7.10 and later); `packets` and `bytes` with a Painless script query adding up the packet and byte fields, which Security Onion's Elasticsearch must allow; `src`/`dst`/`host` CIDRs with `term` on the ip fields; `time` as `epoch_millis` ranges on `@timestamp`.
 
@@ -252,10 +257,10 @@ Deployment on a live Security Onion install has **not been tested**. These point
 | `TB_DATASETS` | `conn,zeek.conn` | empty = no dataset filter |
 | `TB_FIELD_SRC/DST/TS/DPORT/DATASET` | ECS names | |
 | `TB_FIELD_SPORT/PROTO/DURATION` | `source.port` / `network.transport` / `event.duration` | flow list |
-| `TB_FIELD_PACKETS` / `TB_FIELD_BYTES` | `client.packets,server.packets` / `client.ip_bytes,server.ip_bytes` | flow list; the fields are summed |
+| `TB_FIELD_PACKETS` / `TB_FIELD_BYTES` | `client.packets,server.packets` / `client.ip_bytes,server.ip_bytes` | flow list; the fields are summed. Bytes each way need two fields: the client's, then the server's |
 | `TB_FIELD_SERVICE` | `network.protocol` | Zeek's `service`: the protocols it recognized, for the map's protocol filter; empty = all unknown |
 | `TB_FIELD_COMMUNITY_ID` | `network.community_id` | the Community ID Zeek recorded, shown in the flow list; empty, or missing from a record = worked out from the flow |
-| `TB_FIELD_CONN_STATE` | `connection.state` | Zeek's `conn_state`: records of refused connections (`REJ`) are left out; empty = keep them |
+| `TB_FIELD_CONN_STATE` | `connection.state` | Zeek's `conn_state`: records of refused connections (`REJ`) are left out unless a filter says `refused`; empty = keep them |
 | `TB_DNS_DATASETS` | `dns,zeek.dns` | Zeek DNS records, for domain names on the exclude list; empty = no dataset filter |
 | `TB_FIELD_DNS_QUERY` / `TB_FIELD_DNS_IP` | `dns.query.name` / `dns.resolved_ip` | their question name and answer addresses |
 | `TB_SOC_URL` / `TB_SOC_PATH` | `https://securityonion` / `/#/dashboards?q={query}` | pivot target; also SOC's PCAP job links |

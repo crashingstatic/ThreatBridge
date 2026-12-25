@@ -131,7 +131,9 @@ class FilterVocabulary(Shape):
 
 class CaseSummary(Shape):
     """The case's evidence."""
-    flows: int
+    flows: int = Field(description="not counting refused and denied ones")
+    refused: int = Field(description="flows the other end refused, left out unless a filter says refused")
+    denied: int = Field(description="flows a firewall or router denied, left out unless a filter says denied")
     hosts: int
     start: Optional[Time] = Field(description="the first flow's start; null for an empty case")
     end: Optional[Time] = Field(description="the last flow's start; null for an empty case")
@@ -283,6 +285,8 @@ class AccountLabel(Shape):
     host: str = Field(description="the computer the event names: where it was logged, or the service's host")
 
 
+SENT = "sent by src, which started the connection; null when the evidence doesn't say"
+RECEIVED = "sent back by dst; null when the evidence doesn't say"
 COMMUNITY_ID = ("the flow's Community ID (version 1, seed 0), as Zeek, Suricata and Arkime record it; null for "
                 "ICMP and SCTP, whose type, code or ports the readers don't keep. Security Onion: the one Zeek "
                 "recorded, if any")
@@ -295,8 +299,13 @@ class Flow(Shape):
     dport: Optional[int]
     proto: Optional[str]
     packets: Optional[int]
-    bytes: Optional[int]
+    bytes: Optional[int] = Field(description="both ways")
+    bytes_sent: Optional[int] = Field(description=SENT)
+    bytes_received: Optional[int] = Field(description=RECEIVED)
     protocols: Protocols
+    state: Optional[Literal["refused", "denied"]] = Field(
+        description="what stopped it: its other end refused it, or a firewall or router denied it. Such flows are "
+                    "listed only with a filter that says refused or denied")
     community_id: Optional[str] = Field(description=COMMUNITY_ID)
     accounts: list[AccountLabel] = Field(None, description="case backend: the accounts that made it (D28)")
     id: str = Field(None, description="Security Onion: the connection log's Elasticsearch ID, for POST /api/pcap")
@@ -308,7 +317,7 @@ class Flows(Shape):
         "src": "10.0.0.5", "dst": "10.0.0.9", "start": "2024-05-01T12:10:00.000Z",
         "end": "2024-05-01T12:10:00.000Z", "offset": 0, "total": 1,
         "flows": [{"start": "2024-05-01T12:10:00.000Z", "duration": 0.001, "sport": 50001, "dport": 445,
-                   "proto": "tcp", "packets": 2, "bytes": 80, "protocols": ["smb"],
+                   "proto": "tcp", "packets": 2, "bytes": 80, "bytes_sent": 40, "bytes_received": 40, "protocols": ["smb"], "state": None,
                    "community_id": "1:8MBOhLc7pAkGPTFKiKHeNLwIK0Q="}]})
     src: str
     dst: str
@@ -407,7 +416,9 @@ class Hop(Shape):
     dport: Optional[int]
     proto: str
     packets: Optional[int]
-    bytes: Optional[int]
+    bytes: Optional[int] = Field(description="both ways")
+    bytes_sent: Optional[int] = Field(description=SENT)
+    bytes_received: Optional[int] = Field(description=RECEIVED)
     protocols: Protocols
     accounts: list[str] = Field(None, description="case backend: the accounts that made this hop's flow (D28)")
 
@@ -482,7 +493,9 @@ class ExportFlow(Shape):
     proto: Optional[str]
     protocols: Protocols
     packets: Optional[int]
-    bytes: Optional[int]
+    bytes: Optional[int] = Field(description="both ways")
+    bytes_sent: Optional[int] = Field(description=SENT)
+    bytes_received: Optional[int] = Field(description=RECEIVED)
     community_id: Optional[str] = Field(description=COMMUNITY_ID)
     accounts: list[str] = Field(description="the accounts that made it (D28); empty when none is known")
     status: Literal["marked", "suspect"]
@@ -1039,6 +1052,7 @@ ENDPOINTS = {
         "Hosts and hops time-consistent with a conversation (case backend)", ThreatLine, ThreatLineQuery,
         errors=(400, 500, 501), description=(
             "Who could have reached a before the conversation a -> b, and where b could have gone after it. "
+            "No edges when the filters show a -> b but it never got through (refused or denied). "
             "A 400 says when there are no flows from a to b in that time.")),
     "api_paths": Endpoint(
         "Every time-respecting path between two hosts, or between the marked hosts (case backend)",

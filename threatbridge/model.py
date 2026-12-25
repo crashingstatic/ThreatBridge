@@ -1,7 +1,5 @@
 """Flow record shared by every file data source."""
-import ipaddress
 from dataclasses import dataclass
-from functools import lru_cache
 
 PROTO_NAMES = {1: "icmp", 6: "tcp", 17: "udp", 58: "icmp"}
 
@@ -16,6 +14,11 @@ EPHEMERAL_PORTS = range(32768, 65536)
 TCP_SYN, TCP_RST, TCP_ACK = 0x02, 0x04, 0x10
 
 
+# What stopped a connection that never got through: its other end refused it (Zeek's REJ), or a
+# firewall or router on the way denied it. They are kept off the map unless a filter asks.
+STATES = ("refused", "denied")
+
+
 class SourceError(Exception):
     """An evidence file can't be read."""
 
@@ -24,7 +27,9 @@ class SourceError(Exception):
 class Flow:
     """One connection, oriented initiator -> responder like a Zeek conn record.
 
-    Packets and bytes cover both directions; bytes are counted at the IP layer.
+    `packets` and `bytes` cover both directions, `bytes_sent` the initiator's and
+    `bytes_received` the responder's (None: the evidence doesn't say); bytes are counted at the
+    IP layer.
     """
     src: str
     dst: str
@@ -36,7 +41,14 @@ class Flow:
     packets: int
     bytes: int
     source: str       # evidence file the flow was first seen in
-    service: str = "unknown"   # the protocol it carries, as Zeek names it (see protocols.py)
+    service: str = "unknown"   # the protocols it carries, as Zeek names them (protocols.py), by commas
+    state: str = ""            # one of STATES, or "" for a connection that wasn't stopped
+    bytes_sent: int | None = None
+    bytes_received: int | None = None
+
+    @property
+    def protocols(self):
+        return self.service.split(",")
 
 
 def proto_name(number):
@@ -52,22 +64,23 @@ def idle_timeout(proto):
 # When none can tell, the connection is taken both ways (oriented). Whoever sends to a broadcast
 # or multicast address starts it: nobody answers from one.
 
-@lru_cache(maxsize=65536)
 def is_group(address):
     """Whether an address stands for many hosts whatever the network: multicast, or the
-    limited broadcast address."""
-    ip = ipaddress.ip_address(address)
-    return ip.is_multicast or str(ip) == "255.255.255.255"
+    limited broadcast address. `address` as the readers write it: the shortest form, in lower
+    case. Compared as text: this runs for every connection of a case."""
+    if ":" in address:
+        return address.startswith("ff") and address.index(":") == 4       # ff00::/8
+    return address == "255.255.255.255" or ("224" <= address[:3] <= "239" and address[3] == ".")
 
 
 def _to_group(flip, a, b):
     """`flip` (see oriented), corrected for a connection to a broadcast or multicast address.
     The last address of a /24 is taken as its broadcast address only when nothing else tells
     who started the connection: in a larger network it can be a host's."""
-    for test in (is_group, lambda ip: flip is None and ip.endswith(".255")):
-        if test(a) != test(b):
-            return test(a)
-    return flip
+    from_a, from_b = is_group(a), is_group(b)
+    if from_a == from_b and flip is None:
+        from_a, from_b = a.endswith(".255"), b.endswith(".255")
+    return flip if from_a == from_b else from_a
 
 
 def icmp_flags(proto, icmp_type):
@@ -110,7 +123,7 @@ def flags_say_reversed(first, other, packets=False):
 def refused(a, b):
     """Whether a TCP connection was refused, from each side's flags ORed together: one side's
     SYN (without ACK) answered only by a RST, never a SYN-ACK. Zeek calls it REJ. Refused
-    connections aren't mapped: a single port scan would swamp the map."""
+    connections are off the map unless a filter asks: a single port scan would swamp it."""
     def answered_by_reset(x, y):
         return x & TCP_SYN and not x & TCP_ACK and y & TCP_RST and not y & TCP_SYN
     return bool(answered_by_reset(a, b) or answered_by_reset(b, a))
@@ -137,13 +150,16 @@ def settle(first_flags, other_flags, time_flip, first_port, other_port, packets=
     return ports_say_reversed(first_port, other_port) if flip is None else flip
 
 
-def oriented(flip, a, aport, b, bport, proto, start, end, packets, nbytes, source, service):
+def oriented(flip, a, aport, b, bport, proto, start, end, packets, a_bytes, b_bytes, source, service, state=""):
     """A connection between a:aport and b:bport as flows: one from a (`flip` False) or from b
-    (True); when who started it can't be told (None), two identical flows, one each way. Never
-    one from a broadcast or multicast address."""
+    (True); when who started it can't be told (None), two flows, one each way. Never one from a
+    broadcast or multicast address. `a_bytes` and `b_bytes`: what each side sent (None: unknown)."""
     flows, flip = [], _to_group(flip, a, b)
+    nbytes = (a_bytes or 0) + (b_bytes or 0)
     if not flip:
-        flows.append(Flow(a, b, aport, bport, proto, start, end, packets, nbytes, source, service))
+        flows.append(Flow(a, b, aport, bport, proto, start, end, packets, nbytes, source, service, state,
+                          a_bytes, b_bytes))
     if flip is not False:
-        flows.append(Flow(b, a, bport, aport, proto, start, end, packets, nbytes, source, service))
+        flows.append(Flow(b, a, bport, aport, proto, start, end, packets, nbytes, source, service, state,
+                          b_bytes, a_bytes))
     return flows

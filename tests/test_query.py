@@ -196,7 +196,7 @@ def test_field_names_and_datasets_come_from_the_config():
     flows = q.es_flows_body(cfg, "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)
     assert flows["sort"] == [{"ts": "asc"}]
     assert flows["fields"] == [{"field": "ts", "format": "strict_date_optional_time"},
-                               "sport", "dport", "proto", "dur", "p1", "p2", "b1", "svc", "cid"]
+                               "sport", "dport", "proto", "dur", "p1", "p2", "b1", "svc", "state", "cid"]
     # TB_FIELD_SERVICE= (empty): no protocols asked for.
     plain = Config(f_service="")
     assert "protocols" not in q.es_top_body(plain, "10.0.0.5", "in", T0, T1, 7, [])["aggs"]["peers"]["aggs"]

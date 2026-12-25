@@ -2085,7 +2085,7 @@
   "/api/threatline": {
    "get": {
     "summary": "Hosts and hops time-consistent with a conversation (case backend)",
-    "description": "Who could have reached a before the conversation a -> b, and where b could have gone after it. A 400 says when there are no flows from a to b in that time.",
+    "description": "Who could have reached a before the conversation a -> b, and where b could have gone after it. No edges when the filters show a -> b but it never got through (refused or denied). A 400 says when there are no flows from a to b in that time.",
     "parameters": [
      {
       "name": "a",
@@ -2199,7 +2199,7 @@
    },
    "post": {
     "summary": "Hosts and hops time-consistent with a conversation (case backend)",
-    "description": "Who could have reached a before the conversation a -> b, and where b could have gone after it. A 400 says when there are no flows from a to b in that time.",
+    "description": "Who could have reached a before the conversation a -> b, and where b could have gone after it. No edges when the filters show a -> b but it never got through (refused or denied). A 400 says when there are no flows from a to b in that time.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -2845,6 +2845,15 @@
     "description": "The case's evidence.",
     "properties": {
      "flows": {
+      "description": "not counting refused and denied ones",
+      "type": "integer"
+     },
+     "refused": {
+      "description": "flows the other end refused, left out unless a filter says refused",
+      "type": "integer"
+     },
+     "denied": {
+      "description": "flows a firewall or router denied, left out unless a filter says denied",
       "type": "integer"
      },
      "hosts": {
@@ -2889,6 +2898,8 @@
     },
     "required": [
      "flows",
+     "refused",
+     "denied",
      "hosts",
      "start",
      "end",
@@ -3768,7 +3779,30 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "both ways"
+     },
+     "bytes_sent": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "sent by src, which started the connection; null when the evidence doesn't say"
+     },
+     "bytes_received": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "sent back by dst; null when the evidence doesn't say"
      },
      "community_id": {
       "anyOf": [
@@ -3807,6 +3841,8 @@
      "protocols",
      "packets",
      "bytes",
+     "bytes_sent",
+     "bytes_received",
      "community_id",
      "accounts",
      "status"
@@ -4229,7 +4265,30 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "both ways"
+     },
+     "bytes_sent": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "sent by src, which started the connection; null when the evidence doesn't say"
+     },
+     "bytes_received": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "sent back by dst; null when the evidence doesn't say"
      },
      "protocols": {
       "description": "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; case files are identified from the payload, then by well-known port",
@@ -4237,6 +4296,21 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "state": {
+      "anyOf": [
+       {
+        "enum": [
+         "refused",
+         "denied"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "what stopped it: its other end refused it, or a firewall or router denied it. Such flows are listed only with a filter that says refused or denied"
      },
      "community_id": {
       "anyOf": [
@@ -4273,7 +4347,10 @@
      "proto",
      "packets",
      "bytes",
+     "bytes_sent",
+     "bytes_received",
      "protocols",
+     "state",
      "community_id"
     ],
     "type": "object"
@@ -4377,6 +4454,8 @@
       "flows": [
        {
         "bytes": 80,
+        "bytes_received": 40,
+        "bytes_sent": 40,
         "community_id": "1:8MBOhLc7pAkGPTFKiKHeNLwIK0Q=",
         "dport": 445,
         "duration": 0.001,
@@ -4386,7 +4465,8 @@
          "smb"
         ],
         "sport": 50001,
-        "start": "2024-05-01T12:10:00.000Z"
+        "start": "2024-05-01T12:10:00.000Z",
+        "state": null
        }
       ],
       "offset": 0,
@@ -4630,7 +4710,30 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "both ways"
+     },
+     "bytes_sent": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "sent by src, which started the connection; null when the evidence doesn't say"
+     },
+     "bytes_received": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "sent back by dst; null when the evidence doesn't say"
      },
      "protocols": {
       "description": "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; case files are identified from the payload, then by well-known port",
@@ -4656,6 +4759,8 @@
      "proto",
      "packets",
      "bytes",
+     "bytes_sent",
+     "bytes_received",
      "protocols"
     ],
     "type": "object"

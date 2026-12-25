@@ -1,5 +1,6 @@
 """Evidence readers: finding the files, pcap decoding and connection tracking, DNS answers,
 NetFlow (nfdump)."""
+import ipaddress
 import logging
 import os
 import random
@@ -13,7 +14,7 @@ import pytest
 from evidence import (ACK, FIN, MAC, PSH, RST, SYN, dns_answer, have_nfdump, icmp_echo, ip_bytes, ipfix_biflows,
                       load, make_nfcapd, tcp, udp, write_bulk_pcap, write_pcap)
 from threatbridge import model, protocols, sources
-from threatbridge.model import Flow, SourceError
+from threatbridge.model import Flow, SourceError, is_group
 from threatbridge.sources import netflow, pcap, workers
 from threatbridge.sources.netflow import pair_records, parse_line, read_records
 from threatbridge.sources.pcap import record_dns
@@ -63,7 +64,8 @@ def ipv6_fragment(offset, payload, more=True):
 
 
 def rec(src, sport, dst, dport, start, end, packets=1, nbytes=100, proto="tcp", flags=0, two_way=False):
-    return (start, end, proto, src, sport, dst, dport, packets, nbytes, flags, two_way, "nf")
+    return netflow.Record(start, end, proto, src, sport, dst, dport, packets, nbytes, flags,
+                          0 if two_way else None, False, "nf")
 
 
 def fake_nfdump(tmp_path, monkeypatch, script):
@@ -232,9 +234,22 @@ def test_rst_and_port_reuse_start_new_flows(tmp_path):
     assert set(endpoints(flows)) == {(C, 50000, S, 80, "tcp")}
 
 
-def test_refused_connections_are_left_out(tmp_path, caplog):
+def test_group_addresses_are_told_by_their_text():
+    # Broadcast and multicast, as Python's own address library has them, for addresses in the
+    # form the readers write.
+    rng = random.Random(11)
+    edges = ["0.0.0.0", "1.1.1.1", "2.3.9.9", "22.4.0.1", "23.9.0.1", "223.255.255.255", "224.0.0.0", "239.255.255.255",
+             "240.0.0.1", "255.255.255.254", "255.255.255.255", "::", "::1", "ff::1", "ff0::1", "fe80::1", "ff02::1",
+             "feff::1", "ffff::1", "f::ff02"]
+    some = [str(ipaddress.IPv4Address(rng.getrandbits(32))) for _ in range(5000)] + \
+           [str(ipaddress.IPv6Address(rng.getrandbits(128) | rng.choice([0, 0xff << 120]))) for _ in range(5000)]
+    for ip in edges + some:
+        assert is_group(ip) == (ipaddress.ip_address(ip).is_multicast or ip == "255.255.255.255"), ip
+
+
+def test_refused_connections_are_told_apart(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger="threatbridge")
-    # A port scan: each closed port answers the SYN with a RST. None of these is mapped ...
+    # A port scan: each closed port answers the SYN with a RST ...
     pkts = []
     for i, port in enumerate(range(1000, 1100)):
         pkts += [(T + i * 0.01, tcp(C, S, 50000, port, SYN)),
@@ -246,9 +261,10 @@ def test_refused_connections_are_left_out(tmp_path, caplog):
     pkts += [(T + 3, tcp(C, S, 50001, 81, SYN)),
              (T + 4, tcp(R, S, 80, 50002, SYN | ACK)), (T + 4.001, tcp(S, R, 50002, 80, RST))]
     flows = load_packets(tmp_path, pkts)
-    assert sorted(endpoints(flows)) == [(C, 50000, S, 445, "tcp"), (C, 50001, S, 81, "tcp"),
-                                       (R, 80, S, 50002, "tcp")]
-    assert "100 refused connection(s) left out" in caplog.text
+    assert sorted(endpoints(f for f in flows if not f.state)) == [
+        (C, 50000, S, 445, "tcp"), (C, 50001, S, 81, "tcp"), (R, 80, S, 50002, "tcp")]
+    assert endpoints(f for f in flows if f.state == "refused") == [(C, 50000, S, p, "tcp") for p in range(1000, 1100)]
+    assert "100 refused connection(s) kept off the map" in caplog.text
 
 
 def test_udp_idle_timeout_splits_and_lone_reply_is_flipped(tmp_path):
@@ -452,32 +468,37 @@ def test_only_port_53_answers_count(tmp_path):
 # `nfdump -q -N -6 -o FORMAT` output from nfdump 1.7.3 (times and addresses changed): TCP, UDP
 # and an ICMP echo request from NetFlow v5, and a two-way TCP record from IPFIX (RFC 5103).
 NF_TCP = ("1792437101.250|1792437111.000|6    |                               10.0.0.5| 50000|"
-          "                               10.0.0.9|   445|...AP.SF|      10|    1500|       0|       0")
+          "                               10.0.0.9|   445|...AP.SF|      10|    1500|       0|       0|INVALID|  0")
 NF_UDP = ("1792437151.000|1792437151.000|17   |                               10.0.0.5| 53000|"
-          "                                8.8.8.8|    53|........|       1|      70|       0|       0")
+          "                                8.8.8.8|    53|........|       1|      70|       0|       0|INVALID|  0")
 NF_ICMP = ("1792437161.000|1792437161.000|1    |                               10.0.0.5|     0|"
-           "                                8.8.8.8|   8.0|........|       1|      84|       0|       0")
+           "                                8.8.8.8|   8.0|........|       1|      84|       0|       0|INVALID|  0")
 NF_TWO_WAY = ("1792437101.250|1792437111.000|6    |                               10.0.0.5| 50000|"
-              "                               10.0.0.9|   445|...AP.SF|      10|    1500|       8|    9000")
+              "                               10.0.0.9|   445|...AP.SF|      10|    1500|       8|    9000|INVALID|  0")
 
 
 def nf_line(start=1792437101.25, end=1792437111.0, sport=50000, proto=6, src=C, dst=S, dport="445",
-            flags="...AP.SF", back=(0, 0)):
+            flags="...AP.SF", back=(0, 0), event="INVALID", status=0):
     """A line as nfdump prints it, with each field's padding (as NF_TCP by default)."""
     return (f"{start:.3f}|{end:.3f}|{proto:<5}|{src:>39}|{sport:>6}|{dst:>39}|{dport:>6}|{flags:>8}|"
-            f"{10:>8}|{1500:>8}|{back[0]:>8}|{back[1]:>8}")
+            f"{10:>8}|{1500:>8}|{back[0]:>8}|{back[1]:>8}|{event:>7}|{status:>3}")
 
 
 def test_parse_nfdump_lines():
     assert parse_line(NF_TCP) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 10, 1500,
-                                  FIN | SYN | PSH | ACK, False)
-    assert parse_line(NF_UDP) == (1792437151.0, 1792437151.0, "udp", C, 53000, R, 53, 1, 70, 0, False)
-    assert parse_line(NF_ICMP) == (1792437161.0, 1792437161.0, "icmp", C, 0, R, 0, 1, 84, SYN, False)  # echo request
-    # A two-way record: both directions' counts, together.
-    assert parse_line(NF_TWO_WAY) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 18, 10500,
-                                      FIN | SYN | PSH | ACK, True)
+                                  FIN | SYN | PSH | ACK, None, False, "")
+    assert parse_line(NF_UDP) == (1792437151.0, 1792437151.0, "udp", C, 53000, R, 53, 1, 70, 0, None, False, "")
+    assert parse_line(NF_ICMP) == (1792437161.0, 1792437161.0, "icmp", C, 0, R, 0, 1, 84, SYN, None, False, "")  # echo request
+    # A two-way record: both directions' packets together, and each one's bytes.
+    assert parse_line(NF_TWO_WAY) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 18, 1500,
+                                      FIN | SYN | PSH | ACK, 9000, False, "")
+    # What a firewall logged is of the whole connection; what it or a router stopped is denied.
+    said = lambda **kw: (parse_line(nf_line(**kw)).back, parse_line(nf_line(**kw)).denied)  # noqa: E731
+    assert said(event="ADD") == (0, False) and said(event="DELETE", back=(0, 7)) == (7, False)
+    assert said(event="DENIED") == (0, True) and said(event="UNKNOWN") == (None, False)
+    assert [said(status=s)[1] for s in (64, 127, 128, 191, 192)] == [False, False, True, True, False]
     assert nf_line(back=(8, 9000)) == NF_TWO_WAY
-    assert parse_line(nf_line(back=(0, 40)))[10] is True                 # bytes alone say so too
+    assert parse_line(nf_line(back=(0, 40))).back == 40                 # bytes alone say so too
     assert nf_line() == NF_TCP
     assert parse_line(nf_line(flags="27")) == parse_line(NF_TCP)          # nfdump 1.7.9: a number
     assert parse_line(nf_line(flags="CEUAPRSF"))[9] == 255
@@ -489,10 +510,10 @@ def test_parse_nfdump_lines():
 
 
 @pytest.mark.parametrize("line, why", [
-    ("1792437101.250|1792437111.000|6", "3 fields, expected 12"),
+    ("1792437101.250|1792437111.000|6", "3 fields, expected 14"),
     ("2|1792437101000|1792437111000|6|0|0|0|167772165|50000|0|0|0|167772169|445|0|0|0|0|27|0|10|1500",
-     "22 fields, expected 12"),                                         # the old "-o pipe" output
-    (NF_TCP.rsplit("|", 2)[0], "10 fields, expected 12"),              # before the reverse counts
+     "22 fields, expected 14"),                                         # the old "-o pipe" output
+    (NF_TCP.rsplit("|", 4)[0], "10 fields, expected 14"),              # before the reverse counts
     (NF_TCP[:-1] + "x", "invalid literal"),
     (NF_TCP.replace("1792437101.250", "x"), "could not convert"),
     (nf_line(flags="...AP.SX"), "TCP flags '...AP.SX'"),
@@ -542,10 +563,11 @@ def test_pairing_merges_halves_and_orients():
     for records in (odd, odd[::-1]):
         [f] = pair_records(records)
         assert (f.src, f.sport) == (C, 3000)
-    # A refused connection (a SYN answered only by a RST) isn't mapped at all.
+    # A refused connection (a SYN answered only by a RST) says so.
     refused = [rec(S, 49668, C, 50000, T, T, flags=RST | ACK), rec(C, 50000, S, 49668, T, T, flags=SYN)]
     for records in (refused, refused[::-1]):
-        assert pair_records(records) == []
+        [f] = pair_records(records)
+        assert (f.src, f.state) == (C, "refused")
     # ... but both halves of a completed connection carry SYN and ACK: then the ports. No
     # well-known port: the half from an ephemeral port is the client's.
     done = FIN | SYN | PSH | ACK
@@ -569,14 +591,20 @@ def test_pairing_merges_halves_and_orients():
     assert (f.src, f.sport) == (C, 50000)
 
 
-def test_refused_netflow_connections_are_left_out(caplog):
+def test_refused_netflow_connections_are_told_apart(caplog):
     caplog.set_level(logging.INFO, logger="threatbridge")
     scan = [r for port in range(1000, 1050)
             for r in (rec(C, 50000, S, port, T, T, flags=SYN), rec(S, port, C, 50000, T, T, flags=RST | ACK))]
     done = FIN | SYN | PSH | ACK
     kept = [rec(C, 50001, S, 445, T, T + 1, flags=done), rec(S, 445, C, 50001, T, T + 1, flags=done)]
-    assert [(f.src, f.dport) for f in pair_records(scan + kept)] == [(C, 445)]
-    assert "50 refused connection(s) left out" in caplog.text
+    flows = pair_records(scan + kept)
+    assert [(f.src, f.dport) for f in flows if not f.state] == [(C, 445)]
+    assert [(f.src, f.dport, f.state) for f in flows if f.state] == [(C, p, "refused") for p in range(1000, 1050)]
+    assert "50 refused connection(s) kept off the map" in caplog.text
+    # A firewall denied it, unless another record says it got through.
+    denied, passed = rec(C, 50002, S, 3389, T, T)._replace(denied=True, back=0), rec(C, 50002, S, 3389, T + 1, T + 2)
+    assert [(f.src, f.state) for f in pair_records([denied])] == [(C, "denied")]
+    assert [(f.src, f.state) for f in pair_records([denied, passed])] == [(C, "")]
 
 
 def test_pairing_rejoins_exporter_splits_but_not_idle_gaps():

@@ -10,14 +10,15 @@ import threading
 
 from . import beacons
 from .filters import in_network
-from .model import Flow
+from .model import STATES, Flow
 from .progress import QUIET, counted
 
-VERSION = "11"  # changes when flows are read or scored differently, so older stores are rebuilt
+VERSION = "12"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
 CREATE TABLE flow (src TEXT, dst TEXT, sport INTEGER, dport INTEGER, proto TEXT,
                    start_ts REAL, end_ts REAL, packets INTEGER, bytes INTEGER, source TEXT,
-                   service TEXT);
+                   service TEXT, state TEXT, bytes_sent INTEGER, bytes_received INTEGER);
+CREATE TABLE carries (service TEXT, name TEXT);   -- each protocol a flow's service lists
 CREATE TABLE dns (name TEXT, ip TEXT, first_ts REAL, last_ts REAL);
 CREATE TABLE beacon (src TEXT, dst TEXT, dport INTEGER, proto TEXT, connections INTEGER, first_ts REAL,
                      last_ts REAL, interval REAL, jitter REAL, size_jitter REAL, score REAL);
@@ -28,13 +29,15 @@ CREATE TABLE evidence (path TEXT, size INTEGER, mtime_ns INTEGER);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 _INDEXES = """
-CREATE INDEX flow_pair ON flow (src, dst, start_ts);
+CREATE INDEX flow_pair ON flow (src, dst, start_ts, state);
+CREATE INDEX flow_stopped ON flow (state) WHERE state <> '';
 """
 _BEACON_INDEX = "CREATE INDEX beacon_group ON beacon (src, dst, dport, proto);"
-_TABLES = {"flow", "dns", "beacon", "lease", "logon", "evidence", "meta"}
+_TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "meta"}
 _FAR = 1e18  # seconds
 _DROP = "".join(f"DROP TABLE IF EXISTS {t};" for t in sorted(_TABLES))
-_COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service"
+_COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service, " \
+    "f.state, f.bytes_sent, f.bytes_received"
 # Destination ports and protocols per peer, for flows between a host and its peers (one JSON
 # array parameter).
 _DETAILS = ("SELECT f.{peer}, f.dport, f.proto, f.service, count(*) FROM flow AS f WHERE f.{host} = ? "
@@ -60,10 +63,11 @@ _EDGE_ACCOUNTS = ("SELECT DISTINCT l.account FROM json_each(?) AS j CROSS JOIN f
 
 
 def _where(where):
-    """(SQL, parameters) of a filter on the flows (columns as "f.<name>"); None: every flow.
+    """(SQL, parameters) of a filter on the flows (columns as "f.<name>"); None: every flow
+    that wasn't stopped (model.STATES).
     The SQL is filters.to_sql's (and backends.CaseBackend._where's): column names and
     placeholders only, every value a bound parameter, so putting it in a query is safe."""
-    return where or ("1", [])
+    return where or ("f.state = ''", [])
 
 
 def _intervals(intervals):
@@ -78,7 +82,7 @@ def _ports_and_protocols(rows):
     for dport, proto, service, n in rows:
         if proto in ("tcp", "udp"):
             ports[dport] = ports.get(dport, 0) + n
-        protocols.add(service)
+        protocols.update(service.split(","))
     return ports, sorted(protocols)
 
 
@@ -119,9 +123,13 @@ class FlowStore:
         db.execute("PRAGMA synchronous=OFF")
         db.executescript(_DROP + _SCHEMA)
         with db, progress.stage("Saving the flows", len(flows)) as stage:
-            db.executemany("INSERT INTO flow VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            db.executemany("INSERT INTO flow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ((f.src, f.dst, f.sport, f.dport, f.proto, f.start, f.end, f.packets,
-                             f.bytes, f.source, f.service) for f in counted(flows, stage)))
+                             f.bytes, f.source, f.service, f.state, f.bytes_sent, f.bytes_received)
+                            for f in counted(flows, stage)))
+            db.executemany("INSERT INTO carries VALUES (?,?)",
+                           [(service, name) for (service,) in db.execute("SELECT DISTINCT service FROM flow").fetchall()
+                            for name in service.split(",")])
             db.executemany("INSERT INTO dns VALUES (?,?,?,?)",
                            ((name, ip, t[0], t[1]) for name, seen in dns.items()
                             for ip, t in seen.items()))
@@ -132,7 +140,7 @@ class FlowStore:
         with progress.stage("Indexing the flows"):
             db.executescript(_INDEXES)
         with db, progress.stage("Scoring beacons", len(flows)) as stage:
-            rows = db.execute("SELECT src, dst, dport, proto, start_ts, bytes FROM flow "
+            rows = db.execute("SELECT src, dst, dport, proto, start_ts, bytes FROM flow WHERE state = '' "
                               "ORDER BY src, dst, dport, proto, start_ts")
             db.executemany("INSERT INTO beacon VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                            ((src, dst, dport, proto, n, first, last, s["interval"], s["jitter"], s["size_jitter"],
@@ -185,9 +193,10 @@ class FlowStore:
         return self._db().execute(query, (seconds, max(lo, -_FAR), min(hi, _FAR), *params, limit)).fetchall()
 
     def flows_between(self, src, dst, lo, hi):
-        """(start, sport, dport, proto) of every flow src -> dst that started in [lo, hi]."""
+        """(start, sport, dport, proto) of every flow src -> dst that started in [lo, hi] and
+        wasn't stopped."""
         return self._db().execute("SELECT start_ts, sport, dport, proto FROM flow WHERE src = ? AND dst = ? "
-                                  "AND start_ts BETWEEN ? AND ?", (src, dst, lo, hi)).fetchall()
+                                  "AND start_ts BETWEEN ? AND ? AND state = ''", (src, dst, lo, hi)).fetchall()
 
     def logons(self, src, dst, lo, hi):
         """The logon labels (logons.match) of the flows src -> dst that started in [lo, hi]:
@@ -215,8 +224,13 @@ class FlowStore:
         return out
 
     def stats(self):
-        """(flow count, earliest start, latest end)."""
-        return self._db().execute("SELECT count(*), min(start_ts), max(end_ts) FROM flow").fetchone()
+        """(flow count, earliest start, latest end) of the flows that weren't stopped."""
+        return self._db().execute("SELECT count(*), min(start_ts), max(end_ts) FROM flow WHERE state = ''").fetchone()
+
+    def stopped(self):
+        """{state: how many flows} for each of model.STATES."""
+        found = dict(self._db().execute("SELECT state, count(*) FROM flow WHERE state <> '' GROUP BY state"))
+        return {state: found.get(state, 0) for state in STATES}
 
     def details(self, host, direction, peers, lo, hi, where=None):
         """{peer: ({dport: count} of TCP/UDP flows, sorted protocols)} for flows into ("in")
@@ -273,16 +287,20 @@ class FlowStore:
     def protocols(self, lo, hi, where=None):
         """{protocol: how many flows carry it} of the flows that started within [lo, hi]."""
         sql, params = _where(where)
-        return dict(self._db().execute(
-            f"SELECT f.service, count(*) FROM flow AS f WHERE f.start_ts BETWEEN ? AND ? AND ({sql}) "  # nosec B608 (_where)
-            "GROUP BY f.service", (max(lo, -_FAR), min(hi, _FAR), *params)))
+        out = {}
+        for service, n in self._db().execute(
+                f"SELECT f.service, count(*) FROM flow AS f WHERE f.start_ts BETWEEN ? AND ? AND ({sql}) "  # nosec B608 (_where)
+                "GROUP BY f.service", (max(lo, -_FAR), min(hi, _FAR), *params)):
+            for name in service.split(","):
+                out[name] = out.get(name, 0) + n
+        return out
 
     def find(self, src, dst, start, sport, dport, proto):
-        """[(row id, start)] of the flows a mark names: `start` as flow lists show it, to the
+        """[(row id, start)] of the flows a mark names, unless they were stopped: `start` as flow lists show it, to the
         millisecond (rounded down)."""
         return self._db().execute(
             "SELECT rowid, start_ts FROM flow WHERE src = ? AND dst = ? AND start_ts >= ? AND start_ts < ? "
-            "AND sport = ? AND dport = ? AND proto = ?",
+            "AND sport = ? AND dport = ? AND proto = ? AND state = ''",
             (src, dst, start - 1e-6, start + 0.001, sport, dport, proto)).fetchall()
 
     def flow_at(self, src, dst, start, where=None):

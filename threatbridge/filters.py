@@ -10,14 +10,16 @@ matches() evaluates in Python, to_sql() translates for the case store and to_es(
 Elasticsearch, so the three agree.
 
 A flow here is a mapping with "src", "dst", "sport", "dport", "proto" ("tcp", "udp", "icmp"
-or a number), "start" (epoch seconds), "duration" (seconds), "packets", "bytes" and
-"protocols" (service names, protocols.py), and optionally "beacon" (whether its group is a
-beacon); any but src, dst, start and protocols may be None, and a comparison on a missing value
+or a number), "start" (epoch seconds), "duration" (seconds), "packets", "bytes", "bytes_sent",
+"bytes_received" and "protocols" (service names, protocols.py), and optionally "state"
+(model.STATES) and "beacon" (whether its group is a beacon); any but src, dst, start and protocols may be None, and a comparison on a missing value
 is false.
 
-Two words stand for a setting's test (FLAGS): "long" (duration at least TB_LONG_CONNECTION)
+Some words stand for a test of their own (FLAGS). Two go by a setting: "long" (duration at least TB_LONG_CONNECTION)
 and "beacon" (its group's beacon score, beacons.py, is at least TB_BEACON_SCORE over at least
-TB_BEACON_MIN flows). The settings come in as `flags` (flag_limits()).
+TB_BEACON_MIN flows). The settings come in as `flags` (flag_limits()). "refused" and "denied"
+test for connections that never got through, which a query leaves out unless its filter names
+them (shows()).
 """
 import ipaddress
 import re
@@ -26,7 +28,8 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from . import protocols
-from .query import ValidationError, parse_time, parse_window
+from .model import STATES
+from .query import ValidationError, bytes_each_way, parse_time, parse_window, refused_records
 
 MAX_LENGTH = 500      # characters in one expression
 MAX_FILTERS = 20      # expressions applied at once
@@ -35,7 +38,7 @@ MAX_DEPTH = 50        # nested parentheses and NOTs
 # Each field and the kind of value it takes (D17); port and host test either end (_EITHER).
 KINDS = {"sport": "port", "dport": "port", "port": "port", "src": "address", "dst": "address",
          "host": "address", "proto": "transport", "packets": "count", "bytes": "count",
-         "duration": "seconds", "time": "time"}
+         "bytes_sent": "count", "bytes_received": "count", "duration": "seconds", "time": "time"}
 FIELDS = tuple(KINDS)
 KIND_TEXT = {"port": "a whole number, 0 to 65535", "count": "a whole number",
              "seconds": "a number of seconds, up to 9 decimals",
@@ -45,7 +48,9 @@ KIND_TEXT = {"port": "a whole number, 0 to 65535", "count": "a whole number",
 _EITHER = {"port": ("sport", "dport"), "host": ("src", "dst")}
 FLAGS = {"beacon": "its source, destination, port and protocol are a beacon (TB_BEACON_SCORE, TB_BEACON_MIN); "
                    "post-mortem cases only",
-         "long": "it lasted at least TB_LONG_CONNECTION"}
+         "long": "it lasted at least TB_LONG_CONNECTION",
+         "refused": "its other end refused it; left out unless the filter says refused",
+         "denied": "a firewall or router denied it, by its NetFlow records; left out unless the filter says denied"}
 _COMPARISONS = ("==", "!=", "<", ">", "<=", ">=")
 _EQUALITY = ("==", "!=")
 _AND, _OR, _NOT = ("AND", "&&"), ("OR", "||"), ("NOT", "!")
@@ -69,7 +74,7 @@ disjunction = conjunction , { ( "OR" | "||" ) , conjunction } ;
 conjunction = negation , { ( "AND" | "&&" ) , negation } ;
 negation    = ( "NOT" | "!" ) , negation | term ;
 term        = "(" , disjunction , ")" | comparison | flag | protocol ;
-flag        = "beacon" | "long" ;
+flag        = "beacon" | "long" | "refused" | "denied" ;
 comparison  = field , [ "==" | "!=" | "<" | ">" | "<=" | ">=" ] , value ;   (* none: == *)
 value       = number | number , "-" , number | address | transport | time ;
 protocol    = a name in "protocols", or another Zeek service in capitals ;
@@ -391,6 +396,16 @@ def combine(texts):
     return Filter(" AND ".join(f"({f.text})" for f in found), ("and", [f.core for f in found]))
 
 
+def shows(core):
+    """Which connections that never got through (model.STATES) a filter asks to see: those it
+    names, even to leave them out."""
+    if core[0] in ("and", "or"):
+        return {state for c in core[1] for state in shows(c)}
+    if core[0] == "not":
+        return shows(core[1])
+    return {core[1]} & set(STATES) if core[0] == "flag" else set()
+
+
 # ---- testing a flow -------------------------------------------------------------------------
 
 @lru_cache(maxsize=65536)
@@ -425,6 +440,8 @@ def matches(core, flow, flags=None):
     if kind == "flag":
         if core[1] == "beacon":
             return bool(flow.get("beacon"))
+        if core[1] in STATES:
+            return flow.get("state") == core[1]
         return flow.get("duration") is not None and flow["duration"] >= (flags or _DEFAULT_FLAGS)["long"]
     if kind == "service":
         return any(p in core[2] for p in flow["protocols"])
@@ -459,7 +476,7 @@ def _network(text):
 def to_sql(core, prefix="", flags=None):
     """(SQL condition, parameters) on the flow table's columns, each prefixed with `prefix`
     (e.g. "f."): a branch per kind of node, as in matches(). It needs ip_in_net (in_network)
-    registered on the connection, and for "beacon" the case store's beacon table. `flags`:
+    registered on the connection, and the case store's tables carries and beacon. `flags`:
     flag_limits()."""
     kind = core[0]
     if kind in ("and", "or"):
@@ -471,6 +488,8 @@ def to_sql(core, prefix="", flags=None):
         return f"NOT ({sql})", params
     if kind == "flag":
         limits = flags or _DEFAULT_FLAGS
+        if core[1] in STATES:
+            return f"{prefix}state = ?", [core[1]]
         if core[1] == "long":
             return f"({prefix}end_ts - {prefix}start_ts) >= ?", [limits["long"]]
         # Column names and placeholders only (prefix comes from the code); the values are bound.
@@ -478,7 +497,8 @@ def to_sql(core, prefix="", flags=None):
                 f"AND b.dport = {prefix}dport AND b.proto = {prefix}proto AND b.score >= ? AND b.connections >= ?)",
                 [limits["beacon_score"], limits["beacon_min"]])
     if kind == "service":
-        return (f"coalesce({prefix}service IN ({', '.join('?' * len(core[2]))}), 0)", list(core[2]))
+        return (f"{prefix}service IN (SELECT c.service FROM carries AS c "  # nosec B608 (placeholders only)
+                f"WHERE c.name IN ({', '.join('?' * len(core[2]))}))", list(core[2]))
     if kind == "proto":
         return f"coalesce({prefix}proto = ?, 0)", [core[1]]
     if kind == "net":
@@ -561,6 +581,12 @@ def to_es(core, cfg):
     if kind == "flag":
         if core[1] == "beacon":
             raise FilterError("beacon needs a case's beacon scores; Security Onion data has none")
+        if core[1] == "denied":
+            raise FilterError("denied needs a firewall's or router's NetFlow; Security Onion data has none")
+        if core[1] == "refused":
+            if not cfg.f_conn_state:
+                raise FilterError("refused needs TB_FIELD_CONN_STATE")
+            return refused_records(cfg)
         return {"range": {cfg.f_duration: {"gte": parse_window(cfg.long_connection).total_seconds()}}}
     if kind == "service":
         return _service(cfg, core[2])
@@ -573,8 +599,13 @@ def to_es(core, cfg):
         fields = cfg.f_packets if field == "packets" else cfg.f_bytes
         return {"script": {"script": {"source": _SUM_SCRIPT, "lang": "painless", "params": {
             "fields": list(fields), "lo": lo, "lo_open": lo_open, "hi": hi, "hi_open": hi_open}}}}
-    name = {"sport": cfg.f_sport, "dport": cfg.f_dport, "duration": cfg.f_duration,
-            "time": cfg.f_ts}[field]
+    if field in ("bytes_sent", "bytes_received"):
+        name = bytes_each_way(cfg)[field == "bytes_received"]
+        if name is None:
+            raise FilterError(f"{field} needs two fields in TB_FIELD_BYTES: the client's, then the server's")
+    else:
+        name = {"sport": cfg.f_sport, "dport": cfg.f_dport, "duration": cfg.f_duration,
+                "time": cfg.f_ts}[field]
     bounds = {}
     if lo is not None:
         bounds["gt" if lo_open else "gte"] = lo

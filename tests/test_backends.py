@@ -197,7 +197,7 @@ def test_elastic_flows_read_fields_and_stop_at_the_result_window():
     assert res["total"] == 7
     assert res["flows"][0] == {"start": "2024-05-01T12:00:00.123Z", "duration": 1.5, "sport": 50000,
                                "dport": 445, "proto": "tcp", "packets": 7, "bytes": 300,
-                               "protocols": ["smb", "ntlm"]}
+                               "bytes_sent": 300, "bytes_received": None, "protocols": ["smb", "ntlm"], "state": None}
     assert res["flows"][1]["packets"] is None and res["flows"][1]["sport"] is None
     assert [f["protocols"] for f in res["flows"][1:]] == [["unknown"], ["icmp"]]    # none named
     assert res["flows"][1]["duration"] is None                      # not a number: left out
@@ -214,7 +214,12 @@ def test_elastic_flows_read_the_configured_fields():
                          total=1)
     assert be.flows("10.0.0.1", "10.0.0.2", T0, T0, 0, 50)["flows"] == [
         {"start": "2024-05-01T12:00:00.000Z", "duration": 0.25, "sport": 53000, "dport": 53,
-         "proto": "udp", "packets": 2, "bytes": 160, "protocols": ["dns"]}]
+         "proto": "udp", "packets": 2, "bytes": 160, "bytes_sent": 70, "bytes_received": 90, "protocols": ["dns"],
+         "state": None}]
+    # One field for both directions: no telling which way.
+    be.cfg.f_bytes = ["b1"]
+    [f] = be.flows("10.0.0.1", "10.0.0.2", T0, T0, 0, 50)["flows"]
+    assert (f["bytes"], f["bytes_sent"], f["bytes_received"]) == (70, None, None)
     # TB_FIELD_SERVICE= (empty): not asked for, so unknown.
     be.cfg.f_service = ""
     assert be.flows("10.0.0.1", "10.0.0.2", T0, T0, 0, 50)["flows"][0]["protocols"] == ["unknown"]

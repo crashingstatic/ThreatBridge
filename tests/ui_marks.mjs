@@ -211,12 +211,13 @@ try {
   assert.equal(await readFile(await hostsFile.path(), "utf8"),
                `ip,time,note,marked,count\r\n${B},,"'=1+1, ""x""",direct,1\r\n`);
   const flowLines = (await readFile(await flowsFile.path(), "utf8")).trim().split("\r\n");
-  assert.equal(flowLines[0], "start,end,src,sport,dst,dport,proto,protocols,packets,bytes,community_id,accounts,status");
+  assert.equal(flowLines[0], "start,end,src,sport,dst,dport,proto,protocols,packets,bytes,bytes_sent,bytes_received," +
+               "community_id,accounts,status");
   const flowRows = flowLines.slice(1).map((l) => l.split(","));
-  assert.deepEqual(flowRows.map((c) => [c[2], c[4], c[7], c[11], c[12]]).sort(), [
+  assert.deepEqual(flowRows.map((c) => [c[2], c[4], c[7], c[13], c[14]]).sort(), [
     [E, A, "ssl", "", "suspect"], [A, X, "smb", "", "suspect"], [X, B, "rdp", "", "suspect"],
     [B, F, "ssh", "", "suspect"]]);                                   // no Windows events for these hosts
-  assert.ok(flowRows.every((c) => /^1:[A-Za-z0-9+/]{27}=$/.test(c[10])), "each flow's Community ID");
+  assert.ok(flowRows.every((c) => /^1:[A-Za-z0-9+/]{27}=$/.test(c[12])), "each flow's Community ID");
   await waitStatus(/^Exported 1 marked host\(s\) and 4 marked or suspect flow\(s\)$/);
   // The server gives only so many flows: the status says when they aren't all.
   const cutShort = async (route) => {
