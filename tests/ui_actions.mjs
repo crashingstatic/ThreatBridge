@@ -277,7 +277,7 @@ try {
   await accepting(page, /^Add 203\.0\.113\.66 to the shared exclude list\?/,
                   () => menu(node("203.0.113.66"), "Add to shared exclude list"));
   await page.waitForSelector("#exclude-list li >> text=203.0.113.66");
-  assert.equal(await status(), "Excluded 203.0.113.66 for everyone; re-expand hosts to apply CIDRs");
+  await waitStatus(/^Excluded 203\.0\.113\.66 for everyone: 203\.0\.113\.66 left the map$/);
   assert.ok(!(await ids()).includes("203.0.113.66"));
   answer((d) => { excludeAsked = d.message(); return d.dismiss(); });
   await page.click("#exclude-list li:has-text('203.0.113.66') button");
@@ -382,14 +382,14 @@ try {
   await page.unroute("**/api/paths?*");
   assert.equal(await page.textContent("#path-list li.pair span"), "10.0.2.1 → 10.0.2.2: first 10 paths");
   assert.ok(await attackDrawn());
-  // A CIDR applies to the attack paths at once, and to the map from the next expansion.
+  // A CIDR applies to the attack paths and to the map at once; the IOC host stays.
   await exclude(page, "10.0.2.0/24");
-  await waitStatus(/^Excluded 10\.0\.2\.0\/24 for everyone; re-expand hosts to apply CIDRs$/);
+  await waitStatus(/^Excluded 10\.0\.2\.0\/24 for everyone: (10\.0\.2\.\d+(, | and )){5}8 more left the map$/);
   await page.waitForSelector("#path-list li.hint >> text=No time-consistent path between the marked hosts.");
-  assert.ok((await ids()).includes("10.0.2.10"), "still on the map");
+  assert.deepEqual(await ids(), ["10.0.2.1"]);
   await clickMap(page);
   await waitStatus(/^10\.0\.2\.1: the filters or the exclude list hide the 12 host\(s\) it connected to, 2024-05-01T11:40:00\.000Z → 2024-05-02T11:40:00\.000Z$/);
-  assert.ok(!(await ids()).includes("10.0.2.10"), "gone once expanded again");
+  assert.deepEqual(await ids(), ["10.0.2.1"], "gone still");
   await unexclude(page, "10.0.2.0/24");
   await page.waitForSelector("#path-list li.pair button");
   await page.click("#path-list li.pair button");
@@ -1492,6 +1492,140 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("#filter-list li").length === 0);
   assert.equal(await page.evaluate(() => document.activeElement.id), "filter");
   await settled();
+
+  const post = (path, method, data) => page.request[method](`${BASE}/api/${path}`, { headers: { "X-ThreatBridge": "1" }, data });
+  {
+    // An exclude reaches every analyst's map, whoever made it (D55): the host goes, with the hosts that were there only
+    // for it, and nothing else moves. A filter changed later doesn't bring it back.
+    await map("10.0.0.9", "in");
+    await expandByDoubleClick("10.0.0.5", /^10\.0\.0\.5: showing /);
+    await menu(node("10.0.0.5"), "Expand outbound");
+    await waitStatus(/^10\.0\.0\.5: showing /);
+    await settled();
+    const there = await ids(), beside = there.filter((ip) => !["10.0.0.5", "10.0.0.9"].includes(ip));
+    assert.ok(there.includes("203.0.113.66") && there.includes("10.0.0.20"), String(there));
+    const seat = () => cyEval(() => { const cy = window.threatbridge.cy; return [cy.getElementById("10.0.0.9").position(), cy.zoom(), cy.pan()]; });
+    const stood = await seat(), alone = beside.filter((ip) => ip !== "10.0.0.77" && ip !== "10.0.0.20");
+    await post("excludes", "post", { entry: "10.0.0.4/31" });
+    await waitStatus(/^The exclude list changed: 10\.0\.0\.5 left the map$/);
+    assert.deepEqual(await seat(), stood);
+    await page.waitForSelector("#exclude-list li >> text=10.0.0.4/31");
+    const without = await ids();
+    assert.ok(!without.includes("10.0.0.5") && without.includes("10.0.0.9"), String(without));
+    for (const ip of alone) assert.ok(!without.includes(ip), `${ip} was there only for 10.0.0.5`);
+    await page.fill("#filter", "NOT DNS");
+    await page.press("#filter", "Enter");
+    await waitStatus(/^Re-ran \d of \d queries with 1 filter\(s\): .*\. Left out: 10\.0\.0\.5 is on the exclude list(, and \d more)?$/);
+    assert.ok(!(await ids()).includes("10.0.0.5"));
+    // Nor does a saved map, or the working map after a reload.
+    const [asFile] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
+    const saved = JSON.parse(await readFile(await asFile.path(), "utf8"));
+    saved.nodes.push({ id: "10.0.0.5", position: { x: 30, y: 30 } });
+    await openFile(page, "before.json", saved);
+    await waitStatus(/^Opened before\.json: .*\. On the exclude list, and left out: 10\.0\.0\.5$/);
+    assert.ok(!(await ids()).includes("10.0.0.5"));
+    // Nor does an answer that was on its way when the list changed.
+    await post("excludes", "delete", { entry: "10.0.0.4/31" });
+    await page.waitForSelector("#exclude-list li", { state: "detached" });
+    let release = null;
+    const answered = new Promise((there) => page.route("**/api/neighbors?*", async (route) => {
+      const r = await route.fetch();
+      await new Promise((go) => { release = go; there(); });
+      await route.fulfill({ response: r });
+    }, { times: 1 }));
+    await page.fill("#ip", "10.0.0.9");
+    await clickMap(page);
+    await answered;
+    await post("excludes", "post", { entry: "10.0.0.4/31" });
+    await page.waitForSelector("#exclude-list li >> text=10.0.0.4/31");
+    release();
+    await waitStatus(/^On the exclude list, and left out: 10\.0\.0\.5$/);
+    assert.ok((await ids()).includes("10.0.0.9") && !(await ids()).includes("10.0.0.5"));
+    // Off the list again, by someone else: the list says so, and the next query has it.
+    await post("excludes", "delete", { entry: "10.0.0.4/31" });
+    await page.waitForSelector("#exclude-list li", { state: "detached" });
+    await map("10.0.0.9", "in");
+    assert.ok((await ids()).includes("10.0.0.5"));
+  }
+
+  {
+    // A server that stops answering, or a login that has expired, is said over the map until it is well again.
+    const away = await ctx.newPage();
+    await away.addInitScript(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => { window.patience = ms; return timeout(ms / 20); };
+    });
+    await away.route("**/api/config", async (route) => {
+      const r = await route.fetch();
+      await route.fulfill({ response: r, json: Object.assign(await r.json(), { marks_poll: 0.3 }) });
+    });
+    await away.goto(BASE);
+    await away.waitForFunction(() => window.patience === 10000);
+    const lost = away.locator("#lost");
+    assert.ok(await lost.isHidden());
+    let now = null, polls = 0;
+    await away.route("**/api/compromised", (route) => { polls += 1; return now(route); });
+    const LOST = /^No answer from the server\. Marks and excludes are as of \d\d:\d\d:\d\d UTC\.$/;
+    const says = (re) => away.waitForFunction((t) => { const b = document.getElementById("lost"); return !b.hidden && new RegExp(t).test(b.textContent); }, re.source);
+    const well = () => lost.waitFor({ state: "hidden" });
+    now = (route) => route.abort();
+    await says(LOST);
+    now = (route) => route.continue();
+    await well();
+    now = (route) => route.fulfill({ status: 401, json: { error: "login needed" } });
+    polls = 0;
+    await says(/^Login expired\. Marks and excludes are as of /);
+    assert.ok(polls <= 2, `told at once, not after ${polls} checks`);
+    now = (route) => route.continue();
+    await well();
+    now = (route) => route.fulfill({ status: 500, json: { error: "x" } });
+    await says(/^The server answers with an error \(HTTP 500\)\. Marks /);
+    now = (route) => route.continue();
+    await well();
+    // A check asked before this analyst's own change, and answered after it, doesn't undo the change on the map.
+    let late = null;
+    const asked = new Promise((there) => {
+      now = async (route) => {
+        const r = await route.fetch();
+        await new Promise((go) => { late = go; there(); });
+        now = () => {};                               // and no later one puts it right
+        await route.fulfill({ response: r });
+      };
+    });
+    await asked;
+    await away.fill("#exclude-input", "192.0.2.44");
+    await accepting(away, /^Add 192\.0\.2\.44 to the shared exclude list\?/, () => away.press("#exclude-input", "Enter"));
+    await away.waitForSelector("#exclude-list li >> text=192.0.2.44");
+    await away.fill("#compromised-ip", "10.0.1.8");
+    const marked = away.waitForResponse((r) => r.url().endsWith("/api/compromised") && r.request().method() === "POST");
+    const before = now;
+    now = (route) => (route.request().method() === "GET" ? before(route) : route.continue());
+    await away.click("#compromised-form button");
+    await marked;
+    await away.waitForSelector("#compromised-list li >> text=10.0.1.8");
+    late();
+    await away.waitForTimeout(200);
+    assert.equal(await away.locator("#compromised-list li >> text=10.0.1.8").count(), 1);
+    now = (route) => route.continue();
+    await post("excludes", "delete", { entry: "192.0.2.44" });
+    await post("compromised", "delete", { ip: "10.0.1.8" });
+    await away.waitForSelector("#compromised-list li", { state: "detached" });
+    const well2 = new Date(Date.now() - 1500).toISOString().slice(11, 19);
+    now = () => {};                                   // no answer at all: one request waits, not one more every time
+    polls = 0;
+    await away.waitForTimeout(450);
+    assert.equal(polls, 1);
+    await says(LOST);
+    const since = (await lost.textContent()).match(/\d\d:\d\d:\d\d/)[0];
+    assert.ok(since >= well2 || since < "00:01", `${since}: the last answer, not before ${well2}`);
+    // What changed meanwhile is there once it answers.
+    await post("compromised", "post", { ip: "10.0.1.9" });
+    now = (route) => route.continue();
+    await well();
+    await away.waitForSelector("#compromised-list li >> text=10.0.1.9");
+    await post("compromised", "delete", { ip: "10.0.1.9" });
+    await away.close();
+  }
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("UI actions test passed");

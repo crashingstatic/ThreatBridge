@@ -48,7 +48,9 @@ export async function launch({ context = {}, expected = null, base = null } = {}
   questions.set(ctx, asked);
   ctx.on("dialog", (d) => {
     const fn = answers.shift();
-    if (fn) return Promise.resolve(fn(d)).catch(() => {});
+    if (fn) {                                              // one that fails would leave the question open for good
+      return Promise.resolve().then(() => fn(d)).catch((e) => { errors.push(`the answer failed: ${e}`); return d.dismiss().catch(() => {}); });
+    }
     if (asked.agree && asked.agree.question.test(d.message())) {
       asked.agree.times += 1;
       return d.accept().catch(() => {});
@@ -125,6 +127,14 @@ export const exclude = async (page, entry) => {
 export const unexclude = (page, entry) => accepting(
   page, new RegExp(`^Remove ${literal(entry)} from the shared exclude list, for every analyst\\?$`),
   () => page.click(`#exclude-list li:has-text('${entry}') button`));
+
+// Take every shared mark away.
+export async function clearMarks(page, base) {
+  const { version } = await (await page.request.get(`${base}/api/compromised`)).json();
+  const r = await page.request.put(`${base}/api/compromised`, {
+    headers: { "X-ThreatBridge": "1" }, data: { hosts: [], flows: [], version } });
+  assert.ok(r.ok(), await r.text());
+}
 
 // Open a map file. Over a map worked on, that asks before discarding it (D32).
 export async function openFile(page, name, content, { asks = true } = {}) {

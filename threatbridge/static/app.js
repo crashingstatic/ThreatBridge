@@ -297,11 +297,13 @@
   // Writes to a shared list go one at a time, in the order made, so each answer includes the
   // writes before it (the server may run two at once and answer them in either order).
   const writing = {};   // url -> the last write to it
+  let writes = 0;       // how many were made
   function write(url, method, body) {
+    writes += 1;
     const payload = JSON.stringify(body);
     const sent = (writing[url] || Promise.resolve()).then(() =>
       getJSON(url, { method, headers: WRITE_HEADERS, body: payload }));
-    writing[url] = sent.catch(() => {});
+    writing[url] = sent.catch(() => {}).finally(() => { writes += 1; });
     return sent;
   }
 
@@ -894,10 +896,14 @@
     return (await getJSON("/api/machines", { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) })).hosts;
   }
 
+  // Also takes away what the exclude list covers. Those hosts.
   async function refreshMachines(theirs) {
     const asked = ++machinesAsked;
     const found = await machinesOf(hosts().map((n) => ({ ip: n.id(), time: n.data("anchor") || null })));
-    if (asked !== machinesAsked) return;          // the map changed meanwhile: a newer answer comes
+    if (asked !== machinesAsked) return [];       // the map changed meanwhile: a newer answer comes
+    // Drawn by an answer that was on its way when the exclude list changed.
+    const gone = drop(new Set(found.filter((h) => h.excluded).map((h) => h.ip)), theirs);
+    if (gone.length) setStatus(`On the exclude list, and left out: ${some(gone)}`);
     const whole = allInView();
     cy.batch(() => {
       for (const h of found) {
@@ -909,6 +915,7 @@
     });
     if (whole && !theirs && !allInView()) fitView();         // longer labels at the edge
     if (detailsFor) refreshDetails(detailsFor);
+    return gone;
   }
 
   // A host of the map. `first` to `last` (or only `first`): when what is being drawn reaches it.
@@ -1232,6 +1239,8 @@
     const get = (path, fields) => (path === "/api/resolve" ? resolve(`${path}?${params(fields)}`)
       : ask(path, params(fields), null, next.controller, as));
     const answers = new Map();
+    // Of the hosts asked about by name, those on the exclude list by now: they don't come back.
+    const off = excludedOf(next.queries.filter((q) => q.op !== "root").flatMap(hostsAsked)).catch(() => new Set());
     try {
       for (let q; (q = next.queries.find((x) => !answers.has(x)));) {
         answers.set(q, await answerTo(q, get).catch((err) => {
@@ -1240,6 +1249,8 @@
         }));
         if (coming !== next) throw new Error("No longer wanted");
       }
+      next.off = await off;
+      if (coming !== next) throw new Error("No longer wanted");
       return answers;
     } catch (err) {
       throw Object.assign(err, { late: coming !== next });
@@ -1247,6 +1258,8 @@
       if (coming === next) coming = null;
     }
   }
+
+  const hostsAsked = (q) => [q.ip, q.id, q.source, q.target].filter(isText);
 
   // Take the map shown away, for another one. What it was still waiting for is given up.
   function clearMap() {
@@ -1318,7 +1331,7 @@
     if (coming && coming.again) return coming.again(wanted);
     const plural = (n) => `${n} quer${n === 1 ? "y" : "ies"}`, asked = queries.filter((q) => q.op !== "remove").length;
     setStatus(`Re-running ${plural(asked)} with ${wanted.length} filter(s)…`);
-    const answers = await prepare({ queries, filters: wanted }, localMap && marks);
+    const next = { queries, filters: wanted }, answers = await prepare(next, localMap && marks);
     const keep = hosts().filter((n) => compromised.has(n.id())).map((n) => [n.id(), contacts(n)]);
     const places = new Map(hosts().filter(isPlaced).map((n) => [n.id(), Object.assign({}, n.position())]));
     const pinned = new Set(hosts().filter(isPinned).map((n) => n.id())), groups = groupSeats();
@@ -1328,8 +1341,10 @@
     renderFilters();
     const refused = [];
     for (const q of queries) {
-      const r = answers.get(q);
-      if (r instanceof Error) refused.push(r.message); else draw(q, r);
+      const r = answers.get(q), excluded = q.op !== "root" && hostsAsked(q).find((ip) => next.off.has(ip));
+      if (excluded) { if (q.op !== "remove") refused.push(`${excluded} is on the exclude list`); }
+      else if (r instanceof Error) refused.push(r.message);
+      else draw(q, r);
     }
     for (const [ip, [first, last]] of keep) if (cy.getElementById(ip).empty()) addNode(ip, first || null, {}, last);
     if (filters.length) {
@@ -2217,7 +2232,11 @@
     return parts.join(" · ");
   }
 
+  let excludeList = null;        // as the server last gave it
+  const covered = (r) => JSON.stringify([r.entries, r.resolved && Object.entries(r.resolved).map(([name, x]) => [name, x.capture, x.dns])]);
+
   function renderExcludes(r) {
+    excludeList = r;
     count("excludes", r.entries.length);
     const items = r.entries.map((entry) => {
       const resolved = (r.resolved || {})[entry];
@@ -2226,34 +2245,62 @@
     keepFocus($("exclude-list"), () => $("exclude-list").replaceChildren(...items));
   }
 
-  // Excluded for everyone: the hosts it stands for leave the map, and the paths are found again.
+  // Which of these addresses the exclude list covers. The server says: an entry may be a network or a name.
+  async function excludedOf(ips) {
+    if (!ips.length || (excludeList && !excludeList.entries.length)) return new Set();
+    const found = await machinesOf([...new Set(ips)].map((ip) => ({ ip, time: null })));
+    return new Set(found.filter((h) => h.excluded).map((h) => h.ip));
+  }
+
+  // The hosts on the exclude list go from the map, and with them those left with no connection. The map's IOC
+  // host stays, as do marked hosts left alone. The hosts that were on the list.
+  async function dropExcluded(theirs) {
+    const off = await excludedOf(hosts().filter((n) => !n.data("root")).map((n) => n.id()));
+    drop(off, theirs);
+    return [...off];
+  }
+
+  function drop(off, theirs) {
+    const gone = hosts().filter((n) => off.has(n.id()) && !n.data("root"));
+    if (gone.empty()) return [];
+    const whole = allInView(), names = gone.map((n) => n.id());
+    const beside = gone.neighborhood("node[!clients]").difference(gone);
+    gone.remove();
+    beside.filter((n) => n.degree() === 0 && !n.data("root") && !compromised.has(n.id())).remove();
+    regroup();
+    if (!theirs) { settle(); if (whole) fitView(); }
+    return names;
+  }
+
+  // The exclude list changed (`theirs`: not by this analyst): what is on it goes from the map, and what was
+  // worked out without it is worked out again.
+  async function excludesChanged(r, theirs) {
+    renderExcludes(r);
+    const gone = await dropExcluded(theirs);
+    refreshPaths(true, false, theirs).catch(fail);   // in the background: the map stays usable meanwhile
+    refreshHiding(theirs).catch(fail);
+    return gone;
+  }
+
+  const some = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+
   // Changes to the shared exclude list ask first (D37): they change every analyst's map, and
   // what an entry hid doesn't come back to a map by itself.
   async function addExclude(entry) {
     if (!window.confirm(`Add ${entry} to the shared exclude list? It goes from every analyst's map, and threat ` +
                         "lines and paths won't cross it.")) return false;
     const r = await write("/api/excludes", "POST", { entry });
-    renderExcludes(r);
-    const added = r.entry;   // canonical form, e.g. lower-cased domain
-    const resolved = (r.resolved || {})[added];
-    const hosts = resolved ? [...resolved.capture, ...resolved.dns] : [added];
-    for (const ip of hosts) {
-      const n = cy.getElementById(ip);
-      if (n.nonempty() && !n.data("root")) n.remove();
-    }
-    setStatus(resolved
-      ? `Excluded ${added} (${hosts.length} address(es)) for everyone`
-      : `Excluded ${added} for everyone; re-expand hosts to apply CIDRs`);
-    refreshPaths(true).catch(fail);   // in the background: the map stays usable meanwhile
+    const gone = await excludesChanged(r);
+    const resolved = (r.resolved || {})[r.entry];
+    setStatus(`Excluded ${r.entry}${resolved ? ` (${resolved.capture.concat(resolved.dns).length} address(es))` : ""} for everyone` +
+              (gone.length ? `: ${some(gone)} left the map` : ""));
     return true;
   }
 
   async function removeExclude(entry) {
     if (!window.confirm(`Remove ${entry} from the shared exclude list, for every analyst?`)) return;
-    const r = await write("/api/excludes", "DELETE", { entry });
-    renderExcludes(r);
+    await excludesChanged(await write("/api/excludes", "DELETE", { entry }));
     setStatus(`Removed ${entry} from exclude list`);
-    refreshPaths(true).catch(fail);
   }
 
   $("exclude-form").addEventListener("submit", (e) => {
@@ -2485,21 +2532,59 @@
     markCompromised(...values).then((done) => done && clearForm(fields, values)).catch((err) => fail(err));
   });
 
-  // Other analysts' marks appear within a few seconds (D15); an opened map keeps its own.
-  async function pollMarks() {
+  // What other analysts changed appears within a few seconds: marks (D15; an opened map keeps its own) and the
+  // exclude list (D55). A server that no longer answers, or no longer knows this browser, is told: the map
+  // would go on showing what it last heard.
+  const POLL_PATIENCE = 10000;   // ms, to wait for an answer
+  let heard = new Date(), polling = false;
+
+  async function pollShared() {
+    if (polling) return;
+    polling = true;
+    const get = async (url) => {
+      const r = await fetch(url, { credentials: "same-origin", signal: AbortSignal.timeout(POLL_PATIENCE) });
+      if (!r.ok) throw Object.assign(new Error(), { status: r.status });
+      return r.json();
+    };
     try {
-      const r = await fetch("/api/compromised", { credentials: "same-origin" });
-      if (!r.ok) return;
-      const view = await r.json();
-      if (shared && view.version === shared.version) return;
-      if (localMap) shared = view; else showShared(view, true, true);
-    } catch (_) { /* the next check will tell */ }
+      const before = writes;
+      const [view, list] = await Promise.all([get("/api/compromised"), get("/api/excludes")]);
+      heard = new Date();
+      tellLost();
+      if (before !== writes) return;             // asked before this analyst's own change: the next check tells
+      if (!shared || view.version !== shared.version) {
+        if (localMap) shared = view; else showShared(view, true, true);
+      }
+      if (!excludeList || covered(list) !== covered(excludeList)) {
+        const gone = await excludesChanged(list, true);
+        if (gone.length) setStatus(`The exclude list changed: ${some(gone)} left the map`);
+      } else if (JSON.stringify(list.resolved) !== JSON.stringify(excludeList.resolved)) {
+        renderExcludes(list);                    // a name that can't be looked up any more, or can again
+      }
+    } catch (err) {
+      tellLost(err.status || 0);
+    } finally {
+      polling = false;
+    }
   }
 
-  // An answer worked out with other shared marks than the page knows: someone changed them since its last check.
+  // Over the map: since when it hasn't heard from the server. A lost login at once, no answer after two checks.
+  function tellLost(status) {
+    const lost = status !== undefined && (status === 401 || new Date() - heard > 2.4 * pollEvery());
+    const what = status === 401 ? "Login expired" : status ? `The server answers with an error (HTTP ${status})` : "No answer from the server";
+    const text = lost ? `${what}. Marks and excludes are as of ${heard.toISOString().slice(11, 19)} UTC.` : "";
+    if ($("lost").textContent !== text) $("lost").textContent = text;       // read out once
+    $("lost").hidden = !lost;
+  }
+  const pollEvery = () => (cfg.marks_poll || 5) * 1000;
+
+  // An answer worked out with other shared marks, or another exclude list, than the page knows: someone changed them since its last check.
   // The next one takes them as changed, even if they were changed back by then.
   function usedMarks(r) {
     if (shared && !localMap && r.made_with.marks !== shared.version) shared = Object.assign({}, shared, { version: null });
+    if (excludeList && r.made_with.excludes.join(" ") !== excludeList.entries.join(" ")) {
+      excludeList = Object.assign({}, excludeList, { resolved: null });
+    }
   }
 
   // ---- an opened map's own marks, until shared (D19) ------------------------------------------
@@ -2514,11 +2599,26 @@
     if (shared) showShared(shared, true);
   }
 
+  // The shared marks as they are now, those that go named (D37). The server refuses if they have changed since
+  // (D55): then the question is asked again.
   async function shareMarks() {
-    const now = shared ? shared.marked.length + shared.flows.length : 0;
     const mine = marks.hosts.length + marks.flows.length;
-    if (!confirm(`Replace the ${now} shared mark(s) with this map's ${mine}? Every analyst's map will show them.`)) return;
-    const r = await write("/api/compromised", "PUT", { hosts: marks.hosts, flows: marks.flows });
+    let r = null;
+    for (let changed = ""; !r; changed = "The shared marks have changed meanwhile. ") {
+      const now = await getJSON("/api/compromised");
+      const own = new Map(marks.hosts.map((h) => [h.ip, h])), ownFlows = new Set(marks.flows.map(flowKey));
+      const gone = [...now.marked.filter((h) => !own.has(h.ip)).map((h) => h.ip),
+                    ...now.flows.filter((f) => !ownFlows.has(flowKey(f))).map((f) => `${f.src} → ${f.dst} at ${f.start}`)];
+      const others = now.marked.filter((h) => own.has(h.ip) && ["time", "since", "note"].some((k) => (h[k] || "") !== (own.get(h.ip)[k] || "")));
+      if (!confirm(`${changed}Replace the ${now.marked.length + now.flows.length} shared mark(s) with this map's ${mine}? ` +
+                   `${gone.length ? `Unmarked for everyone: ${some(gone)}. ` : ""}` +
+                   `${others.length ? `Times or notes replaced: ${some(others.map((h) => h.ip))}. ` : ""}Every analyst's map will show them.`)) return;
+      try {
+        r = await write("/api/compromised", "PUT", { hosts: marks.hosts, flows: marks.flows, version: now.version });
+      } catch (err) {
+        if (err.status !== 409) throw err;
+      }
+    }
     localMap = null;
     showLocal();
     showShared(r, true);
@@ -3572,14 +3672,15 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     placeNew(cy.nodes().not(OFF).filter((n) => !isPlaced(n)));   // hosts saved without a place
     showStrip();
     restoreView(doc.view || {});
-    refreshMachines().catch(() => {});
     const root = cy.nodes("[?root]");
     if (root.nonempty() && !restoring) rememberInUrl(root.id());
+    const gone = await refreshMachines().catch(() => []);
     refreshPaths(true).catch(fail);
     await refreshHiding();
     await loadFlagged();
     setStatus(`${restoring ? "Restored the map" : `Opened ${what}`}: ${hosts().length} host(s), ` +
-              `${links().length} connection(s)${ofOther() ? ", from other evidence" : ""}`);
+              `${links().length} connection(s)${ofOther() ? ", from other evidence" : ""}` +
+              (gone.length ? `. On the exclude list, and left out: ${some(gone)}` : ""));
   }
 
   // Whether the map was made from other evidence than the server has now (D50); not known of a map
@@ -3765,7 +3866,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     $("flagged").hidden = !cfg.flagged;
     loadFlagged().catch(() => {});
     try { showShared(await getJSON("/api/compromised"), true); } catch (_) { /* none */ }
-    setInterval(pollMarks, (cfg.marks_poll || 5) * 1000);
+    setInterval(pollShared, pollEvery());
     getJSON("/api/sessions").then((r) => renderSessions(r.sessions)).catch(() => {});
     if (!(await restoreWorking().catch((e) => { fail(e); return false; }))) openLinked();
   })();

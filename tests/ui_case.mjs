@@ -4,7 +4,7 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_case.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, clickMap, exclude, finish, launch, unexclude, inPage } from "./ui_helpers.mjs";
+import { accepting, clearMarks, clickMap, exclude, finish, launch, unexclude, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
@@ -329,7 +329,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#exclude-list li"));
   assert.match(await page.textContent("#exclude-list li"), /^updates\.example\.comcapture: 10\.0\.0\.77/);
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.77").empty()));
-  assert.equal(await status(), "Excluded updates.example.com (1 address(es)) for everyone");
+  assert.equal(await status(), "Excluded updates.example.com (1 address(es)) for everyone: 10.0.0.77 left the map");
   await shot("domain-exclude");
   await unexclude(page, "updates.example.com");
   await page.waitForFunction(() => !document.querySelector("#exclude-list li"));
@@ -584,7 +584,7 @@ try {
     await settled();
     await page.waitForFunction(() => document.getElementById("flagged-count").textContent);
   };
-  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await clearMarks(page, BASE);
   await page.evaluate(() => { sessionStorage.clear(); localStorage.setItem("threatbridge-panel", "{}"); });
   await fresh();
   assert.deepEqual(Object.fromEntries(await parts()), folded);
@@ -624,7 +624,7 @@ try {
   await page.waitForFunction(() => document.getElementById("compromised-section-count").textContent === "1");
   await settled();
   assert.ok(!(await page.locator("#selected").isVisible()), "and stay so");
-  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await clearMarks(page, BASE);
   await page.waitForFunction(() => document.getElementById("compromised-section-count").textContent === "0");
   await page.fill("#ip", "10.8.0.5");
   await page.selectOption("#direction", "out");

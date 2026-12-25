@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 3 are done, and items 32, 33 and 37 to 40 of batch 4; 34 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 4 are done, and items 48 to 52 of batch 5; 53 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -403,19 +403,24 @@ folder, gets client A's excludes, marks and saved maps.
   and a server started inside the evidence folder wrote its lists there, so it now refuses.
 - *Found on the way:* with `--db` inside the evidence folder, the case asked about its own lock file as damaged evidence.
 
-**49. An unreadable request wipes every mark (high, small).** `app.py:108`, `:476`. `PUT /api/compromised` with an empty, cut
+**49. An unreadable request wipes every mark (high, small) — done, 2026-12-25.** `app.py:108`, `:476`. `PUT /api/compromised` with an empty, cut
 or non-JSON body deletes all marks and answers 200.
 - *Fix:* a body that isn't JSON is a 400 everywhere; replacing needs both lists present.
+- *Done (D55, SHR-2).* The browser tests themselves cleared the marks this way, in seven places.
 
-**50. *Share* overwrites marks made meanwhile (high, medium).** `static/app.js:1431`, `compromised.py:178`. Marks a teammate made
+**50. *Share* overwrites marks made meanwhile (high, medium) — done, 2026-12-25.** `static/app.js:1431`, `compromised.py:178`. Marks a teammate made
 while the question was open were lost.
 - *Fix:* send the version the analyst saw; the server refuses an old one and the map asks again.
+- *Done (D55, SHR-2):* the question also names the marks that would go, and those whose times or notes would change.
 
-**51. Excludes don't reach other maps (medium, medium).** `static/app.js:1171`, `:2351`. The question says the host goes "from every
+**51. Excludes don't reach other maps (medium, medium) — done, 2026-12-25.** `static/app.js:1171`, `:2351`. The question says the host goes "from every
 analyst's map". Other maps never check, and a filter change brings it back on the analyst's own map.
+- *Done (D55, SHR-3):* networks and names too, and at once on the analyst's own map; not back with a filter, a saved map or a late answer.
+- *Found on the way:* one failed lookup brought an excluded name's hosts back for 5 minutes. It now keeps the addresses it had.
 
-**52. Stale marks look current (medium, small).** `static/app.js:1412`. With the server gone or the login expired, the map shows
+**52. Stale marks look current (medium, small) — done, 2026-12-25.** `static/app.js:1412`. With the server gone or the login expired, the map shows
 old marks and says nothing.
+- *Done (D55, SHR-3):* said over the map, with the time of the last answer.
 
 **53. Twelve idle connections block the service (high, medium).** `gunicorn.conf.py:6`. No certificate is needed: the TLS
 handshake waits in a request thread. *Fix:* not now (answer 12); the documents say so.

@@ -12,6 +12,7 @@ Two sources, used together:
 """
 import ipaddress
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -41,6 +42,7 @@ class DomainResolver:
         self.lookup, self.clock = lookup, clock
         self._live_cache = {}          # name -> (looked up at, [ips], error or None)
         self._capture_cache = {}       # entry -> [ips] (passive), or (asked at, [ips], error)
+        self._asking = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dns") if live else None
 
     def captured(self, entry):
@@ -64,11 +66,13 @@ class DomainResolver:
             try:
                 ips, error = fut.result(timeout=max(0.0, deadline - time.monotonic())), None
             except FutureTimeout:
-                ips, error = [], "DNS lookup timed out"
+                error = "DNS lookup timed out"
             # socket.gaierror (an OSError): no such name, no resolver, ...; ValueError: e.g. a
             # UnicodeError from IDNA encoding.
             except (OSError, ValueError) as e:
-                ips, error = [], f"DNS lookup failed: {getattr(e, 'strerror', None) or e}"
+                error = f"DNS lookup failed: {getattr(e, 'strerror', None) or e}"
+            if error:                      # what it stood for before stands: it is excluded still
+                ips = self._live_cache.get(name, (None, []))[1]
             self._live_cache[name] = (now, ips, error)
 
     def _refresh_answers(self, entries):
@@ -83,16 +87,25 @@ class DomainResolver:
         except RuntimeError as e:   # e.g. BackendError: Elasticsearch unreachable
             found, error = {}, str(e)
         for e in stale:
-            ips = sorted(found.get(e, {}), key=ip_key)
+            ips = self._capture_cache.get(e, (None, []))[1] if error else sorted(found.get(e, {}), key=ip_key)
             self._capture_cache[e] = (now, ips, error)
 
     def describe(self, entries):
         """{domain entry: {"capture": [ips], "dns": [ips], "error": str or None}}."""
         domains = [e for e in entries if is_domain(e)]
-        if self.answers:
-            self._refresh_answers(domains)
-        if self.live:
-            self._refresh([d for d in domains if not d.startswith("*.")])
+        named = [d for d in domains if not d.startswith("*.")]
+        # One request at a time asks; meanwhile the others use what the names stood for before, unless one is new.
+        # So a slow name server or Elasticsearch doesn't hold up every map's checks.
+        new = (self.answers and any(d not in self._capture_cache for d in domains)) or \
+            (self.live and any(d not in self._live_cache for d in named))
+        if self._asking.acquire(blocking=bool(new)):
+            try:
+                if self.answers:
+                    self._refresh_answers(domains)
+                if self.live:
+                    self._refresh(named)
+            finally:
+                self._asking.release()
         out = {}
         for d in domains:
             _, live_ips, live_error = self._live_cache.get(d, (None, [], None))

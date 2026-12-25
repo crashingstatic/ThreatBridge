@@ -58,6 +58,8 @@ def test_api_boundaries_and_messages(client):
     assert r.get_json()["error"] == "range_to is before range_from"
     assert client.get(ok + "&limit=x").get_json()["error"] == "limit must be an integer"
     r = client.post("/api/excludes", data="{not json", headers=dict(WRITE, **{"Content-Type": "application/json"}))
+    assert r.status_code == 400 and r.get_json()["error"] == "the request body isn't valid JSON"
+    r = client.post("/api/excludes", json={}, headers=WRITE)
     assert r.status_code == 400 and "invalid IP, CIDR or domain name" in r.get_json()["error"]
     r = client.post("/api/excludes", json=["x"], headers=WRITE)
     assert r.get_json()["error"] == "the request body must be a JSON object"

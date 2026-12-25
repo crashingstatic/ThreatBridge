@@ -246,13 +246,14 @@ def test_replacing_every_mark_and_the_version(tmp_path):
     assert store.list()["version"] == first                     # unchanged: the same tag
     store.mark(A, None)
     assert store.list()["version"] != first
-    view = store.replace({"hosts": [{"ip": C, "time": "2024-05-01T12:15:00Z"}], "flows": [key(STORY[4])]})
+    view = store.replace({"hosts": [{"ip": C, "time": "2024-05-01T12:15:00Z"}], "flows": [key(STORY[4])]},
+                         store.list()["version"])
     assert [h["ip"] for h in view["marked"]] == [C] and view["flows"] == [key(STORY[4])]
     assert {h["ip"] for h in view["hosts"]} == {B, C, F}
-    assert store.replace({})["hosts"] == []                    # nothing: every mark goes
-    for bad in ([], {"hosts": {}}, {"flows": [{"src": "x"}]}):
+    assert store.replace({"hosts": [], "flows": []}, view["version"])["hosts"] == []       # both empty: every mark goes
+    for bad in ([], {"hosts": {}, "flows": []}, {"hosts": [], "flows": [{"src": "x"}]}, {"flows": []}):
         with pytest.raises(ValidationError):
-            store.replace(bad)
+            store.replace(bad, store.list()["version"])
     with pytest.raises(ValidationError, match="at most 10000 marked hosts"):
         comp.parse_marks({"hosts": [{"ip": A}] * (comp.MAX_MARKS + 1)})
 
@@ -275,7 +276,8 @@ def test_the_marks_api(client):
     assert client.post("/api/compromised/flows", json={"src": A}, headers=WRITE).status_code == 400
     r = client.delete("/api/compromised/flows", json=key(STORY[0]), headers=WRITE).get_json()
     assert r["hosts"] == []
-    r = client.put("/api/compromised", json={"hosts": [{"ip": B}], "flows": [key(STORY[1])]}, headers=WRITE)
+    seen = client.get("/api/compromised").get_json()["version"]
+    r = client.put("/api/compromised", json={"hosts": [{"ip": B}], "flows": [key(STORY[1])], "version": seen}, headers=WRITE)
     assert {h["ip"] for h in r.get_json()["hosts"]} == {A, X, B}
     client.post("/api/compromised/flows", json=key(STORY[2]), headers=WRITE)
     r = client.delete("/api/compromised", json={"ip": X}, headers=WRITE).get_json()     # X's flows go too

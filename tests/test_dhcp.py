@@ -358,5 +358,5 @@ def test_holders_need_the_case_backend(tmp_path):
     hosts = [{"ip": "10.0.0.5", "time": "2024-05-01T12:00:00Z"}, {"ip": "203.0.113.66"}]
     r = demo.post("/api/machines", json={"hosts": hosts}, headers={"X-ThreatBridge": "1"}).get_json()
     assert r == {"hosts": [
-        {"ip": "10.0.0.5", "time": "2024-05-01T12:00:00.000Z", "machine": None, "machines": 0, "names": [], "outside": False},
-        {"ip": "203.0.113.66", "time": None, "machine": None, "machines": 0, "names": [], "outside": True}]}
+        {"ip": "10.0.0.5", "time": "2024-05-01T12:00:00.000Z", "machine": None, "machines": 0, "names": [], "outside": False, "excluded": False},
+        {"ip": "203.0.113.66", "time": None, "machine": None, "machines": 0, "names": [], "outside": True, "excluded": False}]}

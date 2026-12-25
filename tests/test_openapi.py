@@ -211,7 +211,8 @@ def test_every_operation_answers_as_documented(tmp_path):
     assert case.delete("/api/compromised/flows", json=mark, headers=WRITE).status_code == 200
     assert case.post("/api/compromised", json={"ip": X, "time": t0, "note": "EDR"}, headers=WRITE).status_code == 200
     assert case.get("/api/compromised").status_code == 200
-    assert case.put("/api/compromised", json={"hosts": [{"ip": A}], "flows": [mark]}, headers=WRITE).status_code == 200
+    seen = case.get("/api/compromised").get_json()["version"]
+    assert case.put("/api/compromised", json={"hosts": [{"ip": A}], "flows": [mark], "version": seen}, headers=WRITE).status_code == 200
     assert case.delete("/api/compromised", json={"ip": A}, headers=WRITE).status_code == 200
     assert case.post("/api/excludes", json={"entry": "10.9.9.0/24"}, headers=WRITE).status_code == 200
     assert case.get("/api/excludes").status_code == 200

@@ -6,12 +6,12 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_marks.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, checkpoint, clickMap, finish, keepMap, launch, openFile, inPage } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clearMarks, clickMap, finish, keepMap, launch, openFile, inPage } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 // The invalid filter this test types is answered with HTTP 400, on purpose.
-const { browser, ctx, page, errors, at, answer, unused, settled } = await launch({ base: BASE, expected: /status of 400/ });
+const { browser, ctx, page, errors, at, answer, unused, settled } = await launch({ base: BASE, expected: /status of (400|409)/ });
 
 const E = "10.9.0.1", A = "10.9.0.2", X = "10.9.0.3", B = "10.9.0.4", C = "10.9.0.5", F = "10.9.0.6", Y = "10.9.0.7";
 const R1 = "10.9.1.1", R2 = "10.9.1.2", GONE = "10.9.0.99";
@@ -45,7 +45,7 @@ const typeFilter = async (text) => {
 
 try {
   // Start clean: no marks or saved maps left by an earlier test on this server.
-  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await clearMarks(page, BASE);
   await page.request.delete(`${BASE}/api/sessions`, { headers: { "X-ThreatBridge": "1" }, data: { name: "story" } });
   await page.goto(BASE);
   await page.selectOption("#direction", "in");
@@ -471,12 +471,12 @@ try {
   assert.equal(await other.locator(`#compromised-list li >> text=${Y}`).count(), 0);
   const OWN = [[`${B} @ time unknown`, "Remove"], [`${Y} @ time unknown`, "Remove"]];
   assert.deepEqual((await listed("#compromised-list li")).sort(), OWN);
-  // Sharing says how many marks it replaces: C's too.
+  // Sharing says how many marks it replaces, and which go: C's.
   let asked = null;
   answer((d) => { asked = d.message(); d.dismiss(); });
   await page.click("#share-marks");
   await page.waitForTimeout(300);
-  assert.equal(asked, "Replace the 2 shared mark(s) with this map's 2? Every analyst's map will show them.");
+  assert.equal(asked, `Replace the 2 shared mark(s) with this map's 2? Unmarked for everyone: ${C}. Every analyst's map will show them.`);
   assert.ok(await page.locator("#local-marks").isVisible());
   assert.deepEqual((await shared()).hosts.map((h) => h.ip), [B, C]);
   // They are still its own after a reload, and still not shared.
@@ -487,7 +487,21 @@ try {
   assert.ok(await page.locator("#local-marks").isVisible());
   assert.match(await page.textContent("#local-marks-name"), /^"story" \(saved /);
   assert.deepEqual((await listed("#compromised-list li")).sort(), OWN);
-  await accepting(page, /^Replace the 2 shared mark\(s\) with this map's 2\?/, () => page.click("#share-marks"));
+  // Marks made while the question is open aren't lost (D55): it is asked again, naming them.
+  await mark("", { ip: B, note: "EDR" });
+  const made = { src: A, dst: X, start: "2024-05-01T12:06:40.000Z", sport: 50151, dport: 445, proto: "tcp" };
+  const questions = [];
+  answer(async (d) => { questions.push(d.message()); await mark("", { ip: F }); await mark("/flows", made); return d.accept(); });
+  answer((d) => { questions.push(d.message()); return d.dismiss(); });
+  await page.click("#share-marks");
+  for (let i = 0; i < 100 && questions.length < 2; i++) await page.waitForTimeout(50);
+  assert.deepEqual(questions, [
+    `Replace the 2 shared mark(s) with this map's 2? Unmarked for everyone: ${C}. Times or notes replaced: ${B}. Every analyst's map will show them.`,
+    `The shared marks have changed meanwhile. Replace the 4 shared mark(s) with this map's 2? Unmarked for everyone: ${C}, ${F}, ` +
+    `${A} → ${X} at ${made.start}. Times or notes replaced: ${B}. Every analyst's map will show them.`]);
+  assert.deepEqual((await shared()).marked.map((h) => h.ip).sort(), [B, C, F]);
+  assert.ok(await page.locator("#local-marks").isVisible());
+  await accepting(page, /^Replace the 4 shared mark\(s\) with this map's 2\?/, () => page.click("#share-marks"));
   await waitStatus(/^Shared this map's 2 mark\(s\) with every analyst$/);
   assert.ok(await page.locator("#local-marks").isHidden());
   assert.deepEqual((await shared()).hosts.map((h) => h.ip).sort(), [B, Y]);
@@ -582,7 +596,7 @@ try {
   // Calls back: the attacker was in on B by 12:05 and active on it from then, and X connected to
   // it at 12:11:40. They may control X through that: it stays, drawn as a call back, one step
   // only (X -> C goes). With C marked too, the path goes B, X, C.
-  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await clearMarks(page, BASE);
   await page.waitForSelector("#compromised-list li", { state: "detached" });      // seen within 5 s
   await page.fill("#ip", X);
   await clickMap(page);
@@ -635,7 +649,7 @@ try {
   keepMap("times", times);
   assert.deepEqual(times.marks.hosts.map((h) => [h.ip, h.time, h.since]), [[B, FIVE, FIVE], [C, "2024-05-01T13:00:00.000Z", null]]);
   assert.deepEqual(times.edges.filter((e) => e.target === B).map((e) => [e.open_from, e.open_to]), [[CALLED, "2024-05-01T12:11:40.001Z"]]);
-  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await clearMarks(page, BASE);
   await openFile(page, "times.json", times);
   await waitStatus(/^Opened times\.json: /);
   await settled();
@@ -679,7 +693,7 @@ try {
     await page.unroute(`**/api/${what}*`);
   }
   assert.ok(!(await page.textContent("#path-list")).includes(GONE));
-  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await clearMarks(page, BASE);
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await settled();
 
@@ -834,7 +848,7 @@ try {
     await page.press("#window", "Enter");
     await page.waitForFunction(() => window.threatbridge.cy.edges(".attack").length === 3);
     await settled();
-    await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+    await clearMarks(page, BASE);
     await page.waitForSelector("#compromised-list li", { state: "detached" });
     await settled();
   }

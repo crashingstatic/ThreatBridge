@@ -731,6 +731,13 @@ class Marks(Shape):
     flows: list[FlowMarkIn] = None
 
 
+class MarksToShare(Shape):
+    """What is to replace every shared mark."""
+    hosts: list[HostMarkIn]
+    flows: list[FlowMarkIn]
+    version: str = Field(description="that of the shared marks this replaces, as last read; 409 if they have changed since")
+
+
 class HostToUnmark(Shape):
     ip: str
 
@@ -846,6 +853,7 @@ class HostMachine(Shape):
     machines: int = Field(description="the machines that held the address in the time range")
     names: list[HostName] = Field(description="its names at time (null: at the end), best first; at most 10 (D47)")
     outside: bool = Field(description="whether it is outside internal_nets")
+    excluded: bool = Field(description="whether an entry of the shared exclude list covers it")
 
 
 class MachinesView(Shape):
@@ -1230,9 +1238,9 @@ ENDPOINTS = {
             "From the case's DHCP logs and the DHCP messages in its captures. Case backend only.")),
     "api_machines": Endpoint(
         "Each host's names, and the machine behind its address, at its time (D27, D47)", MachinesView, body=MachinesIn,
-        errors=(400,), description=(
+        errors=(400, 500), description=(
             "And how many machines held each address in the time range: more than one means the address changed hands. "
-            "Names and machines come from a case's evidence: with the other backends there are none, only outside.")),
+            "Names and machines come from a case's evidence: with the other backends there are none, only outside and excluded.")),
     "api_flagged": Endpoint(
         "Beacons and long connections (ATK-12)", Flagged, FlaggedQuery, errors=(400, 500, 501), description=(
             "Beacons: a source, destination, port and protocol whose flows score at least beacon_score over at "
@@ -1319,8 +1327,9 @@ ENDPOINTS = {
     "api_compromised_unmark": Endpoint("Unmark a host, with the marked flows it is an end of", MarksView,
                                        body=HostToUnmark, errors=(400, 500)),
     "api_compromised_replace": Endpoint(
-        "Replace every shared mark (Share)", MarksView, body=Marks, errors=(400, 500), description=(
-            "Any invalid mark is a 400 and nothing changes. The map does it to share an opened map's marks, "
+        "Replace every shared mark (Share)", MarksView, body=MarksToShare, errors=(400, 409, 500), description=(
+            "Any invalid mark is a 400 and nothing changes; so is a missing list. If the shared marks have changed since "
+            "version, it is a 409 and nothing changes: read them again. The map does it to share an opened map's marks, "
             "after asking.")),
     "api_compromised_mark_flow": Endpoint("Mark a flow compromised", MarksView, body=FlowMarkIn, errors=(400, 500),
                                           description=(

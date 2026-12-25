@@ -135,7 +135,7 @@
    },
    "put": {
     "summary": "Replace every shared mark (Share)",
-    "description": "Any invalid mark is a 400 and nothing changes. The map does it to share an opened map's marks, after asking.",
+    "description": "Any invalid mark is a 400 and nothing changes; so is a missing list. If the shared marks have changed since version, it is a 409 and nothing changes: read them again. The map does it to share an opened map's marks, after asking.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -146,7 +146,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/Marks"
+        "$ref": "#/components/schemas/MarksToShare"
        }
       }
      }
@@ -170,6 +170,9 @@
      },
      "403": {
       "$ref": "#/components/responses/E403"
+     },
+     "409": {
+      "$ref": "#/components/responses/E409"
      },
      "421": {
       "$ref": "#/components/responses/E421"
@@ -1399,7 +1402,7 @@
    },
    "post": {
     "summary": "Each host's names, and the machine behind its address, at its time (D27, D47)",
-    "description": "And how many machines held each address in the time range: more than one means the address changed hands. Names and machines come from a case's evidence: with the other backends there are none, only outside.",
+    "description": "And how many machines held each address in the time range: more than one means the address changed hands. Names and machines come from a case's evidence: with the other backends there are none, only outside and excluded.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -1437,6 +1440,9 @@
      },
      "421": {
       "$ref": "#/components/responses/E421"
+     },
+     "500": {
+      "$ref": "#/components/responses/E500"
      }
     }
    }
@@ -5611,6 +5617,10 @@
      "outside": {
       "description": "whether it is outside internal_nets",
       "type": "boolean"
+     },
+     "excluded": {
+      "description": "whether an entry of the shared exclude list covers it",
+      "type": "boolean"
      }
     },
     "required": [
@@ -5619,7 +5629,8 @@
      "machine",
      "machines",
      "names",
-     "outside"
+     "outside",
+     "excluded"
     ],
     "type": "object"
    },
@@ -6997,6 +7008,34 @@
       "type": "array"
      }
     },
+    "type": "object"
+   },
+   "MarksToShare": {
+    "additionalProperties": false,
+    "description": "What is to replace every shared mark.",
+    "properties": {
+     "hosts": {
+      "items": {
+       "$ref": "#/components/schemas/HostMarkIn"
+      },
+      "type": "array"
+     },
+     "flows": {
+      "items": {
+       "$ref": "#/components/schemas/FlowMarkIn"
+      },
+      "type": "array"
+     },
+     "version": {
+      "description": "that of the shared marks this replaces, as last read; 409 if they have changed since",
+      "type": "string"
+     }
+    },
+    "required": [
+     "hosts",
+     "flows",
+     "version"
+    ],
     "type": "object"
    },
    "MarksView": {

@@ -82,7 +82,7 @@ class CheckedClient(FlaskClient):
         if body is None and isinstance(kwargs.get("data"), (str, bytes)):
             try:
                 body = json.loads(kwargs["data"])
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         check_response(resp, body)
         return resp

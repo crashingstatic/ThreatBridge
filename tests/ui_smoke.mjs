@@ -183,7 +183,7 @@ try {
   // 4. Shared exclude list round-trip through the UI.
   await page.fill("#exclude-input", "10.200.0.0/16");
   await accepting(page, /^Add 10\.200\.0\.0\/16 to the shared exclude list\?/, () => page.click("#exclude-form button"));
-  await waitStatus(/^Excluded 10\.200\.0\.0\/16 for everyone; re-expand hosts to apply CIDRs$/);
+  await waitStatus(/^Excluded 10\.200\.0\.0\/16 for everyone$/);
   await page.waitForSelector("#exclude-list li >> text=10.200.0.0/16");
   await unexclude(page, "10.200.0.0/16");
   await waitStatus(/^Removed 10\.200\.0\.0\/16 from exclude list$/);

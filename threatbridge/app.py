@@ -1,5 +1,6 @@
 """ThreatBridge web service: temporal connection map for Security Onion IOCs."""
 import argparse
+import json
 import logging
 import math
 import os
@@ -114,12 +115,18 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         return window
 
     def json_body():
-        body = request.get_json(silent=True)
-        if body is None:
-            return {}
-        if not isinstance(body, dict):
+        """The request's JSON object, whatever content type it names. One that can't be read is an
+        error, never an empty one: that would have wiped what it was to replace."""
+        if "body" not in g:
+            def no_number(name):
+                raise ValueError(f"{name} isn't JSON")
+            try:
+                g.body = json.loads(request.get_data(), parse_constant=no_number)
+            except (ValueError, RecursionError):          # nested too deep to read
+                raise ValidationError("the request body isn't valid JSON")
+        if not isinstance(g.body, dict):
             raise ValidationError("the request body must be a JSON object")
-        return body
+        return g.body
 
     def args():
         """The request's parameters: its query string, or (POST) its JSON object."""
@@ -289,6 +296,10 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     def _too_long(e):
         return jsonify(error=str(e), seconds=round(e.seconds)), 409
 
+    @app.errorhandler(compromised_mod.Outdated)
+    def _outdated(e):
+        return jsonify(error=str(e)), 409
+
     @app.errorhandler(StoreError)
     def _store_error(e):
         log.error("%s", e)
@@ -432,8 +443,9 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     @app.post("/api/machines")
     def api_machines():
-        """For each host: whether it is an outside address (TB_INTERNAL_NETS); its names at its time (D47); the
-        machine behind its address then, and how many held the address in the time range (D27)."""
+        """For each host: whether it is an outside address (TB_INTERNAL_NETS), and whether the exclude list covers
+        it; its names at its time (D47); the machine behind its address then, and how many held the address in the
+        time range (D27)."""
         body = json_body()
         hosts = body.get("hosts")
         if not isinstance(hosts, list) or len(hosts) > MAX_MACHINES:
@@ -447,8 +459,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         start, end = range_arg()
         found = (backend.machines(asked, start, end) if hasattr(backend, "machines") else
                  [{"ip": ip, "time": fmt_time(t) if t else None, "machine": None, "machines": 0, "names": []} for ip, t in asked])
-        inside = Networks(internal_nets)
-        return jsonify(hosts=[dict(h, outside=h["ip"] not in inside) for h in found])
+        inside, off = Networks(internal_nets), Networks(exclusions())
+        return jsonify(hosts=[dict(h, outside=h["ip"] not in inside, excluded=h["ip"] in off) for h in found])
 
     @app.route("/api/flagged", methods=["GET", "POST"])
     def api_flagged():
@@ -565,7 +577,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     @app.put("/api/compromised")
     def api_compromised_replace():
-        marks = compromised.replace(json_body())
+        body = json_body()
+        marks = compromised.replace(body, body.get("version"))
         log.info("shared marks replaced: %d host(s), %d flow(s)", len(marks["marked"]), len(marks["flows"]))
         return jsonify(**marks)
 

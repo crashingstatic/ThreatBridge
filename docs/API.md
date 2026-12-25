@@ -14,6 +14,10 @@ what a schema can't say.
 
 ## Changes
 
+- **Requests that can't be read, or are out of date (D55).** A body that isn't a JSON object is a 400 on every endpoint; an empty one
+  used to count as `{}`. `PUT /api/compromised` needs `hosts`, `flows` and `version`, that of the marks it replaces, and is a 409 if
+  they have changed since. These are part of version 2, which has not been released. `POST /api/machines` gives each host `excluded`,
+  whether the exclude list covers it.
 - **Ordinary clients (D53).** The peers in `/api/neighbors` have `ordinary`, whether a client does what the host's other clients
   do (null with another direction or order), and `outside`. The map document may have `groups`, a host's `outside` and a
   connection's `client`. Additions, so `api_version` stays 2.
@@ -148,11 +152,11 @@ what a schema can't say.
 
   | Status | When |
   |---|---|
-  | 400 | A parameter or the body is invalid; the message says which |
+  | 400 | A parameter or the body is invalid, or the body isn't JSON; the message says which |
   | 401 | Local mode: no valid login token |
   | 403 | A write without the `X-ThreatBridge` header |
   | 404 | No such saved map |
-  | 409 | A map is already saved under that name |
+  | 409 | A map is already saved under that name; the shared marks have changed since the version sent; or a search would take more than 5 minutes (send `go_on`) |
   | 421 | Local mode: the `Host` header names an address this server doesn't answer to |
   | 500 | A shared file (exclude list, compromised hosts, saved map) is not valid JSON; it is left as it is for someone to fix |
   | 501 | The endpoint needs another backend (threat lines, paths and suspect connections need the case backend; PCAP downloads need Security Onion and a SOC API client) |
@@ -242,9 +246,10 @@ is when they were active on it from. The searches use the latest of those times,
 no mark hides how the attacker got there. `marked` lists
 the hosts marked themselves. Unmarking a host also unmarks the flows it is an end of; marking a
 host or flow again replaces its mark, and keeps its note unless the request gives one (D37: a
-note another analyst wrote since isn't lost to a client's older copy). `PUT /api/compromised` replaces every mark at once, or
-nothing if any is invalid; the map does it to share an opened map's marks, after asking.
-`version` changes whenever the marks do, so a client can poll for other analysts' changes.
+note another analyst wrote since isn't lost to a client's older copy). `PUT /api/compromised` replaces every mark at once. It
+needs both lists and the `version` of the marks it replaces: if they have changed since, it is a 409 and nothing changes, and nor does
+it if any mark is invalid. The map does it to share an opened map's marks, after asking.
+`version` changes whenever the marks do, so a client can poll for other analysts' changes; the map polls the exclude list with them.
 
 `POST /api/suspect` says what the marks keep of the connections on a map (D16). Connections are
 grouped into parts of the map, the hosts the connections sent join. In a part with no marked

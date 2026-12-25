@@ -15,6 +15,12 @@ from .jsonstore import JsonStore
 from .query import ValidationError, fmt_time, parse_ip, parse_time
 
 log = logging.getLogger(__name__)
+
+
+class Outdated(Exception):
+    """The marks have changed since the version a request was made with."""
+
+
 MAX_NOTE = 500
 MAX_MARKS = 10_000    # per list
 
@@ -187,10 +193,17 @@ class CompromisedStore:
             lists["flows"][:] = [f for f in lists["flows"] if self._key(f) != key]
             return self._view(lists)
 
-    def replace(self, body):
-        """Replace every mark with `body` ({"hosts", "flows"}, as parse_marks reads it)."""
+    def replace(self, body, version):
+        """Replace every mark with `body` ({"hosts", "flows"}, both there, as parse_marks reads it).
+        `version` is that of the marks it is to replace: Outdated if they are others by now."""
+        if not {"hosts", "flows"} <= set(body):
+            raise ValidationError("replacing the marks needs both lists: hosts and flows")
+        if not isinstance(version, str):
+            raise ValidationError("replacing the marks needs the version of those it replaces")
         hosts, flows = parse_marks(body)
         with self.store.locked_all() as lists:
+            if self._view(lists)["version"] != version:
+                raise Outdated("the shared marks have changed since that version")
             lists["hosts"][:] = hosts
             lists["flows"][:] = flows
             return self._view(lists)
