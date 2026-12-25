@@ -68,4 +68,4 @@ def test_hand_edited_note_that_is_not_text(tmp_path):
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"hosts": [{"ip": "10.0.0.5", "time": None, "note": 7},
                                           {"ip": "10.0.0.6", "time": None}]}))
-    assert CompromisedStore(str(path)).list()["marked"] == [{"ip": "10.0.0.6", "time": None, "note": ""}]
+    assert CompromisedStore(str(path)).list()["marked"] == [{"ip": "10.0.0.6", "time": None, "since": None, "note": ""}]

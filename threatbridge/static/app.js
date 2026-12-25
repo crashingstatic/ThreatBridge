@@ -62,11 +62,16 @@
           "z-index": 9 } },
       { selector: "edge.suspect", style: { "line-style": "dashed", "line-dash-pattern": [10, 6] } },
       { selector: "edge.marked", style: { "line-style": "solid" } },
+      // One that is there because its source called a compromised host: a hollow arrow back to it (D16).
+      { selector: "edge.called-back, edge.attack-back, edge.route-back", style: {
+          "source-arrow-shape": "triangle", "source-arrow-fill": "hollow", "source-arrow-color": COLORS.compromised } },
       // Attack paths, paths between two hosts, and the threat line through a clicked edge.
       { selector: "edge.attack", style: {
-          "line-color": COLORS.attack, "target-arrow-color": COLORS.attack, width: 6, "z-index": 10 } },
+          "line-color": COLORS.attack, "target-arrow-color": COLORS.attack, "source-arrow-color": COLORS.attack,
+          width: 6, "z-index": 10 } },
       { selector: "edge.route", style: {
-          "line-color": COLORS.route, "target-arrow-color": COLORS.route, width: 6, "z-index": 10 } },
+          "line-color": COLORS.route, "target-arrow-color": COLORS.route, "source-arrow-color": COLORS.route,
+          width: 6, "z-index": 10 } },
       { selector: "edge.up", style: {
           "line-color": COLORS.up, "target-arrow-color": COLORS.up, width: 5, "z-index": 11 } },
       { selector: "edge.down", style: {
@@ -483,33 +488,50 @@
     if (detailsFor) refreshDetails(detailsFor);
   }
 
-  function addNode(ip, anchor, extra) {
+  // A host of the map. `first` to `last` (or only `first`): when what is being drawn reaches it.
+  function addNode(ip, first, extra, last) {
     let n = cy.getElementById(ip);
     if (n.empty()) {
       n = cy.add({ group: "nodes", data: Object.assign(
-        { id: ip, anchor: anchor, compromised: compromised.has(ip) }, extra || {}) });
+        { id: ip, anchor: first, compromised: compromised.has(ip) }, extra || {}) });
     }
+    if (first) contact(n, first, last && last > first ? last : first);
     return n;
   }
 
+  // A host keeps its first contact on the map ("anchor") and its last ("last", when later):
+  // expanding it looks from a Window before the one to a Window after the other.
+  function contact(n, first, last) {
+    const known = n.data("anchor");
+    const latest = [known, n.data("last"), last].filter((x) => x).sort().pop();
+    if (!known || first < known) n.data("anchor", first);
+    if (latest > n.data("anchor")) n.data("last", latest);
+  }
+
+  const contacts = (n) => [n.data("anchor"), n.data("last")].filter((x) => x);
+  // As told to the analyst: the last only when it is a minute or more after the first.
+  const contactsShown = (n) => contacts(n).filter((t, i, all) => !i || Date.parse(t) - Date.parse(all[0]) >= 60000);
+
   // An edge's data: what a query said of it ("full"), and what is shown, the same until the
   // marks narrow it to its marked and suspect flows (shown()).
-  function edgeData(src, dst, direction, count, ports, first, last, protocols) {
-    const full = { count, ports, protocols, first_seen: first, last_seen: last };
+  function edgeData(src, dst, direction, found) {
+    const { count, ports, protocols, first_seen, last_seen } = found;
+    // When its flows were open; Security Onion goes by when they started.
+    const full = { count, ports, protocols, first_seen, last_seen,
+                   open_from: found.open_from || first_seen, open_to: found.open_to || last_seen };
     return Object.assign({ id: `${src}->${dst}`, source: src, target: dst, direction, full }, shown(full));
   }
 
   function shown(d) {
     return { count: d.count, ports: d.ports, protocols: d.protocols, first_seen: d.first_seen,
-             last_seen: d.last_seen, logCount: Math.log10(d.count + 1),
+             last_seen: d.last_seen, open_from: d.open_from, open_to: d.open_to, logCount: Math.log10(d.count + 1),
              label: `${d.count}${d.ports.length ? " · " + d.ports.join(",") : ""}` };
   }
 
   // Add an edge unless the map already shows it (keep the data from the expansion).
-  function mergeEdge(src, dst, direction, count, ports, first, last, protocols) {
+  function mergeEdge(src, dst, direction, found) {
     const e = cy.getElementById(`${src}->${dst}`);
-    if (e.nonempty()) return e;
-    return cy.add({ group: "edges", data: edgeData(src, dst, direction, count, ports, first, last, protocols) });
+    return e.nonempty() ? e : cy.add({ group: "edges", data: edgeData(src, dst, direction, found) });
   }
 
   // ---- protocol filter: edges carrying the chosen protocol glow, the others fade -----------
@@ -565,14 +587,14 @@
     return { window: $("window").value.trim(), limit: $("limit").value.trim(), order: $("order").value };
   }
 
-  // direction "in": peer -> host; "out": host -> peer. time: "before" or "after" the host's
-  // anchor; by default inbound looks back and outbound forward.
+  // direction "in": peer -> host; "out": host -> peer. time: "before" its last contact or "after"
+  // its first; by default inbound looks back and outbound forward.
   const defaultTime = (direction) => (direction === "in" ? "before" : "after");
 
   async function expand(ip, direction, time) {
     const node = cy.getElementById(ip);
-    const anchor = node.nonempty() ? node.data("anchor") : $("ts").value.trim();
-    const q = Object.assign({ op: "expand", ip, direction, time: time || defaultTime(direction), anchor },
+    const [anchor, last] = node.nonempty() ? contacts(node) : [$("ts").value.trim()];
+    const q = Object.assign({ op: "expand", ip, direction, time: time || defaultTime(direction), anchor, last },
                             settingsNow());
     queries.push(q);
     return expandWith(q, true);
@@ -585,6 +607,7 @@
     const params = withRange(new URLSearchParams({ ip: q.ip, direction: q.direction, time, window: q.window,
                                                    limit: q.limit, order: q.order }));
     if (q.anchor) params.set("ts", q.anchor);
+    if (q.last) params.set("ts_last", q.last);
     if (say) {
       setStatus(`Querying ${q.direction === "in" ? "inbound" : "outbound"} ` +
                 `(${time === "before" ? "past" : "future"}) for ${q.ip}…`);
@@ -592,19 +615,18 @@
     const res = await ask("/api/neighbors", params);
     const direction = q.direction;
 
-    const host = addNode(res.ip, res.anchor, { depth: 0 });
+    const host = addNode(res.ip, null, { depth: 0 });
     const depth = (host.data("depth") || 0) + 1;
-    if (!host.data("anchor")) host.data("anchor", res.anchor);
+    if (!host.data("anchor")) contact(host, res.anchor, res.anchor);
     host.data(direction === "in" ? "expandedIn" : "expandedOut", true);
 
     cy.batch(() => {
       for (const p of res.peers) {
-        // Carry time forward/backward so the next hop follows the chain of activity.
-        const peerAnchor = time === "after" ? p.first_seen : p.last_seen;
-        addNode(p.peer, peerAnchor, { depth });
+        // The next hop follows on from when this one could be made.
+        addNode(p.peer, p.open_from || p.first_seen, { depth }, p.open_to || p.last_seen);
         const src = direction === "in" ? p.peer : res.ip;
         const dst = direction === "in" ? res.ip : p.peer;
-        const data = edgeData(src, dst, direction, p.count, p.ports, p.first_seen, p.last_seen, p.protocols);
+        const data = edgeData(src, dst, direction, p);
         const e = cy.getElementById(data.id);
         if (e.nonempty()) e.data(data); else cy.add({ group: "edges", data });
       }
@@ -674,8 +696,8 @@
     const r = await ask("/api/edge", withRange(new URLSearchParams({ src: q.source, dst: q.target,
                                                                       from: q.from, to: q.to })));
     if (!r.count) return;
-    for (const ip of [q.source, q.target]) addNode(ip, null, {});
-    mergeEdge(q.source, q.target, q.direction, r.count, r.ports, r.first_seen, r.last_seen, r.protocols);
+    for (const ip of [q.source, q.target]) addNode(ip, r.open_from || r.first_seen, {}, r.open_to || r.last_seen);
+    mergeEdge(q.source, q.target, q.direction, r);
   }
 
   // Re-run every query the map was built from with the filters (D17), then lay it out again.
@@ -683,7 +705,7 @@
   // no connection go.
   async function requery() {
     const log = queries.slice();
-    const keep = cy.nodes().filter((n) => compromised.has(n.id())).map((n) => [n.id(), n.data("anchor")]);
+    const keep = cy.nodes().filter((n) => compromised.has(n.id())).map((n) => [n.id(), contacts(n)]);
     const places = new Map(cy.nodes().filter(isPlaced).map((n) => [n.id(), Object.assign({}, n.position())]));
     const pinned = new Set(cy.nodes().filter(isPinned).map((n) => n.id()));
     cy.elements().remove();
@@ -697,7 +719,7 @@
         skipped += 1;
       }
     }
-    for (const [ip, anchor] of keep) addNode(ip, anchor, {});
+    for (const [ip, [first, last]] of keep) if (cy.getElementById(ip).empty()) addNode(ip, first || null, {}, last);
     if (filters.length) {
       cy.nodes().filter((n) => n.degree() === 0 && !compromised.has(n.id()) && !n.data("root")).remove();
     }
@@ -752,7 +774,7 @@
   function compromisedText(ip) {
     const h = compromised.get(ip);
     if (!h) return "no";
-    const time = h.time || "yes, time unknown";
+    const time = markTimes(h.time, h.since, "yes, time unknown");
     const through = h.count - (h.direct ? 1 : 0);
     return through ? `${time} (through ${through} marked flow(s))` : time;
   }
@@ -760,7 +782,8 @@
   function nodeDetails(n) {
     detailsFor = n.id();
     const rows = [
-      ["Host", n.id()], ["Anchor", n.data("anchor")], ["IOC root", n.data("root") ? "yes" : "no"],
+      ["Host", n.id()], [n.data("root") ? "Anchor time" : "First contact", n.data("anchor")],
+      ...contactsShown(n).slice(1).map((t) => ["Last contact", t]), ["IOC root", n.data("root") ? "yes" : "no"],
       ["Compromised", compromisedText(n.id())],
       ["Hops from IOC", n.data("depth")],
       ["Inbound expanded", n.data("expandedIn") ? "yes" : "no"],
@@ -798,9 +821,10 @@
     if (long) rows.push(["Long flows", `${long.flows}, the longest ${duration(long.longest)}`]);
     if (e.data("kept")) rows.push(["Marks keep", `${e.data("kept").marked} marked, ${e.data("kept").suspect} suspect ` +
                                                  `of ${e.data("full").count}`]);
+    if (e.hasClass("called-back")) rows.push(["Suspect because", `${e.data("source")} connected to ${e.data("target")}, compromised by then`]);
     showDetails(rows);
     if (cfg.analysis) $("detail-body").append(el("section", { id: "line-timeline" }));
-    flowsFor = { src: e.data("source"), dst: e.data("target"), from: e.data("first_seen"), to: e.data("last_seen"),
+    flowsFor = { src: e.data("source"), dst: e.data("target"), from: e.data("open_from"), to: e.data("open_to"),
                  within: e.data("kept") ? e.data("kept").within : null };
     if (hasLogons()) showAccounts(flowsFor).catch(() => {});
     loadFlows(flowsFor, 0).catch((err) => fail(err));
@@ -972,7 +996,7 @@
 
   // The flow of a single-flow connection, marked or unmarked.
   async function toggleOnlyFlow(e) {
-    const conn = { src: e.data("source"), dst: e.data("target"), from: e.data("first_seen"), to: e.data("last_seen") };
+    const conn = { src: e.data("source"), dst: e.data("target"), from: e.data("open_from"), to: e.data("open_to") };
     const params = withRange(new URLSearchParams({ src: conn.src, dst: conn.dst, from: conn.from, to: conn.to,
                                                    offset: 0, limit: 1 }));
     const kept = e.data("kept");
@@ -987,7 +1011,7 @@
   function hostMenu(n, x, y, fromKeyboard) {
     nodeDetails(n);
     showMenu(x, y, [
-      { title: `${n.id()} @ ${n.data("anchor") || "now"}` },
+      { title: `${n.id()} @ ${contactsShown(n).join(" → ") || "now"}` },
       { label: "Expand inbound: who connected to it (past)", action: () => expand(n.id(), "in", "before") },
       { label: "Expand outbound: who it connected to (future)", action: () => expand(n.id(), "out", "after") },
       { label: "Expand outbound: who it connected to (past)", action: () => expand(n.id(), "out", "before") },
@@ -1063,11 +1087,8 @@
     if (compromised.has(n.id())) {
       return [{ label: "Unmark compromised", action: () => confirmUnmark(n.id()) }];
     }
-    const items = [];
-    if (n.data("anchor")) {
-      items.push({ label: `Mark compromised at ${n.data("anchor")}`,
-                   action: () => markCompromised(n.id(), n.data("anchor")) });
-    }
+    const items = contactsShown(n).map((time) => ({ label: `Mark compromised at ${time}`,
+                                               action: () => markCompromised(n.id(), time) }));
     items.push({ label: "Mark compromised (time unknown)", action: () => markCompromised(n.id(), "") });
     return items;
   }
@@ -1209,8 +1230,8 @@
   // Earlier hosts that could have led to the edge's source, and later hosts its target
   // could have reached, following time order with at most `window` between hops.
   async function showThreatLine(e) {
-    const q = { op: "threatline", a: e.data("source"), b: e.data("target"), from: e.data("first_seen"),
-                to: e.data("last_seen"), window: $("window").value.trim() };
+    const q = { op: "threatline", a: e.data("source"), b: e.data("target"), from: e.data("open_from"),
+                to: e.data("open_to"), window: $("window").value.trim() };
     queries.push(q);
     const conn = flowsFor;                     // the connection's details, open since the click
     const r = await threatLineWith(q, true);
@@ -1230,8 +1251,7 @@
     cy.batch(() => {
       for (const n of r.nodes) line = line.union(addNode(n.id, n.time, {}));
       for (const ed of r.edges) {
-        line = line.union(mergeEdge(ed.source, ed.target, ed.role === "up" ? "in" : "out",
-                                    ed.count, ed.ports, ed.first_seen, ed.last_seen, ed.protocols));
+        line = line.union(mergeEdge(ed.source, ed.target, ed.role === "up" ? "in" : "out", ed));
       }
     });
     if (!say) return;
@@ -1250,7 +1270,7 @@
     const down = r.nodes.filter((n) => n.role === "down" || n.role === "both").length;
     let msg = `Threat line through ${a} → ${b}: ${up} earlier host(s) (violet), ` +
               `${down} later host(s) (teal); ≤ ${cfg.threat_hops} hops, ≤ ${q.window} ` +
-              "between hops. Click the background to clear.";
+              "at a host nobody marked. Click the background to clear.";
     if (r.truncated) msg += " WARNING: stopped at the host limit; the line is incomplete.";
     setStatus(msg, false, r.truncated);
     return r;
@@ -1265,15 +1285,22 @@
     return { src: conn.src, dst: conn.dst, start: f.start, sport: f.sport, dport: f.dport, proto: String(f.proto) };
   }
 
-  // Every marked host, as the server works them out (compromised.marked_hosts).
+  // When a mark says the attacker was in by, and active on the host from.
+  const markTimes = (time, since, unknown) => (time || unknown) + (since ? `, active from ${since}` : "");
+
+  // Every marked host, as the server works them out (compromised.marked_hosts, and `by` as
+  // compromised.reached: the latest a path may reach it, null for any time).
   function markedHosts(hosts, flows) {
-    const out = new Map(hosts.map((h) => [h.ip, { ip: h.ip, time: h.time, note: h.note || "", direct: true, count: 1 }]));
+    const out = new Map(hosts.map((h) => [h.ip, { ip: h.ip, time: h.time, since: h.since, by: h.time, note: h.note || "",
+                                                  direct: true, count: 1 }]));
     for (const f of flows) {
       for (const ip of new Set([f.src, f.dst])) {
-        if (!out.has(ip)) out.set(ip, { ip, time: null, note: "", direct: false, count: 0 });
+        if (!out.has(ip)) out.set(ip, { ip, time: null, since: null, by: f.start, note: "", direct: false, count: 0 });
         const row = out.get(ip);
         row.count += 1;
         if (row.time == null || f.start < row.time) row.time = f.start;
+        if (row.since != null && f.start < row.since) row.since = f.start;
+        if (row.by != null && f.start > row.by) row.by = f.start;
       }
     }
     const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
@@ -1285,7 +1312,7 @@
   }
 
   function setMarks(hosts, flows) {
-    marks = { hosts: hosts.map((h) => ({ ip: h.ip, time: h.time, note: h.note || "" })), flows: flows.slice() };
+    marks = { hosts: hosts.map((h) => ({ ip: h.ip, time: h.time, since: h.since || null, note: h.note || "" })), flows: flows.slice() };
     keepWorking();
     const rows = markedHosts(marks.hosts, marks.flows);
     compromised = new Map(rows.map((h) => [h.ip, h]));
@@ -1320,7 +1347,7 @@
   function renderCompromised(rows) {
     $("compromised-list").replaceChildren(...rows.map((h) => {
       const through = h.count - (h.direct ? 1 : 0);
-      return listEntry(`${h.ip} @ ${h.time || "time unknown"}`,
+      return listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`,
                        through && `${h.direct ? "marked, and " : ""}through ${through} marked flow(s)`,
                        "Remove", () => confirmUnmark(h.ip));
     }));
@@ -1338,28 +1365,34 @@
     }
   }
 
-  // Marking a host marked already keeps its note, and asks before changing its time (D37): the
-  // mark may be another analyst's.
-  async function markCompromised(ip, time) {
+  // Marking a host marked already keeps its note, and asks before changing its times (D37): the
+  // mark may be another analyst's. `since` (active from) left out: the mark's own stays.
+  async function markCompromised(ip, time, since) {
     const before = marks.hosts.find((h) => h.ip === ip);
-    const instant = (t) => (t ? Date.parse(t) : null);
-    if (before && instant(before.time) !== instant(time) &&
-        !window.confirm(`${ip} is marked compromised ${before.time ? `at ${before.time}` : "(time unknown)"} ` +
-                        `${localMap ? "in this map" : "for everyone"}. Change it to ${time || "time unknown"}?`)) {
+    const instant = (v) => (v ? Date.parse(v) : null);
+    const active = since === undefined ? before && before.since : since;
+    if (before && (instant(before.time) !== instant(time) || instant(before.since) !== instant(active)) &&
+        !window.confirm(`${ip} is marked compromised ${before.time ? "at " : ""}` +
+                        `${markTimes(before.time, before.since, "(time unknown)")} ${localMap ? "in this map" : "for everyone"}. ` +
+                        `Change it to ${markTimes(time, active, "time unknown")}?`)) {
       return false;
     }
     let local = null;
-    if (localMap) {      // checked and written as the server would (an IP, a time to the ms)
-      const params = new URLSearchParams({ ip });
-      if (time) params.set("ts", time);
-      const r = await getJSON(`/api/resolve?${params}`);
-      local = { ip: r.ip, time: time ? r.anchor : null, note: before ? before.note : "" };
+    if (localMap) {      // checked and written as the server would (an IP, times to the ms)
+      const resolved = async (ts) => {
+        const params = new URLSearchParams({ ip });
+        if (ts) params.set("ts", ts);
+        const r = await getJSON(`/api/resolve?${params}`);
+        return { ip: r.ip, time: ts ? r.anchor : null };
+      };
+      const [by, from] = [await resolved(time), await resolved(active)];
+      local = { ip: by.ip, time: by.time, since: from.time, note: before ? before.note : "" };
     }
-    // No note sent: the server keeps the one it has, which may be newer than this page's copy.
-    await changeMarks(() => write("/api/compromised", "POST", { ip, time }),
+    // Not sent, the server keeps what it has, which may be newer than this page's copy.
+    await changeMarks(() => write("/api/compromised", "POST", { ip, time, since }),
                       () => { marks.hosts = marks.hosts.filter((h) => h.ip !== local.ip).concat([local]); });
     refreshDetails(ip);
-    setStatus(`Marked ${ip} compromised${time ? " at " + time : " (time unknown)"}`);
+    setStatus(`Marked ${ip} compromised${time ? " at" : ""} ${markTimes(time, active, "(time unknown)")}`);
     return true;
   }
 
@@ -1404,10 +1437,10 @@
 
   $("compromised-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const ip = $("compromised-ip").value.trim(), time = $("compromised-time").value.trim();
-    if (!ip) return;
-    markCompromised(ip, time).then((done) => done && clearForm(["compromised-ip", "compromised-time"], [ip, time]))
-      .catch((err) => fail(err));
+    const fields = ["compromised-ip", "compromised-time", "compromised-since"];
+    const values = fields.map((id) => $(id).value.trim());
+    if (!values[0]) return;
+    markCompromised(...values).then((done) => done && clearForm(fields, values)).catch((err) => fail(err));
   });
 
   // Other analysts' marks appear within a few seconds (D15); an opened map keeps its own.
@@ -1480,7 +1513,7 @@
 
   // Connections as first drawn, before the marks narrowed them.
   const drawn = (edges) => edges.map((e) => ({ source: e.data("source"), target: e.data("target"),
-                                               from: e.data("full").first_seen, to: e.data("full").last_seen }));
+                                               from: e.data("full").open_from, to: e.data("full").open_to }));
 
   // Show what /api/suspect said of each connection (null: nothing hidden): a hidden one goes, a
   // kept one shows only its marked and suspect flows (dashed if none is marked), and a host
@@ -1489,7 +1522,7 @@
     const hiddenNow = () => cy.elements(".mark-hidden").map((x) => x.id()).sort().join(" ");
     const before = hiddenNow();
     cy.batch(() => {
-      cy.elements().removeClass("mark-hidden suspect");
+      cy.elements().removeClass("mark-hidden suspect called-back");
       for (const e of cy.edges()) if (e.data("kept")) { e.removeData("kept"); e.data(shown(e.data("full"))); }
       if (entries) hideStranded(hideEdges(entries));
     });
@@ -1508,7 +1541,7 @@
       affected.add(x.source); affected.add(x.target);
       if (x.status === "hidden") { e.addClass("mark-hidden"); continue; }
       e.data(Object.assign(shown(x), { kept: { marked: x.marked, suspect: x.suspect, within: x.within } }));
-      if (!x.marked) e.addClass("suspect");
+      if (!x.marked) e.addClass(x.called_back ? "suspect called-back" : "suspect");
     }
     return affected;
   }
@@ -1521,11 +1554,14 @@
   }
 
   // ---- attack paths between marked hosts -------------------------------------------------
+  // The connection a hop goes over: a call back goes over one that its target opened.
+  const opened = (h) => (h.called_back ? [h.target, h.source] : [h.source, h.target]);
+
   function pathElements(p) {
     let els = cy.collection();
     for (const h of p.hops) {
       els = els.union(cy.getElementById(h.source)).union(cy.getElementById(h.target))
-        .union(cy.getElementById(`${h.source}->${h.target}`));
+        .union(cy.getElementById(opened(h).join("->")));
     }
     return els;
   }
@@ -1533,13 +1569,15 @@
   // Put paths on the map, their connections marked with `cls`.
   function drawPaths(paths, cls) {
     cy.batch(() => {
-      cy.edges().removeClass(cls);
+      cy.edges().removeClass(`${cls} ${cls}-back`);
       for (const p of paths) {
         for (const h of p.hops) {
-          addNode(h.source, h.start, {});
-          addNode(h.target, h.start, {});
+          addNode(h.source, h.time, {});
+          addNode(h.target, h.time, {});
           const ports = h.proto === "tcp" || h.proto === "udp" ? [h.dport] : [];
-          mergeEdge(h.source, h.target, "out", 1, ports, h.start, h.start, h.protocols).addClass(cls);
+          mergeEdge(...opened(h), "out", { count: 1, ports, protocols: h.protocols, first_seen: h.start, last_seen: h.start,
+                                           open_from: h.time, open_to: h.time })
+            .addClass(h.called_back ? `${cls} ${cls}-back` : cls);
         }
       }
       markEdges();
@@ -1567,18 +1605,22 @@
   const gapText = (from, to) => `+${duration(Math.max(0, (Date.parse(to) - Date.parse(from)) / 1000))}`;
   const LINE_PARTS = { up: "earlier", selected: "selected", down: "later" };
 
+  const callBack = (h) => `${h.target} connected to ${h.source}`;
+
   // {title, columns, rows: [{cells (the copied text), time, gap, hosts, meta, accounts, part}]}.
   function pathTimeline(p, what) {
-    const columns = ["Time", "Gap", "From", "To", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
+    const columns = ["Time", "Gap", "From", "To", "Opened by", "Opened", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
                      "Bytes sent", "Bytes received"];
     if (hasLogons()) columns.push("Accounts");
     const rows = p.hops.map((h, i) => {
-      const gap = i ? gapText(p.hops[i - 1].start, h.start) : "";
+      const gap = i ? gapText(p.hops[i - 1].time, h.time) : "";
       const accounts = accountNames(h.accounts);
-      const cells = [h.start, gap, h.source, h.target, h.proto, h.sport, h.dport,
+      const cells = [h.time, gap, h.source, h.target, opened(h)[0], h.start, h.proto, h.sport, h.dport,
                      h.protocols.map(protocolName).join("/"), h.packets, h.bytes, h.bytes_sent, h.bytes_received];
       if (hasLogons()) cells.push(accounts.join(", "));
-      return { cells, time: h.start, gap, hosts: `${h.source} → ${h.target}`, meta: flowMeta(h), accounts };
+      const meta = [h.called_back && callBack(h), h.start < h.time && `open since ${h.start}`, flowMeta(h)]
+        .filter((x) => x).join(" · ");
+      return { cells, time: h.time, gap, hosts: `${h.source} → ${h.target}`, meta, accounts };
     });
     const hosts = [p.hops[0].source, ...p.hops.map((h) => h.target)];
     return { title: `${what} ${hosts.join(" → ")}`, columns, rows };
@@ -1644,8 +1686,9 @@
   function pathItem(p, what) {
     const hosts = [p.hops[0].source, ...p.hops.map((h) => h.target)];
     // In spans: a timestamp wraps as a whole.
-    const [first, last] = [p.hops[0], p.hops[p.hops.length - 1]].map((h) => el("span", { textContent: h.start }));
+    const [first, last] = [p.hops[0], p.hops[p.hops.length - 1]].map((h) => el("span", { textContent: h.time }));
     const li = el("li", { className: "path", textContent: hosts.join(" → ") }, el("small", {}, first, " → ", last));
+    if (p.hops[0].called_back) li.append(el("small", { textContent: callBack(p.hops[0]) }));
     const accounts = pathAccounts(p);
     if (accounts) {
       li.append(accounts);
@@ -1687,16 +1730,17 @@
   }
 
   // ---- every path between two hosts -----------------------------------------
-  function compromiseTime(ip) {
+  // The attacker leaves the first host once active on it, and is in on the second by its time.
+  function compromiseTime(ip, end) {
     const h = compromised.get(ip);
-    return (h && h.time) || "";
+    return (h && (end === "src" ? h.since : h.by)) || "";
   }
 
   // From the host menu: set one end (with its compromise time, if marked); search once both are set.
   function routeEnd(ip, end) {
     const other = end === "src" ? "dst" : "src";
     $(`route-${end}`).value = ip;
-    $(`route-${end}-time`).value = compromiseTime(ip);
+    $(`route-${end}-time`).value = compromiseTime(ip, end);
     const otherIp = $(`route-${other}`).value.trim();
     if (otherIp && otherIp !== ip) return findRoutes();
     $(`route-${other}`).focus();
@@ -1707,7 +1751,7 @@
   async function findRoutesBetween(src, dst) {
     for (const [end, ip] of [["src", src], ["dst", dst]]) {
       $(`route-${end}`).value = ip;
-      $(`route-${end}-time`).value = compromiseTime(ip);
+      $(`route-${end}-time`).value = compromiseTime(ip, end);
     }
     await findRoutes();
   }
@@ -1745,7 +1789,7 @@
       const edges = cy.edges(".route");
       focus(edges.union(edges.connectedNodes()));
     }
-    setStatus(`${summary} At most ${cfg.threat_hops} hops, ${q.window} between hops.` +
+    setStatus(`${summary} At most ${cfg.threat_hops} hops, ${q.window} at a host nobody marked.` +
               (r.paths.length ? " Click the background to clear." : ""), false, r.truncated);
   }
 
@@ -1813,22 +1857,15 @@
     if (q.limit) params.set("limit", q.limit);
     const r = await ask("/api/contacts", params);
     const hosts = new Map(r.hosts.map((h) => [h.ip, h]));
-    const first = new Map();                   // each of the target's addresses: its first contact
-    for (const e of r.connections) {
-      const t = hosts.has(e.source) ? e.target : e.source;
-      if (e.count && (!first.has(t) || e.first_seen < first.get(t))) first.set(t, e.first_seen);
-    }
     const drawn = new Set();
     cy.batch(() => {
       for (const e of r.connections) {
         if (!e.count) continue;
         const inside = hosts.has(e.source) ? e.source : e.target;
         const outside = inside === e.source ? e.target : e.source;
-        addNode(outside, first.get(outside));
-        addNode(inside, hosts.get(inside).first_seen);
+        for (const ip of [outside, inside]) addNode(ip, e.open_from || e.first_seen, {}, e.open_to || e.last_seen);
         drawn.add(inside);
-        const data = edgeData(e.source, e.target, inside === e.source ? "out" : "in", e.count, e.ports,
-                              e.first_seen, e.last_seen, e.protocols);
+        const data = edgeData(e.source, e.target, inside === e.source ? "out" : "in", e);
         const shown = cy.getElementById(data.id);
         if (shown.nonempty()) shown.data(data); else cy.add({ group: "edges", data });
       }
@@ -1870,8 +1907,6 @@
         await edgeWith(q);
       }
     }
-    const n = cy.getElementById(h.ip);
-    if (n.nonempty() && !n.data("anchor")) n.data("anchor", h.first_seen);
     relayout();
     hidingDue();
     for (const li of $("contact-list").children) {
@@ -1906,7 +1941,7 @@
   async function exportCsv() {
     const r = await ask("/api/export", windowParams(), { edges: drawn(cy.edges()) });
     const name = fileStem();
-    saveFile(new Blob([csv(["ip", "time", "note", "marked", "count"], r.hosts)], { type: "text/csv" }),
+    saveFile(new Blob([csv(["ip", "time", "since", "note", "marked", "count"], r.hosts)], { type: "text/csv" }),
              `threatbridge-${name}-hosts.csv`);
     saveFile(new Blob([csv(["start", "end", "src", "sport", "dst", "dport", "proto", "protocols", "packets", "bytes",
                             "bytes_sent", "bytes_received", "community_id", "accounts", "status"], r.flows)], { type: "text/csv" }),
@@ -1978,8 +2013,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     sections.push({ title: "Map", parts: [{ image }, { text: `${cy.nodes().not(".mark-hidden").length} host(s), ` +
                                                              `${cy.edges().not(".mark-hidden").length} connection(s).` }] });
     sections.push({ title: "Marked hosts", parts: [exported.hosts.length
-      ? table(["Host", "Time", "Note", "Marked", "Marked flows"],
-              exported.hosts.map((h) => [h.ip, dash(h.time), h.note, h.marked, h.count]))
+      ? table(["Host", "In by", "Active from", "Note", "Marked", "Marked flows"],
+              exported.hosts.map((h) => [h.ip, dash(h.time), dash(h.since), h.note, h.marked, h.count]))
       : none] });
     const flowColumns = ["start", "end", "src", "sport", "dst", "dport", "proto", "protocols", "packets", "bytes",
                          "bytes_sent", "bytes_received", "community_id", "accounts", "status"];
@@ -2128,12 +2163,12 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   // highlights, the view and the toolbar, and the filters, the marks and the queries the map
   // was built from (D19). Opening one takes only the fields below from it; version 1 too.
   const MAP_VERSION = 2;
-  const NODE_FIELDS = ["anchor", "root", "depth", "expandedIn", "expandedOut"];
-  const EDGE_FIELDS = ["first_seen", "last_seen"];
-  const HIGHLIGHTS = ["up", "down", "line-selected", "faded", "attack", "route"];
+  const NODE_FIELDS = ["anchor", "last", "root", "depth", "expandedIn", "expandedOut"];
+  const EDGE_FIELDS = ["first_seen", "last_seen", "open_from", "open_to"];
+  const HIGHLIGHTS = ["up", "down", "line-selected", "faded", "attack", "attack-back", "route", "route-back"];
   const SETTINGS = ["ip", "ts", "direction", "window", "range-from", "range-to", "order", "limit",
                     "route-src", "route-src-time", "route-dst", "route-dst-time"];
-  const QUERY_FIELDS = ["op", "ip", "ts", "direction", "time", "anchor", "window", "limit", "order", "a", "b", "from", "to",
+  const QUERY_FIELDS = ["op", "ip", "ts", "direction", "time", "anchor", "last", "window", "limit", "order", "a", "b", "from", "to",
                         "src", "dst", "src_time", "dst_time", "id", "source", "target"];
 
   function pick(from, fields) {
@@ -2252,9 +2287,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const protocols = Array.isArray(e.protocols)
       ? [...new Set(e.protocols.filter((p) => isText(p) && p.length > 0 && p.length <= 40)
         .map((p) => PROTOCOL_ALIASES[p] || p))] : [];
-    const t = pick(e, EDGE_FIELDS);
-    return mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out", Number.isFinite(e.count) ? e.count : 0,
-                     ports, t.first_seen, t.last_seen, protocols);
+    return mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out",
+                     Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols }));
   }
 
   // A saved view, if well formed; else the whole map.
@@ -2275,7 +2309,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     }
     return [...cy.nodes().map((n) => ({ op: "node", id: n.id(), data: pick(n.data(), NODE_FIELDS) })),
             ...cy.edges().map((e) => ({ op: "edge", source: e.data("source"), target: e.data("target"),
-                                        direction: e.data("direction"), from: e.data("first_seen"), to: e.data("last_seen") }))
+                                        direction: e.data("direction"), from: e.data("open_from"), to: e.data("open_to") }))
               .filter((q) => q.from)];
   }
 
@@ -2286,7 +2320,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const isFlow = (f) => f && isText(f.src) && isText(f.dst) && isText(f.start) && Number.isInteger(f.sport) &&
       Number.isInteger(f.dport) && isText(f.proto);
     return [list(saved.hosts).filter((h) => h && isText(h.ip))
-              .map((h) => ({ ip: h.ip, time: isText(h.time) ? h.time : null, note: isText(h.note) ? h.note : "" })),
+              .map((h) => ({ ip: h.ip, time: isText(h.time) ? h.time : null,
+                             since: isText(h.since) ? h.since : null, note: isText(h.note) ? h.note : "" })),
             list(saved.flows).filter(isFlow).map((f) => pick(f, ["src", "dst", "start", "sport", "dport", "proto", "note"]))];
   }
 

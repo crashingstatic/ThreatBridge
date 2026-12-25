@@ -4,7 +4,7 @@ Attack chains go into a case with known hops, and each is looked for the way an 
 from two indicators: the victim's first contact with its command-and-control address (the
 victim and that time), and an alert on the chain's last hop (that connection and its time).
 
-- Suspect connections (D16): the victim marked compromised at its first contact. Which true
+- Suspect connections (D16): the victim marked compromised, in by its first contact. Which true
   hops are suspect, and how many hosts the analyst is pointed at.
 - Attack paths (ATK-1): between the victim at its first contact and the last hop's target at
   its time. Which true hops' host pairs lie on a listed path (a path shows the earliest flow of
@@ -16,7 +16,8 @@ victim and that time), and an alert on the chain's last hop (that connection and
 - Every host marked (ATK-1): all the chain's hosts, each at the time the attacker reached it.
   Which of the attacker's own steps lie on a path between the two hosts they join.
 
-Each against the hosts active over the chain's span, with the time each took.
+Marks say only when the attacker was in by, as one made from an alert does. Each is against the
+hosts active over the chain's span, with the time it took.
 
 The first chains (chains()) move forward every 10 to 40 minutes, which is the very rule the
 search follows, so they can only show that something broke. The other attackers (ATTACKERS)
@@ -38,7 +39,8 @@ from types import SimpleNamespace
 from . import analysis
 from .backends import TIME_SLACK, CaseBackend
 from .config import Config
-from .graph import build_graph
+from .analysis import Mark
+from .graph import build_graph, count_open
 from .model import Flow
 
 T0 = 1_714_564_800.0                      # 2024-05-01T12:00:00Z
@@ -186,18 +188,19 @@ def inject(flows, found_chains, seed=3):
 
 
 def _active(g, lo, hi):
-    """The hosts with a flow that started in [lo, hi]."""
-    found = set()
-    for a, b, data in g.edges(data=True):
-        times = data["times"]
-        i = next((k for k, t in enumerate(times) if t >= lo), None)
-        if i is not None and times[i] <= hi:
-            found.update((a, b))
-    return found
+    """The hosts with a flow open at some time in [lo, hi]."""
+    return {h for a, b, edge in g.edges(data=True) if count_open(edge, lo, hi) for h in (a, b)}
 
 
-def _within(t, runs, tolerance):
-    return any(a - tolerance <= t <= b + tolerance for a, b in runs)
+def _suspects(g, marks, window, max_hops, slack):
+    """analysis.suspects, both kinds in one: {(src, dst): intervals}."""
+    lines, back = analysis.suspects(g, marks, window, max_hops, slack=slack)
+    return {pair: lines.get(pair, []) + back.get(pair, []) for pair in {**lines, **back}}
+
+
+def _within(t, end, runs, tolerance):
+    """Whether a hop, open from t to end, was open during one of the runs."""
+    return any(a - tolerance <= end and t <= b + tolerance for a, b in runs)
 
 
 def measure(backend, chain, window=timedelta(hours=24), max_hops=6, max_hosts=300, max_paths=500,
@@ -212,29 +215,30 @@ def measure(backend, chain, window=timedelta(hours=24), max_hops=6, max_hosts=30
     a, b, _, alerted = chain.hops[-1]
     route, t_last = _route(chain), _reached(chain)[-1]
     every = ([chain.contact] if chain.contact else []) + chain.hops
+    lasts = [None] * (len(every) - len(chain.hops)) + (chain.lasts or [None] * len(chain.hops))
     hosts = {h for s, d, _, _ in every for h in (s, d)}
     seen = sum(1 for s, d, _, t in every
-               if g.has_edge(s, d) and any(abs(u - t) <= max(TIME_SLACK, tolerance) for u in g[s][d]["times"]))
+               if g.has_edge(s, d) and any(abs(u - t) <= max(TIME_SLACK, tolerance) for u in g[s][d]["starts"]))
     out = {"active": len(_active(g, t0 - w, t_last + w)), "seen": seen, "hops": len(every)}
 
     clock = time.perf_counter()
-    key = (victim, t0, w, max_hops, tolerance)
+    key, slack = (victim, t0, w, max_hops, tolerance), max(TIME_SLACK, tolerance)
     if cache is not None and key in cache:
         found = cache[key]
     else:
-        found = analysis.suspects(g, {victim: t0}, w, max_hops, slack=max(TIME_SLACK, tolerance))
+        found = _suspects(g, {victim: Mark(t0)}, w, max_hops, slack)
         if cache is not None:
             cache[key] = found
     out["suspects"] = {
-        "found": sum(1 for (s, d, _, t) in every if _within(t, found.get((s, d), []), tolerance)),
+        "found": sum(1 for (s, d, _, t), last in zip(every, lasts)
+                     if _within(t, t + (last or 0), found.get((s, d), []), tolerance)),
         "of": len(every), "hosts": len({h for pair in found for h in pair}), "seconds": time.perf_counter() - clock}
 
     clock = time.perf_counter()
-    pairs = analysis.attack_paths(g, {victim: t0, b: t_last}, w, max_hops, data_start=None,
-                                  slack=max(TIME_SLACK, tolerance), max_paths=max_paths)
+    pairs = analysis.attack_paths(g, {victim: Mark(t0), b: Mark(t_last)}, w, max_hops, slack=slack, max_paths=max_paths)
     paths = [p for x, y, ps, _ in pairs if (x, y) == (victim, b) for p in ps]
     cut = any(c for x, y, _, c in pairs if (x, y) == (victim, b))
-    on_paths = {(h.src, h.dst) for p in paths for h in p}
+    on_paths = {(h.dst, h.src) if h.back else (h.src, h.dst) for p in paths for h in p}     # as their flows run
     steps = [{x, y} for x, y in zip(route, route[1:])]
     out["paths"] = {
         "found": sum(1 for s, d, _, _ in chain.hops if (s, d) in on_paths), "of": len(chain.hops),
@@ -242,15 +246,15 @@ def measure(backend, chain, window=timedelta(hours=24), max_hops=6, max_hosts=30
         "hosts": len({h for p in paths for hop in p for h in (hop.src, hop.dst)}), "seconds": time.perf_counter() - clock}
 
     clock = time.perf_counter()
-    up, down = analysis.threat_line(g, a, b, alerted - tolerance, alerted + tolerance, w, max_hops, max_hosts=max_hosts)
+    up, down = analysis.threat_line(g, a, b, alerted - tolerance, alerted + tolerance, w, max_hops, max_hosts=max_hosts,
+                                    slack=slack)
     line = set(up.allowed) | set(down.allowed)
     out["line"] = {"found": len(hosts & line), "of": len(hosts), "hosts": len(line),
                    "truncated": up.truncated or down.truncated, "seconds": time.perf_counter() - clock}
 
     clock = time.perf_counter()
-    marks = {victim: t0, **dict(zip(route[1:], _reached(chain)))}
-    pairs = analysis.attack_paths(g, marks, w, max_hops, data_start=None, slack=max(TIME_SLACK, tolerance),
-                                  max_paths=max_paths)
+    marks = {h: Mark(t) for h, t in zip(route, [t0, *_reached(chain)])}
+    pairs = analysis.attack_paths(g, marks, w, max_hops, slack=slack, max_paths=max_paths)
     joined = {(x, y): any({h.src, h.dst} == {x, y} for p in ps for h in p) for x, y, ps, _ in pairs}
     out["marked"] = {"found": sum(joined.get(step, False) for step in zip(route, route[1:])), "of": len(route) - 1,
                      "seconds": time.perf_counter() - clock}
@@ -275,23 +279,26 @@ def attacks(seed=1):
 
 
 def _case(flows):
-    return SimpleNamespace(graph=build_graph((f.src, f.dst, f.start) for f in flows))
+    return SimpleNamespace(graph=build_graph((f.src, f.dst, f.start, f.end) for f in flows))
 
 
-def no_attack(seed=1, pairs=300, max_hops=6, window=timedelta(hours=24), managed_too=False):
+def no_attack(seed=1, pairs=300, max_hops=6, window=timedelta(hours=24), managed_too=False, since=False):
     """An office nobody attacked: a workstation and a server marked compromised half an hour to
     two hours apart, `pairs` times. How many are joined by an attack path all the same, the most
-    paths a pair got, and how many hosts marking the workstation alone points at (the median)."""
+    paths a pair got, and how many hosts marking the workstation alone points at (the median).
+    With `since`, the marks say that the attacker was active from that time on, too."""
     flows, ws = office(seed)
     g = _case(flows + (managed(ws) if managed_too else [])).graph
     rng, joined, most, pointed, w = random.Random(seed + 4), 0, 0, [], window.total_seconds()
     for _ in range(pairs):
         a, b, t = rng.choice(ws), rng.choice([DC, FILES, *APPS]), T0 + rng.uniform(1, 6) * 3600
-        found = analysis.attack_paths(g, {a: t, b: t + rng.uniform(0.5, 2) * 3600}, w, max_hops, slack=TIME_SLACK, max_paths=500)
+        later = t + rng.uniform(0.5, 2) * 3600
+        marks = {a: Mark(t, t if since else None), b: Mark(later, later if since else None)}
+        found = analysis.attack_paths(g, marks, w, max_hops, slack=TIME_SLACK, max_paths=500)
         paths = [p for x, y, ps, _ in found if (x, y) == (a, b) for p in ps]
         joined, most = joined + bool(paths), max(most, len(paths))
         if len(pointed) < 20:
-            pointed.append(len({h for pair in analysis.suspects(g, {a: t}, w, max_hops, slack=TIME_SLACK) for h in pair}))
+            pointed.append(len({h for pair in _suspects(g, {a: marks[a]}, w, max_hops, TIME_SLACK) for h in pair}))
     return {"joined": joined, "of": pairs, "most": most, "suspect_hosts": sorted(pointed)[len(pointed) // 2]}
 
 
@@ -337,10 +344,12 @@ def main():
         if name.startswith("waits"):
             rows[name + ", 4-day Window"] = [(c.name, measure(case, c, window=timedelta(days=4))) for c in found]
     print(summary(rows) + "\n")
-    print("| No attack | Pairs joined by a path | Most paths | Suspect hosts, one workstation marked |\n|---|---|---|---|")
+    print("| No attack | Marks say | Pairs joined by a path | Most paths | Suspect hosts, one workstation marked |\n"
+          "|---|---|---|---|---|")
     for name, managed_too in (("office", False), ("office with a management server", True)):
-        r = no_attack(managed_too=managed_too)
-        print(f"| {name} | {r['joined']}/{r['of']} | {r['most']} | {r['suspect_hosts']} |")
+        for says, since in (("in by", False), ("in by, and active from then", True)):
+            r = no_attack(managed_too=managed_too, since=since)
+            print(f"| {name} | {says} | {r['joined']}/{r['of']} | {r['most']} | {r['suspect_hosts']} |")
 
 
 if __name__ == "__main__":

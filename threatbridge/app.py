@@ -27,7 +27,7 @@ from .sessions import Conflict, NotFound, SessionStore
 from .soc import SocClient
 
 log = logging.getLogger("threatbridge")
-API_VERSION = 1   # D20: goes up only when something is removed or changes meaning
+API_VERSION = 2   # D20: goes up only when something is removed or changes meaning
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 OPENAPI = os.path.join(os.path.dirname(__file__), "openapi.json")   # D21
 MAX_HOPS = 20
@@ -319,7 +319,11 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         limit = max(1, min(int_arg("limit", cfg.default_limit), cfg.max_limit))
         order = parse_order(a.get("order"))
 
-        start, end = clip(*time_range(anchor, direction, window, side), range_arg())
+        last = (a.get("ts_last") or "").strip()
+        start, end = time_range(anchor, direction, window, side, parse_time(last) if last else None)
+        if side == "after" and ip in reached(*marks_arg()):      # a marked host stays compromised (D41)
+            end = max(end, (getattr(backend, "span", None) or (None, None))[1] or parse_time(None))
+        start, end = clip(start, end, range_arg())
         res = (backend.neighbors(ip, direction, start, end, limit, order, exclusions(), scope_arg())
                if start <= end else {"peers": [], "distinct_peers": 0, "truncated": False})
         return jsonify(ip=ip, direction=direction, time=side, order=order, anchor=fmt_time(anchor),
@@ -461,8 +465,9 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     @app.post("/api/compromised")
     def api_compromised_mark():
         body = json_body()
-        marks = compromised.mark(body.get("ip"), body.get("time"), body.get("note"))
-        log.info("marked compromised: %s at %s", body.get("ip"), body.get("time") or "unknown time")
+        marks = compromised.mark(body.get("ip"), body.get("time"), body.get("note"), body.get("since"))
+        log.info("marked compromised: %s, in by %s, active from %s", body.get("ip"), body.get("time") or "unknown",
+                 body.get("since") or "unknown")
         return jsonify(**marks)
 
     @app.delete("/api/compromised")
@@ -523,7 +528,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             raise ValidationError("the conversation is outside the time range")
         res = backend.threat_line(a, b, first, last, window_arg(args().get("window")),
                                   hops_arg(), exclusions(), cfg.threat_max_hosts, bounds,
-                                  scope=scope_arg())
+                                  scope=scope_arg(), marks=reached(*marks_arg()))
         return jsonify(a=a, b=b, **res)
 
     @app.route("/api/paths", methods=["GET", "POST"])
@@ -542,7 +547,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         if src == dst:
             raise ValidationError("src and dst are the same host")
         res = backend.paths_between(src, dst, time_arg("src_time"), time_arg("dst_time"), window, hops,
-                                    exclusions(), bounds, cfg.max_paths, scope=scope)
+                                    exclusions(), bounds, cfg.max_paths, scope=scope, marks=reached(*marks_arg()))
         return jsonify(src=src, dst=dst, **res)
 
     @app.post("/api/suspect")

@@ -22,7 +22,11 @@ const waitStatus = (re) => page.waitForFunction(
   (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-const anchorOf = (id) => page.evaluate((i) => window.threatbridge.cy.getElementById(i).data("anchor"), id);
+// A host's first contact, and its last if it is a minute or more later.
+const contactsOf = (id) => page.evaluate((i) => {
+  const n = window.threatbridge.cy.getElementById(i), [first, last] = [n.data("anchor"), n.data("last")];
+  return last && Date.parse(last) - Date.parse(first) >= 60000 ? [first, last] : [first];
+}, id);
 const detail = (name) => page.$$eval("#detail-body dt", (dts, n) => {
   const dt = dts.find((d) => d.textContent === n);
   return dt ? dt.nextElementSibling.textContent : null;
@@ -88,13 +92,13 @@ try {
 
   // 2. Right-click a peer: its menu, for Security Onion data; then expand outbound (future).
   const peer = await at("node[!root]", "node");
-  const peerAnchor = await anchorOf(peer.id);
+  const peerTimes = await contactsOf(peer.id);
   await page.mouse.click(peer.x, peer.y, { button: "right" });
   assert.deepEqual(await menuItems(), [
-    `${peer.id} @ ${peerAnchor}`, "Expand inbound: who connected to it (past)",
+    `${peer.id} @ ${peerTimes.join(" → ")}`, "Expand inbound: who connected to it (past)",
     "Expand outbound: who it connected to (future)", "Expand outbound: who it connected to (past)",
     "Expand inbound: who connected to it (future)", "", "Open host in SOC dashboard",
-    `Mark compromised at ${peerAnchor}`, "Mark compromised (time unknown)", "Remove from map",
+    ...peerTimes.map((t) => `Mark compromised at ${t}`), "Mark compromised (time unknown)", "Remove from map",
     "Add to shared exclude list"]);
   await page.click("text=Expand outbound");
   await page.waitForFunction(() => window.threatbridge.cy.edges("[direction='out']").length > 0);
@@ -172,7 +176,7 @@ try {
   // 4b. Marking a host compromised from its menu, with the time unknown or at its anchor: the
   //     status line, the details panel, the menu and the side panel follow.
   const victim = await at("node[!root]", "node");
-  const victimAnchor = await anchorOf(victim.id);
+  const [victimAnchor] = await contactsOf(victim.id);
   const rightClickVictim = async () => {
     const p = await at(`node[id = "${victim.id}"]`, "node");
     await page.mouse.click(p.x, p.y, { button: "right" });

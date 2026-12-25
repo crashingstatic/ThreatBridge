@@ -19,7 +19,7 @@ from .model import STATES, Flow
 from .progress import QUIET, counted
 from .sources.unread import NotRead
 
-VERSION = "14"  # changes when flows are read or scored differently, so older stores are rebuilt
+VERSION = "15"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
 CREATE TABLE flow (src TEXT, dst TEXT, sport INTEGER, dport INTEGER, proto TEXT,
                    start_ts REAL, end_ts REAL, packets INTEGER, bytes INTEGER, source TEXT,
@@ -36,7 +36,7 @@ CREATE TABLE unread (file TEXT, reason TEXT, count INTEGER, whole INTEGER, ask I
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 _INDEXES = """
-CREATE INDEX flow_pair ON flow (src, dst, start_ts, state);
+CREATE INDEX flow_pair ON flow (src, dst, start_ts, end_ts, state);
 CREATE INDEX flow_stopped ON flow (state) WHERE state <> '';
 """
 _INSERT_UNREAD = "INSERT INTO unread VALUES (?,?,?,?,?,?)"
@@ -45,28 +45,30 @@ _TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "un
 _FAR = 1e18  # seconds
 _COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service, " \
     "f.state, f.bytes_sent, f.bytes_received"
-# Destination ports and protocols per peer, for flows between a host and its peers (one JSON
-# array parameter).
-_DETAILS = ("SELECT f.{peer}, f.dport, f.proto, f.service, count(*) FROM flow AS f WHERE f.{host} = ? "
-            "AND f.{peer} IN (SELECT value FROM json_each(?)) AND f.start_ts BETWEEN ? AND ? AND ({where}) "
+# First and last start, destination ports and protocols per peer, for flows between a host and its
+# peers (one JSON array parameter) open at some time in a span.
+_DETAILS = ("SELECT f.{peer}, min(f.start_ts), max(f.start_ts), f.dport, f.proto, f.service, count(*) FROM flow AS f "
+            "WHERE f.{host} = ? AND f.{peer} IN (SELECT value FROM json_each(?)) AND f.start_ts <= ? AND f.end_ts >= ? "
+            "AND ({where}) "
             "GROUP BY f.{peer}, f.dport, f.proto, f.service")
 
-# Count, first/last start, destination ports and protocols of the flows src -> dst within a
-# JSON array of [lo, hi] intervals. CROSS JOIN keeps the intervals as the outer loop, so each
-# one is a range search on the flow_pair index.
-_IN_INTERVALS = ("FROM json_each(?) AS j CROSS JOIN flow AS f WHERE f.src = ? AND f.dst = ? "
-                 "AND f.start_ts BETWEEN json_extract(j.value, '$[0]') AND json_extract(j.value, '$[1]') "
-                 "AND ({})")
-_EDGE = "SELECT count(*), min(f.start_ts), max(f.start_ts) " + _IN_INTERVALS
+# Count, first/last start, last end, destination ports and protocols of the flows src -> dst that
+# were open at some time in a JSON array of [end of the one before, lo, hi] intervals (_intervals).
+# A flow counts in the first interval it was open in: it had started by the end of that one, not
+# of the one before. CROSS JOIN keeps the intervals as the outer loop, so each one is a range
+# search on the flow_pair index.
+_OPEN = ("AND f.start_ts > json_extract(j.value, '$[0]') AND f.start_ts <= json_extract(j.value, '$[2]') "
+         "AND f.end_ts >= json_extract(j.value, '$[1]') AND ({})")
+_IN_INTERVALS = "FROM json_each(?) AS j CROSS JOIN flow AS f WHERE f.src = ? AND f.dst = ? " + _OPEN
+_EDGE = "SELECT count(*), min(f.start_ts), max(f.start_ts), max(f.end_ts) " + _IN_INTERVALS
 _EDGE_DETAILS = "SELECT f.dport, f.proto, f.service, count(*) " + _IN_INTERVALS + \
     " GROUP BY f.dport, f.proto, f.service"
 _EDGE_ROWS = f"SELECT {_COLUMNS} " + _IN_INTERVALS + " ORDER BY f.start_ts, f.rowid LIMIT ? OFFSET ?"
 # The accounts on those flows (D28), each once.
-_EDGE_ACCOUNTS = ("SELECT DISTINCT l.account FROM json_each(?) AS j CROSS JOIN flow AS f JOIN logon AS l "
+_EDGE_ACCOUNTS = ("SELECT DISTINCT l.account FROM json_each(?) AS j CROSS JOIN flow AS f JOIN logon AS l "  # nosec B608 (constants)
                   "ON l.src = f.src AND l.dst = f.dst AND l.start_ts = f.start_ts AND l.sport IS f.sport "
-                  "AND l.dport IS f.dport AND l.proto = f.proto WHERE f.src = ? AND f.dst = ? "
-                  "AND f.start_ts BETWEEN json_extract(j.value, '$[0]') AND json_extract(j.value, '$[1]') "
-                  "AND ({}) ORDER BY l.account")
+                  "AND l.dport IS f.dport AND l.proto = f.proto WHERE f.src = ? AND f.dst = ? " + _OPEN +
+                  " ORDER BY l.account")
 
 
 def _where(where):
@@ -78,9 +80,13 @@ def _where(where):
 
 
 def _intervals(intervals):
-    """Disjoint [(lo, hi), ...] as a JSON parameter. JSON has no infinity: an open end
-    becomes a far-off time."""
-    return json.dumps([[max(lo, -_FAR), min(hi, _FAR)] for lo, hi in intervals])
+    """Sorted disjoint [(lo, hi), ...] as the JSON parameter of _OPEN. JSON has no infinity: an open
+    end becomes a far-off time."""
+    out, before = [], -2 * _FAR
+    for lo, hi in intervals:
+        out.append([before, max(lo, -_FAR), min(hi, _FAR)])
+        before = out[-1][2]
+    return json.dumps(out)
 
 
 def _ports_and_protocols(rows):
@@ -191,7 +197,7 @@ class FlowStore:
         db.executescript(_SCHEMA)
         with db, progress.stage("Saving the flows", len(flows)) as stage:
             db.executemany("INSERT INTO flow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                           ((f.src, f.dst, f.sport, f.dport, f.proto, f.start, f.end, f.packets,
+                           ((f.src, f.dst, f.sport, f.dport, f.proto, f.start, max(f.start, f.end), f.packets,
                              f.bytes, f.source, f.service, f.state, f.bytes_sent, f.bytes_received)
                             for f in counted(flows, stage)))
             db.executemany("INSERT INTO carries VALUES (?,?)",
@@ -245,9 +251,9 @@ class FlowStore:
     # ---- reading ----------------------------------------------------------------------
 
     def pairs(self, where=None):
-        """(src, dst, start) for every flow, or those `where` (see _where) selects."""
+        """(src, dst, start, end) for every flow, or those `where` (see _where) selects."""
         sql, params = _where(where)
-        query = f"SELECT f.src, f.dst, f.start_ts FROM flow AS f WHERE {sql}"   # nosec B608 (_where)
+        query = f"SELECT f.src, f.dst, f.start_ts, f.end_ts FROM flow AS f WHERE {sql}"   # nosec B608 (_where)
         return self._db().execute(query, params)
 
     def beacons(self, lo, hi, min_connections, min_score, limit):
@@ -261,11 +267,11 @@ class FlowStore:
             (min_connections, min_score, max(lo, -_FAR), min(hi, _FAR), limit)).fetchall()
 
     def long_connections(self, seconds, lo, hi, where, limit):
-        """Host pairs with flows lasting at least `seconds` that started within [lo, hi] and pass
+        """Host pairs with flows lasting at least `seconds` that were open in [lo, hi] and pass
         `where`, the longest first: (src, dst, such flows, longest, first start, last start)."""
         sql, params = _where(where)
         query = ("SELECT f.src, f.dst, count(*), max(f.end_ts - f.start_ts), min(f.start_ts), max(f.start_ts) "  # nosec B608 (_where)
-                 f"FROM flow AS f WHERE f.end_ts - f.start_ts >= ? AND f.start_ts BETWEEN ? AND ? AND ({sql}) "
+                 f"FROM flow AS f WHERE f.end_ts - f.start_ts >= ? AND f.end_ts >= ? AND f.start_ts <= ? AND ({sql}) "
                  "GROUP BY f.src, f.dst ORDER BY max(f.end_ts - f.start_ts) DESC, f.src, f.dst LIMIT ?")
         return self._db().execute(query, (seconds, max(lo, -_FAR), min(hi, _FAR), *params, limit)).fetchall()
 
@@ -288,6 +294,15 @@ class FlowStore:
         return self._db().execute(
             "SELECT start_ts, sport, dport, proto, account, event, logon_type, at, host, source FROM logon "
             "WHERE src = ? AND dst = ? AND start_ts BETWEEN ? AND ? ORDER BY start_ts, at", (src, dst, lo, hi)).fetchall()
+
+    def logons_open(self, src, dst, lo, hi):
+        """(start, sport, dport, proto, account, event) of the logon labels of the flows src -> dst
+        that were open at some time in [lo, hi]."""
+        return self._db().execute(
+            "SELECT l.start_ts, l.sport, l.dport, l.proto, l.account, l.event FROM logon AS l WHERE l.src = ? AND l.dst = ? "
+            "AND l.start_ts <= ? AND EXISTS (SELECT 1 FROM flow AS f WHERE f.src = l.src AND f.dst = l.dst "
+            "AND f.start_ts = l.start_ts AND f.sport IS l.sport AND f.dport IS l.dport AND f.proto = l.proto "
+            "AND f.end_ts >= ?) ORDER BY l.start_ts, l.at", (src, dst, hi, lo)).fetchall()
 
     def logon_count(self):
         return self._db().execute("SELECT count(*) FROM logon").fetchone()[0]
@@ -322,80 +337,81 @@ class FlowStore:
         return {state: found.get(state, 0) for state in STATES}
 
     def details(self, host, direction, peers, lo, hi, where=None):
-        """{peer: ({dport: count} of TCP/UDP flows, sorted protocols)} for flows into ("in")
-        or out of ("out") `host` from/to the given peers, started within [lo, hi]."""
+        """{peer: (first start, last start, {dport: count} of TCP/UDP flows, sorted protocols)} for
+        flows into ("in") or out of ("out") `host` from/to the given peers, open in [lo, hi]."""
         rows = {peer: [] for peer in peers}
         if peers:
             sql, params = _where(where)
             host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
             query = _DETAILS.format(host=host_col, peer=peer_col, where=sql)
-            for peer, *row in self._db().execute(query, (host, json.dumps(list(peers)), lo, hi, *params)):
+            for peer, *row in self._db().execute(query, (host, json.dumps(list(peers)), hi, lo, *params)):
                 rows[peer].append(row)
-        return {peer: _ports_and_protocols(r) for peer, r in rows.items()}
+        return {peer: (min(r[0] for r in found), max(r[1] for r in found), *_ports_and_protocols(r[2:] for r in found))
+                for peer, found in rows.items() if found}
 
     def edge(self, src, dst, intervals, where=None):
-        """(count, first start, last start, {dport: count} of TCP/UDP flows, sorted protocols)
-        for flows src -> dst that started within the disjoint intervals [(lo, hi), ...]."""
+        """(count, first start, last start, last end, {dport: count} of TCP/UDP flows, sorted
+        protocols) for flows src -> dst that were open in the disjoint intervals [(lo, hi), ...]."""
         db = self._db()
         sql, params = _where(where)
         args = (_intervals(intervals), src, dst, *params)
-        n, first, last = db.execute(_EDGE.format(sql), args).fetchone()
-        return (n, first, last, *_ports_and_protocols(db.execute(_EDGE_DETAILS.format(sql), args)))
+        n, first, last, end = db.execute(_EDGE.format(sql), args).fetchone()
+        return (n, first, last, end, *_ports_and_protocols(db.execute(_EDGE_DETAILS.format(sql), args)))
 
     def edge_accounts(self, src, dst, intervals, where=None):
-        """The accounts (D28) on the flows src -> dst that started within the intervals, sorted."""
+        """The accounts (D28) on the flows src -> dst that were open in the intervals, sorted."""
         sql, params = _where(where)
         rows = self._db().execute(_EDGE_ACCOUNTS.format(sql), (_intervals(intervals), src, dst, *params))  # nosec B608 (_where)
         return [account for (account,) in rows]
 
     def edge_flows(self, src, dst, intervals, where=None, limit=-1, offset=0):
-        """The flows src -> dst that started within the intervals, oldest first."""
+        """The flows src -> dst that were open in the intervals, oldest first."""
         sql, params = _where(where)
         rows = self._db().execute(_EDGE_ROWS.format(sql), (_intervals(intervals), src, dst, *params, limit, offset))
         return [Flow(*row) for row in rows]
 
     def count(self, src, dst, intervals, where=None):
-        """How many flows src -> dst started within the intervals."""
+        """How many flows src -> dst were open in the intervals."""
         sql, params = _where(where)
         return self._db().execute(_EDGE.format(sql), (_intervals(intervals), src, dst, *params)).fetchone()[0]
 
     def flows(self, src, dst, lo, hi, offset, limit, where=None, within=None):
-        """One page of the flows src -> dst that started within [lo, hi] (and, if given,
-        within the intervals `within`), oldest first."""
+        """One page of the flows src -> dst that were open in [lo, hi] (and, if given, in the
+        intervals `within` of it), oldest first."""
         intervals = [(lo, hi)] if within is None else [
             (max(a, lo), min(b, hi)) for a, b in within if max(a, lo) <= min(b, hi)]
         return self.edge_flows(src, dst, intervals, where, limit, offset)
 
-    def times(self, src, dst, lo, hi, where=None):
-        """The start times of the flows src -> dst within [lo, hi], sorted."""
+    def spans(self, src, dst, lo, hi, where=None):
+        """(start, end) of the flows src -> dst that were open in [lo, hi], by start."""
         sql, params = _where(where)
-        return [t for (t,) in self._db().execute(
-            f"SELECT f.start_ts FROM flow AS f WHERE f.src = ? AND f.dst = ? AND f.start_ts BETWEEN ? AND ? "  # nosec B608 (_where)
-            f"AND ({sql}) ORDER BY f.start_ts", (src, dst, lo, hi, *params))]
+        return self._db().execute(
+            f"SELECT f.start_ts, f.end_ts FROM flow AS f WHERE f.src = ? AND f.dst = ? AND f.start_ts <= ? "  # nosec B608 (_where)
+            f"AND f.end_ts >= ? AND ({sql}) ORDER BY f.start_ts", (src, dst, hi, lo, *params)).fetchall()
 
     def protocols(self, lo, hi, where=None):
-        """{protocol: how many flows carry it} of the flows that started within [lo, hi]."""
+        """{protocol: how many flows carry it} of the flows that were open in [lo, hi]."""
         sql, params = _where(where)
         out = {}
         for service, n in self._db().execute(
-                f"SELECT f.service, count(*) FROM flow AS f WHERE f.start_ts BETWEEN ? AND ? AND ({sql}) "  # nosec B608 (_where)
+                f"SELECT f.service, count(*) FROM flow AS f WHERE f.end_ts >= ? AND f.start_ts <= ? AND ({sql}) "  # nosec B608 (_where)
                 "GROUP BY f.service", (max(lo, -_FAR), min(hi, _FAR), *params)):
             for name in service.split(","):
                 out[name] = out.get(name, 0) + n
         return out
 
     def find(self, src, dst, start, sport, dport, proto):
-        """[(row id, start)] of the flows a mark names, unless they were stopped: `start` as flow lists show it, to the
+        """[(row id, start, end)] of the flows a mark names, unless they were stopped: `start` as flow lists show it, to the
         millisecond (rounded down)."""
         return self._db().execute(
-            "SELECT rowid, start_ts FROM flow WHERE src = ? AND dst = ? AND start_ts >= ? AND start_ts < ? "
+            "SELECT rowid, start_ts, end_ts FROM flow WHERE src = ? AND dst = ? AND start_ts >= ? AND start_ts < ? "
             "AND sport = ? AND dport = ? AND proto = ? AND state = ''",
             (src, dst, start - 1e-6, start + 0.001, sport, dport, proto)).fetchall()
 
-    def flow_at(self, src, dst, start, where=None):
-        """A flow src -> dst that started at exactly `start` (and that `where` selects)."""
+    def flow_at(self, src, dst, t, where=None):
+        """The last flow src -> dst to start of those open at `t` (and that `where` selects)."""
         sql, params = _where(where)
         row = self._db().execute(
-            f"SELECT {_COLUMNS} FROM flow AS f WHERE f.src = ? AND f.dst = ? AND f.start_ts = ? "  # nosec B608 (_where)
-            f"AND ({sql}) ORDER BY f.rowid LIMIT 1", (src, dst, start, *params)).fetchone()
+            f"SELECT {_COLUMNS} FROM flow AS f WHERE f.src = ? AND f.dst = ? AND f.start_ts <= ? "  # nosec B608 (_where)
+            f"AND f.end_ts >= ? AND ({sql}) ORDER BY f.start_ts DESC, f.rowid LIMIT 1", (src, dst, t, t, *params)).fetchone()
         return Flow(*row) if row else None

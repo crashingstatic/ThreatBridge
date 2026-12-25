@@ -60,10 +60,12 @@
         <p id="local-marks" class="local-marks" hidden>Showing the marks saved with <span id="local-marks-name"></span>,
           not the shared ones. Changes stay in this map until you share them.
           <button id="share-marks" type="button">Share</button></p>
-        <form id="compromised-form" class="entry-form">
+        <form id="compromised-form" class="entry-form route-form mark-form">
           <input id="compromised-ip" placeholder="10.0.0.5" spellcheck="false" autocomplete="off" aria-label="Host to mark compromised">
-          <input id="compromised-time" placeholder="time UTC (blank = unknown)" spellcheck="false" autocomplete="off"
-                 aria-label="When it was compromised (UTC)">
+          <input id="compromised-time" placeholder="in by (UTC)" spellcheck="false" autocomplete="off"
+                 aria-label="When the attacker was in by (UTC)">
+          <input id="compromised-since" placeholder="active from (UTC)" spellcheck="false" autocomplete="off"
+                 aria-label="When the attacker was active on it from (UTC)">
           <button type="submit">Mark</button>
         </form>
         <ul id="compromised-list" class="entries"></ul>
@@ -81,13 +83,15 @@
       <section id="routes">
         <h2>Paths between two hosts</h2>
         <p class="hint">Every way an attacker on the first host could have reached the second over
-          connections in the evidence: each hop opened by the host the attacker was on, in time
-          order, at most the Window after the hop before. IOC times are optional.</p>
+          connections in the evidence, in time order, waiting at most the Window at a host nobody
+          marked.</p>
         <form id="route-form" class="entry-form route-form">
           <input id="route-src" placeholder="from, e.g. 10.4.0.2" spellcheck="false" autocomplete="off" aria-label="From host">
-          <input id="route-src-time" placeholder="IOC time (optional)" spellcheck="false" autocomplete="off" aria-label="Its IOC time">
+          <input id="route-src-time" placeholder="active from (UTC)" spellcheck="false" autocomplete="off"
+                 aria-label="When the attacker was active on it from">
           <input id="route-dst" placeholder="to, e.g. 10.5.0.3" spellcheck="false" autocomplete="off" aria-label="To host">
-          <input id="route-dst-time" placeholder="IOC time (optional)" spellcheck="false" autocomplete="off" aria-label="Its IOC time">
+          <input id="route-dst-time" placeholder="in by (UTC)" spellcheck="false" autocomplete="off"
+                 aria-label="When the attacker was in by">
           <button type="submit">Find paths</button>
         </form>
         <p id="route-summary" class="hint"></p>
@@ -152,6 +156,7 @@
         <span><span class="sw compromised"></span> compromised</span>
         <span><span class="sw marked-line"></span> marked connection</span>
         <span><span class="sw suspect-line"></span> suspect connection</span>
+        <span><span class="sw called-line"></span> suspect: connected to a compromised host</span>
         <span><span class="sw attack"></span> attack path</span>
         <span><span class="sw route"></span> path between two hosts</span>
         <span id="legend-shared" hidden><span class="sw shared"></span> address held by several machines</span>

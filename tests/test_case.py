@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -80,13 +81,13 @@ def test_store_queries(tmp_path):
     store.write(FLOWS, {"x.example": {"10.0.0.1": [T, T + 1]}}, [("/e/cap.pcap", 10, 5)])
     assert store.stats() == (9, T + 10, T + 5001)
     assert store.details(H, "in", ["10.0.0.1", "10.0.0.2", "10.0.0.3"], T + 15, T + 45) == {
-        "10.0.0.1": ({445: 1, 3389: 1}, ["rdp", "smb"]), "10.0.0.2": ({22: 1}, ["ssh"]),
-        "10.0.0.3": ({}, [])}
-    assert store.details(H, "in", ["10.0.0.3"], 0, T * 2) == {"10.0.0.3": ({}, ["icmp"])}  # no ports
-    assert store.details(H, "out", ["10.0.0.20"], 0, T * 2) == {"10.0.0.20": ({443: 1}, ["ssl"])}
+        "10.0.0.1": (T + 20, T + 30, {445: 1, 3389: 1}, ["rdp", "smb"]),
+        "10.0.0.2": (T + 40, T + 40, {22: 1}, ["ssh"])}                # 10.0.0.3: nothing then
+    assert store.details(H, "in", ["10.0.0.3"], 0, T * 2) == {"10.0.0.3": (T + 60, T + 60, {}, ["icmp"])}  # no ports
+    assert store.details(H, "out", ["10.0.0.20"], 0, T * 2) == {"10.0.0.20": (T + 70, T + 70, {443: 1}, ["ssl"])}
     assert store.details("10.9.9.9", "in", [], 0, T * 2) == {}
-    assert store.edge("10.0.0.1", H, [(T, T + 25)]) == (2, T + 10, T + 20, {445: 2}, ["smb"])
-    assert store.edge("10.0.0.1", H, [(T, T + 15), (T + 25, T + 35)]) == (2, T + 10, T + 30,
+    assert store.edge("10.0.0.1", H, [(T, T + 25)]) == (2, T + 10, T + 20, T + 21, {445: 2}, ["smb"])
+    assert store.edge("10.0.0.1", H, [(T, T + 15), (T + 25, T + 35)]) == (2, T + 10, T + 30, T + 31,
                                                                        {445: 1, 3389: 1}, ["rdp", "smb"])
     assert store.edge("10.0.0.1", H, [(-float("inf"), float("inf"))])[0] == 3
     assert store.flow_at("10.0.0.2", H, T + 40) == FLOWS[3]
@@ -103,7 +104,8 @@ def test_store_pages_a_connections_flows_oldest_first(tmp_path):
     store.write(FLOWS[::-1], {}, [])
     assert [f.start for f in store.flows("10.0.0.1", H, T, T + 100, 0, 2)] == [T + 10, T + 20]
     assert [f.start for f in store.flows("10.0.0.1", H, T, T + 100, 2, 2)] == [T + 30]
-    assert store.flows("10.0.0.1", H, T + 11, T + 29, 0, 9) == [FLOWS[1]]
+    assert store.flows("10.0.0.1", H, T + 11.5, T + 29, 0, 9) == [FLOWS[1]]
+    assert store.flows("10.0.0.1", H, T + 11, T + 29, 0, 9) == FLOWS[:2]    # the first was open to T + 11
 
 
 def test_flows_with_the_same_start_page_without_gaps(tmp_path):
@@ -117,7 +119,7 @@ def test_flows_with_the_same_start_page_without_gaps(tmp_path):
 def test_flow_at_without_a_match(tmp_path):
     store = FlowStore(str(tmp_path / "case.db"))
     store.write(FLOWS, {}, [])
-    assert store.flow_at("10.0.0.1", H, T + 11) is None
+    assert store.flow_at("10.0.0.1", H, T + 11) == FLOWS[0] and store.flow_at("10.0.0.1", H, T + 12) is None
 
 
 def test_reuse_keeps_dns_and_ignores_file_order(tmp_path):
@@ -237,9 +239,10 @@ def test_a_link_to_the_case_database_stays_one(tmp_path):
 # ---- case backend queries -----------------------------------------------------------------
 
 def test_graph_keeps_every_flow():
-    g = build_graph((f.src, f.dst, f.start) for f in FLOWS)
+    g = build_graph((f.src, f.dst, f.start, f.end) for f in FLOWS)
     assert g.number_of_edges() == 7                            # host pairs
-    assert list(g["10.0.0.1"][H]["times"]) == [T + 10, T + 20, T + 30]
+    assert list(g["10.0.0.1"][H]["starts"]) == [T + 10, T + 20, T + 30]
+    assert list(g["10.0.0.1"][H]["ends"]) == [T + 11, T + 21, T + 31]
 
 
 def test_summary(backend):
@@ -508,12 +511,17 @@ def test_compromised_hosts_crud(chain_client):
     assert c.post("/api/compromised", json={"ip": H}).status_code == 403      # CSRF header
     r = c.post("/api/compromised", json={"ip": H, "time": "2024-05-01T12:10:00Z", "note": "EDR"},
                headers=WRITE).get_json()
-    assert r["hosts"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "note": "EDR", "direct": True, "count": 1}]
-    assert r["marked"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "note": "EDR"}]
+    assert r["hosts"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR", "direct": True, "count": 1}]
+    assert r["marked"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR"}]
+    r = c.post("/api/compromised", json={"ip": H, "time": "2024-05-01T12:10:00Z", "since": "2024-05-01T11:00:00Z"},
+               headers=WRITE).get_json()
+    since = {"since": "2024-05-01T11:00:00.000Z"}
+    assert r["marked"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "note": "EDR", **since}]
     r = c.post("/api/compromised", json={"ip": H, "time": ""}, headers=WRITE).get_json()
-    assert r["marked"] == [{"ip": H, "time": None, "note": "EDR"}]            # re-mark replaces, keeps the note
-    r = c.post("/api/compromised", json={"ip": H, "time": "", "note": ""}, headers=WRITE).get_json()
-    assert r["marked"] == [{"ip": H, "time": None, "note": ""}]               # unless given one
+    assert r["marked"] == [{"ip": H, "time": None, "note": "EDR", **since}]   # re-mark replaces, keeps the rest
+    r = c.post("/api/compromised", json={"ip": H, "time": "", "since": "", "note": ""}, headers=WRITE).get_json()
+    assert r["marked"] == [{"ip": H, "time": None, "since": None, "note": ""}]    # unless given it
+    assert c.post("/api/compromised", json={"ip": H, "since": "soon"}, headers=WRITE).status_code == 400
     assert c.post("/api/compromised", json={"ip": "nope"}, headers=WRITE).status_code == 400
     assert c.post("/api/compromised", json={"ip": H, "time": "soon"}, headers=WRITE).status_code == 400
     r = c.delete("/api/compromised", json={"ip": H}, headers=WRITE).get_json()
@@ -632,6 +640,44 @@ def test_path_list_is_capped_shortest_first(lateral):
     assert [route(p) for p in r["paths"]] == [[A, JUMP, B]] and r["truncated"] is True
 
 
+def test_expanding_a_host_with_several_times(tmp_path):
+    # A first reached at 12:00 and last at 14:00; Window 1 h.
+    T1, hour = T + 3600, 3600
+    flows = [flow("10.7.0.8", A, 445, T - 1.5 * hour), flow("10.7.0.9", A, 445, T - 0.5 * hour), flow(A, "10.7.0.1", 445, T + 0.5 * hour),
+             flow(A, "10.7.0.2", 445, T1 + 0.5 * hour), flow(A, "10.7.0.3", 445, T + 2.5 * hour), flow(A, "10.7.0.4", 445, T + 4 * hour),
+             replace(flow(A, "10.7.0.5", 445, T - 2 * hour), end=T + 5 * hour)]
+    cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False)
+    c = create_app(cfg, CaseBackend(cfg, flows=flows), ExcludeStore(str(tmp_path / "ex.json"))).test_client()
+
+    def peers(direction, q=""):
+        r = c.get(f"/api/neighbors?ip={A}&direction={direction}&ts=2024-05-01T12:00:00Z&window=1h{q}").get_json()
+        return {p["peer"][-1]: (p["open_from"][11:16], p["open_to"][11:16]) for p in r["peers"]}
+    last = "&ts_last=2024-05-01T14:00:00Z"
+    assert set(peers("out")) == {"1", "5"} and set(peers("out", last)) == {"1", "2", "3", "5"}
+    assert set(peers("in")) == {"9"} and set(peers("in", last)) == {"9"}            # to an hour before the first
+    # When each was open, within the time looked at: what a map takes the peer to have been reached at.
+    assert peers("out", last)["5"] == ("12:00", "15:00") and peers("out", last)["1"] == ("12:30", "12:30")
+    # Marked, it can be left at any time after: the Window no longer ends it.
+    c.post("/api/compromised", json={"ip": A}, headers=WRITE)
+    assert set(peers("out")) == {"1", "2", "3", "4", "5"} and peers("out")["5"] == ("12:00", "17:00")
+    assert set(peers("in")) == {"9"}
+    assert set(peers("out", "&range_to=2024-05-01T13:00:00Z")) == {"1", "5"}
+    assert c.get(f"/api/neighbors?ip={A}&direction=out&ts=2024-05-01T12:00:00Z&ts_last=soon").status_code == 400
+
+
+def test_a_connection_first_seen_with_the_data_is_found(tmp_path):
+    # Fix plan, item 30: a start in nanoseconds, rounded up in the API's milliseconds, and the
+    # first flow of the case: a host marked with no time reaches back to it.
+    first = T + 0.123456789
+    cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False)
+    c = create_app(cfg, CaseBackend(cfg, flows=[flow(A, B, 445, first), flow(B, FS, 445, T + 60)]),
+                   ExcludeStore(str(tmp_path / "ex.json"))).test_client()
+    for ip in (A, FS):
+        c.post("/api/compromised", json={"ip": ip}, headers=WRITE)
+    [pair] = c.get("/api/paths").get_json()["pairs"]
+    assert [route(p) for p in pair["paths"]] == [[A, B, FS]]
+
+
 @pytest.mark.parametrize("query", [f"src={A}&dst={A}", f"src={A}&dst=nope", f"src={A}",
                                    f"src={A}&dst={B}&src_time=soon"])
 def test_paths_between_validation(lateral, query):
@@ -654,12 +700,12 @@ def test_submillisecond_times_survive_the_round_trip(tmp_path):
 
 
 def test_the_time_range_allows_the_ui_rounding_at_its_start(client):
-    # Flows start at whole seconds plus nothing; a range starting at that millisecond keeps them,
-    # and one a millisecond later doesn't (UI times are rounded down to the millisecond).
+    # Flows last from one whole second to the next; a range starting at the millisecond one ends
+    # keeps it, and one two later doesn't (UI times are rounded down to the millisecond).
     base = f"/api/neighbors?ip={H}&direction=in&ts=2024-05-01T13:00:00Z&window=24h"
     peers = lambda q: {p["peer"] for p in client.get(base + q).get_json()["peers"]}  # noqa: E731
-    assert "10.0.0.2" in peers("&range_from=2024-05-01T12:00:40.000Z")
-    assert "10.0.0.2" not in peers("&range_from=2024-05-01T12:00:40.002Z")
+    assert "10.0.0.2" in peers("&range_from=2024-05-01T12:00:41.001Z")
+    assert "10.0.0.2" not in peers("&range_from=2024-05-01T12:00:41.002Z")
 
 
 def test_search_bounds_allow_the_ui_rounding(tmp_path):
@@ -801,9 +847,9 @@ def test_inside_hosts_that_talked_to_an_address(tmp_path):
     assert (r["target"], r["kind"], r["addresses"], r["start"], r["end"]) == (OUT1, "address", [OUT1], None, None)
     assert r["hosts"] == [
         {"ip": "10.0.0.5", "flows": 1, "out": 0, "in": 1, "first_seen": "2024-05-01T12:00:00.000Z",
-         "last_seen": "2024-05-01T12:00:00.000Z", "peers": [OUT1]},
+         "last_seen": "2024-05-01T12:00:01.000Z", "peers": [OUT1]},
         {"ip": "10.0.0.6", "flows": 2, "out": 2, "in": 0, "first_seen": "2024-05-01T12:01:00.000Z",
-         "last_seen": "2024-05-01T12:02:00.000Z", "peers": [OUT1]}]                       # earliest first
+         "last_seen": "2024-05-01T12:02:01.000Z", "peers": [OUT1]}]                       # earliest first
     assert (r["distinct_hosts"], r["truncated"]) == (2, False)
     # The connections as the map draws them, each the way it went.
     assert [(e["source"], e["target"], e["count"], e["ports"]) for e in r["connections"]] == [

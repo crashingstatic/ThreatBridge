@@ -42,7 +42,7 @@ const map = async (ip, direction = "in") => {
 };
 const rows = () => page.$$eval("#detail-body dl > *", (l) => l.map((x) => x.textContent));
 const setStatusText = (text) => page.evaluate((t) => { document.getElementById("status").textContent = t; }, text);
-const anchor = (ip) => cyEval((i) => window.threatbridge.cy.getElementById(i).data("anchor"), ip);
+const contacts = (ip) => cyEval((i) => ["anchor", "last"].map((k) => window.threatbridge.cy.getElementById(i).data(k)), ip);
 const pager = () => page.textContent("#flows .pager span");
 const shot = (name) => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png` });
 // What another analyst sees in a list on opening the map: the shared lists are the server's.
@@ -160,13 +160,13 @@ try {
   let q = await at(node("10.0.0.5"));
   await page.mouse.click(q.x, q.y, { button: "right" });
   // Up to its machine: an address that changed hands lists its holders after it (ui_case.mjs).
-  assert.deepEqual((await rows()).slice(0, 18), ["Host", "10.0.0.5", "Anchor", "2024-05-01T12:10:00.000Z", "IOC root", "no",
+  assert.deepEqual((await rows()).slice(0, 18), ["Host", "10.0.0.5", "First contact", "2024-05-01T12:10:00.000Z", "IOC root", "no",
     "Compromised", "no", "Hops from IOC", "1", "Inbound expanded", "yes", "Outbound expanded", "no", "Degree", "2",
     "Machine", "ws-042 (00:11:22:33:44:55)"]);
   await page.keyboard.press("Escape");
   q = await at(node("10.0.0.9"));
   await page.mouse.click(q.x, q.y, { button: "right" });
-  assert.deepEqual(await rows(), ["Host", "10.0.0.9", "Anchor", "2024-05-01T15:40:00.000Z", "IOC root", "yes",
+  assert.deepEqual(await rows(), ["Host", "10.0.0.9", "Anchor time", "2024-05-01T15:40:00.000Z", "IOC root", "yes",
     "Compromised", "no", "Hops from IOC", "0", "Inbound expanded", "yes", "Outbound expanded", "no", "Degree", "2",
     "Machine", "unknown", "Lease times", "the DHCP server's local time, read as UTC"]);
   await page.keyboard.press("Escape");
@@ -387,11 +387,22 @@ try {
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await clearRouteFields();
 
-  // 7. Page through a connection's 120 flows. Going back, the next hop from 10.0.1.1 ends
-  //    when it was last seen; going forward, the next hop from 10.0.1.2 starts when it was
-  //    first contacted.
+  // 7. Page through a connection's 120 flows, 12:50 to 13:09:50. A host keeps its first and its
+  //    last contact: expanding it looks from the Window before the one to the Window after the
+  //    other, and it can be marked at either.
+  const [FIRST, LAST] = ["2024-05-01T12:50:00.000Z", "2024-05-01T13:09:50.001Z"];
   await map("10.0.1.2", "in");
-  assert.equal(await anchor("10.0.1.1"), "2024-05-01T13:09:50.000Z");
+  assert.deepEqual(await contacts("10.0.1.1"), [FIRST, LAST]);
+  await openMenu("10.0.1.1");
+  assert.deepEqual((await menuItems()).filter((x) => x.includes("Z")),
+                   [`10.0.1.1 @ ${FIRST} → ${LAST}`, `Mark compromised at ${FIRST}`, `Mark compromised at ${LAST}`]);
+  assert.deepEqual((await rows()).slice(2, 6), ["First contact", FIRST, "Last contact", LAST]);
+  await page.keyboard.press("Escape");
+  await menu(node("10.0.1.1"), "Expand outbound: who it connected to (future)");
+  await waitStatus(/^10\.0\.1\.1: showing top 1 of 1 distinct peer\(s\), 2024-05-01T12:50:00\.000Z → 2024-05-02T13:09:50\.001Z$/);
+  await menu(node("10.0.1.1"), "Expand inbound: who connected to it (past)");
+  await waitStatus(/^10\.0\.1\.1: showing top 0 of 0 distinct peer\(s\), 2024-04-30T12:50:00\.000Z → 2024-05-01T13:09:50\.001Z$/);
+  await map("10.0.1.2", "in");
   let p = await at(edge("10.0.1.1", "10.0.1.2"), "edge");
   await page.mouse.click(p.x, p.y);
   await page.waitForFunction(() => document.querySelector("#flows .pager span"));
@@ -412,7 +423,7 @@ try {
   await turn("First", "1–50 of 120");
   await shot("flow-pages");
   await map("10.0.1.1", "out");
-  assert.equal(await anchor("10.0.1.2"), "2024-05-01T12:50:00.000Z");
+  assert.deepEqual(await contacts("10.0.1.2"), [FIRST, LAST]);
   p = await at(edge("10.0.1.1", "10.0.1.2"), "edge");
   await page.mouse.click(p.x, p.y, { button: "right" });
   assert.deepEqual((await rows()).slice(4, 6), ["Direction", "outbound"]);
@@ -450,11 +461,11 @@ try {
   await map("203.0.113.66", "out");
   await expandByClick("10.0.0.5", /^10\.0\.0\.5: showing top 2 of 2 distinct peer/);
   await expandByClick("10.0.0.9", /^10\.0\.0\.9: showing/);
-  assert.equal(await status(), "10.0.0.9: showing top 1 of 1 distinct peer(s), 2024-05-01T12:10:00.000Z → 2024-05-02T12:10:00.000Z");
+  assert.equal(await status(), "10.0.0.9: showing top 1 of 1 distinct peer(s), 2024-05-01T12:10:00.000Z → 2024-05-02T12:10:00.001Z");
   assert.ok(!(await ids()).includes("10.0.0.53"));
   await map("10.0.0.20", "in");
   await expandByClick("10.0.0.9", /^10\.0\.0\.9: showing/);
-  assert.equal(await status(), "10.0.0.9: showing top 1 of 1 distinct peer(s), 2024-04-30T12:20:00.000Z → 2024-05-01T12:20:00.000Z");
+  assert.equal(await status(), "10.0.0.9: showing top 1 of 1 distinct peer(s), 2024-04-30T12:20:00.000Z → 2024-05-01T12:20:00.001Z");
   assert.ok(!(await ids()).includes("10.0.0.77"));
   // A window outside the time range says so. The map's settings go into its URL.
   await page.fill("#range-from", "2024-05-01T12:00:00Z");
@@ -466,6 +477,23 @@ try {
     ip: "10.0.0.9", ts: "2024-05-01T11:00:00.000Z", dir: "in", window: "24h", order: "top",
     range_from: "2024-05-01T12:00:00Z"});
   await page.fill("#range-from", "");
+  await page.fill("#ts", "");
+
+  // A host another query already reached: 10.0.0.9 connected to 10.0.0.20 at 12:20, then
+  // 10.0.0.5's connection shows at 12:15. The earlier one is now its first contact, so expanding
+  // it forward leaves nothing out.
+  const twenty = (time) => [time, "2024-05-01T12:20:00.001Z"];
+  await page.fill("#ts", "2024-05-01T12:17:00Z");
+  await map("10.0.0.9", "out");
+  await waitStatus(/^10\.0\.0\.9: showing top 1 of 1 distinct peer\(s\), 2024-05-01T12:17:00\.000Z → /);
+  assert.deepEqual(await contacts("10.0.0.20"), twenty("2024-05-01T12:20:00.000Z"));
+  await menu(node("10.0.0.9"), "Expand inbound: who connected to it (past)");
+  await waitStatus(/^10\.0\.0\.9: showing top 1 of 1/);
+  await menu(node("10.0.0.5"), "Expand outbound: who it connected to (future)");
+  await waitStatus(/^10\.0\.0\.5: showing top 2 of 2/);
+  assert.deepEqual(await contacts("10.0.0.20"), twenty("2024-05-01T12:15:00.000Z"));
+  await menu(node("10.0.0.20"), "Expand outbound: who it connected to (future)");
+  await waitStatus(/^10\.0\.0\.20: showing top 0 of 0 distinct peer\(s\), 2024-05-01T12:15:00\.000Z → 2024-05-02T12:20:00\.001Z$/);
   await page.fill("#ts", "");
 
   // 9. A map link that carries a time range.
@@ -513,11 +541,11 @@ try {
   };
   await page.fill("#window", "5m");
   await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 0 earlier host(s) (violet), 0 later host(s) (teal); " +
-                 "≤ 6 hops, ≤ 5m between hops. Click the background to clear.");
+                 "≤ 6 hops, ≤ 5m at a host nobody marked. Click the background to clear.");
   await page.fill("#window", "24h");
   await page.fill("#range-from", "2024-05-01T12:05:00Z");
   await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 0 earlier host(s) (violet), 1 later host(s) (teal); " +
-                 "≤ 6 hops, ≤ 24h between hops. Click the background to clear.");
+                 "≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
   await page.fill("#range-from", "");
   const T5 = "2024-05-01T12:10:00.000Z";
   await page.route("**/api/threatline?*", (route) => route.fulfill({ json: { a: "10.0.0.5", b: "10.0.0.9", truncated: true,
@@ -528,7 +556,7 @@ try {
             { source: "10.0.0.9", target: "192.0.2.50", role: "down", count: 1, first_seen: T5, last_seen: T5, ports: [22],
               protocols: ["ssh"] }] } }));
   await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), 1 later host(s) (teal); " +
-                 "≤ 6 hops, ≤ 24h between hops. Click the background to clear. " +
+                 "≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear. " +
                  "WARNING: stopped at the host limit; the line is incomplete.");
   assert.ok(await statusIs("warn"));
   assert.deepEqual((await cyEval(() => window.threatbridge.cy.getElementById("192.0.2.50").classes())).sort(), ["down", "up"]);

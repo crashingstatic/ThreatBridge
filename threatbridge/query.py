@@ -89,10 +89,13 @@ def parse_time_side(value, direction):
     return value
 
 
-def time_range(anchor, direction, window, time=None):
+def time_range(anchor, direction, window, time=None, last=None):
+    """The window of an expansion: before the last time the host was reached, or after the first.
+    `anchor` is the first; `last` the last, if the map reached the host more than once."""
+    last = max(anchor, last or anchor)
     if (time or default_time(direction)) == "before":
-        return anchor - window, anchor
-    return anchor, anchor + window
+        return anchor - window, last
+    return anchor, last + window
 
 
 def clip(start, end, bounds):

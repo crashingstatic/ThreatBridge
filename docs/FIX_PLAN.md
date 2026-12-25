@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 and 2 are done; batch 3 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 and 2 are done, and items 23, 24, 25 and 30 of batch 3; 26 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -137,7 +137,7 @@ packets and log lines and checks that nothing stops a case.
 
 ### 4. A measurement that can fail (high, medium) — done, 2026-12-25
 Four attackers who break the search's rule: none of their chains is listed. Without any attack, 35 of 300 pairs
-are joined by a path. Numbers in `docs/RESULTS.md`; items 23 to 26 have expected failures waiting for them.
+are joined by a path. Numbers in `docs/RESULTS.md`; item 26 has an expected failure waiting for it.
 
 `measure.py`, `tests/test_detection.py`. The injected attacks move every 10 to 40 minutes, always
 forward, so 100% is guaranteed. With 1 to 3 days between hops, 0 of 6 chains were listed. In an
@@ -257,7 +257,8 @@ the same second. An unset time zone says nothing.
 
 ## Batch 3. The attack is followed
 
-**23. A host has only one time (high, large).** `compromised.py:99`, `analysis.py:191`, `:260`, `static/app.js:600`.
+**23. A host has only one time (high, large) — done, 2026-12-25.** `compromised.py:99`, `analysis.py:191`, `:260`,
+`static/app.js:600`. D41. The cost in false paths is in `docs/RESULTS.md`.
 - With a day-3 lateral move marked, the attacker's next connection shows. Also mark the same host's first
   contact with its control server on day 0: that connection is hidden and the path disappears.
 - Marked at the times they were really compromised (day 0, day 3, day 3), three hosts give no path at all.
@@ -266,11 +267,11 @@ the same second. An unset time zone says nothing.
 - *Test:* each of the three; and a property: adding a correct mark never hides a connection.
 - *Fix:* answers 1 and 2. Keep every mark's time. Expand forward from the host's earliest contact on the map.
 
-**24. Sessions that were already open (high, large).** `graph.py`, `analysis.py`. A remote desktop session opened
+**24. Sessions that were already open (high, large) — done, 2026-12-25.** `graph.py`, `analysis.py`. A remote desktop session opened
 at 09:00, the host taken over at 10:00, the next hop at 11:00: both connections hidden, no path.
 - *Fix:* answer 4: a connection can be used from its start to its end.
 
-**25. Calls back to the attacker (high, medium).** `analysis.py`. In a reverse shell the victim connects to the
+**25. Calls back to the attacker (high, medium) — done, 2026-12-25.** `analysis.py`. In a reverse shell the victim connects to the
 attacker's host, so the map never leads to the victim.
 - *Fix:* answer 5.
 
@@ -299,7 +300,7 @@ D31 says so.
   addresses, and both were the attacker's.
 - *Fix:* exclude first, then cut; say when it is cut; list outside destinations first. The same for long connections.
 
-**30. The first connection can be left out of paths (medium, small).** `backends.py:944`. With nanosecond times the
+**30. The first connection can be left out of paths (medium, small) — done with 23, 2026-12-25.** `backends.py:944`. With nanosecond times the
 start of the data is rounded past it: 12 of 40 captures.
 
 **31. Suspect stops meaning anything (medium, medium).** `static/app.js`. With one host marked and a 7-day Window,

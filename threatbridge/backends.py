@@ -39,7 +39,7 @@ import requests
 from .communityid import community_id
 from . import analysis, filters, hashing, protocols, sources
 from .compromised import flow_key, marked_hosts, reached
-from .graph import build_graph, count_between
+from .graph import build_graph, count_open, first_open, last_open
 from .model import STATES, Stopped
 from .progress import Progress, _duration, counted
 from .query import (Clause, ValidationError, bytes_each_way, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
@@ -114,8 +114,8 @@ def es_scope(cfg, scope):
 
 
 def host_rows(hosts, flows):
-    """The marked hosts for an export: ip, when reached, note, how marked, mark count."""
-    return [{"ip": h["ip"], "time": h["time"], "note": h["note"], "count": h["count"],
+    """The marked hosts for an export: ip, in by, active from, note, how marked, mark count."""
+    return [{"ip": h["ip"], "time": h["time"], "since": h["since"], "note": h["note"], "count": h["count"],
              "marked": "both" if h["direct"] and h["count"] > 1 else "direct" if h["direct"] else "flows"}
             for h in marked_hosts(hosts, flows)]
 
@@ -447,19 +447,33 @@ def _summary(rows):
             "protocols": sorted({p for r in rows for p in r["protocols"]})}
 
 
-def _between(g, a, b, first, last):
-    """(flows, first, last) from a to b that started in [first, last]; (0, None, None) if none."""
-    return count_between(g[a][b]["times"], first, last) if g.has_edge(a, b) else (0, None, None)
+def _between(g, a, b, lo, hi):
+    """(flows, first moment, last moment) of the flows from a to b open in [lo, hi]; (0, None, None)
+    if none."""
+    n = count_open(g[a][b], lo, hi) if g.has_edge(a, b) else 0
+    return (n, *_unslacked(first_open(g[a][b], lo, hi), last_open(g[a][b], lo, hi), lo, hi)) if n else (0, None, None)
+
+
+def _unslacked(first, last, lo, hi):
+    """The first and last moment of a span widened by TIME_SLACK, [lo, hi], back within it."""
+    return max(first, min(lo + TIME_SLACK, last)), min(last, max(hi - TIME_SLACK, first))
+
+
+def _open_span(first, end, intervals):
+    """The first and last moment within `intervals` (sorted, disjoint) at which flows were open that
+    were each open in one of them: the first of them started at `first`, the last ended at `end`."""
+    return (next(max(lo, first) for lo, hi in intervals if hi >= first),
+            next(min(hi, end) for lo, hi in reversed(intervals) if lo <= end))
 
 
 def _line_nodes(a, b, start, end, up, down):
-    """A threat line's hosts: the conversation's own ("selected", at its own first and last flow,
+    """A threat line's hosts: the conversation's own ("selected", at its own first and last moment,
     not the rounding slack around them), then those up and down the line; one on both is "both"."""
     nodes = {a: {"id": a, "role": "selected", "time": fmt_time(_utc(end)), "hops": 0},
              b: {"id": b, "role": "selected", "time": fmt_time(_utc(start)), "hops": 0}}
     for reach, role in ((up, "up"), (down, "down")):
         for ip, hop in reach.via.items():
-            node = nodes.setdefault(ip, {"id": ip, "role": role, "time": fmt_time(_utc(hop.start)),
+            node = nodes.setdefault(ip, {"id": ip, "role": role, "time": fmt_time(_utc(hop.time)),
                                          "hops": reach.hops[ip]})
             if node["role"] not in ("selected", role):
                 node["role"] = "both"
@@ -510,7 +524,7 @@ class CaseBackend:
                 held = dhcp.holdings(leases or [])
                 claims = [c for rec in (events or []) for c in logons.claims_of(rec, "events")]
                 self._write(flows, [], held, self._labeller(claims, held))
-                self.graph = build_graph((f.src, f.dst, f.start) for f in flows if not f.state)
+                self.graph = build_graph((f.src, f.dst, f.start, f.end) for f in flows if not f.state)
             else:
                 self._load(cfg.case_paths, cfg.read_workers or os.cpu_count() or 1)
         self.unread = self.store.unread()
@@ -667,7 +681,7 @@ class CaseBackend:
     # ---- filters (D17): what a query may use ------------------------------------------------
 
     def _marked(self, marked):
-        """{(src, dst): [(row id, start), ...]} of the marked flows found in the case."""
+        """{(src, dst): [(row id, start, end), ...]} of the marked flows found in the case."""
         out = {}
         for m in marked:
             found = self.store.find(m["src"], m["dst"], _start(m["start"]), m["sport"], m["dport"], m["proto"])
@@ -683,7 +697,7 @@ class CaseBackend:
         if scope is None:
             return None
         sql, params = filters.to_sql(scope.filter.core, "f.", self.flags)
-        rows = sorted({r for found in self._marked(scope.marked).values() for r, _ in found})
+        rows = sorted({r for found in self._marked(scope.marked).values() for r, _, _ in found})
         if rows:
             sql, params = f"({sql}) OR f.rowid IN (SELECT value FROM json_each(?))", [*params, json.dumps(rows)]  # nosec B608
         shown = set() if moving else filters.shows(scope.filter.core)
@@ -721,23 +735,27 @@ class CaseBackend:
         excluded = _Excluded(exclude)
         lo, hi = start.timestamp() - TIME_SLACK, end.timestamp() + TIME_SLACK
         g, where = self._view(scope)
-        # Counts and times come from the graph's per-pair start times; only the ports of
-        # the peers shown need the flows themselves.
+        # Counts and spans come from the graph's times per pair; only the first and last start and the
+        # ports of the peers shown need the flows themselves.
         adjacency = {} if ip not in g else (g.pred[ip] if direction == "in" else g.succ[ip])
         peers = {}
         for peer, edge in adjacency.items():
             if peer != ip and peer not in excluded:
-                n, first, last = count_between(edge["times"], lo, hi)
+                n = count_open(edge, lo, hi)
                 if n:
-                    peers[peer] = (n, first, last)
+                    peers[peer] = n
         sign = -1 if order == "top" else 1
-        ranked = sorted(peers.items(), key=lambda kv: (sign * kv[1][0], kv[0]))[:limit]
+        ranked = sorted(peers.items(), key=lambda kv: (sign * kv[1], kv[0]))[:limit]
         details = self.store.details(ip, direction, [peer for peer, _ in ranked], lo, hi, where)
+        shown = []
+        for peer, n in ranked:
+            first, last, ports, found = details[peer]
+            _, open_from, open_to = _between(g, *((peer, ip) if direction == "in" else (ip, peer)), lo, hi)
+            shown.append({"peer": peer, "count": n, "first_seen": fmt_time(_utc(first)), "last_seen": fmt_time(_utc(last)),
+                          "open_from": fmt_time(_utc(open_from)), "open_to": fmt_time(_utc(open_to)),
+                          "ports": _top_ports(ports), "protocols": found})
         return {
-            "peers": [{"peer": peer, "count": n, "first_seen": fmt_time(_utc(first)),
-                       "last_seen": fmt_time(_utc(last)), "ports": _top_ports(details[peer][0]),
-                       "protocols": details[peer][1]}
-                      for peer, (n, first, last) in ranked],
+            "peers": shown,
             "distinct_peers": len(peers),
             "truncated": False,
         }
@@ -764,7 +782,7 @@ class CaseBackend:
 
     def flagged(self, start, end, exclude, limit, scope=None):
         """Beacons (beacons.py; active in [start, end], None: open) and host pairs with long flows
-        (started in it, passing the filters), each at most `limit`, leaving out excluded hosts.
+        (open in it, passing the filters), each at most `limit`, leaving out excluded hosts.
         Beacon scores are of all the case's flows: filters don't change them."""
         lo = start.timestamp() - TIME_SLACK if start else float("-inf")
         hi = end.timestamp() + TIME_SLACK if end else float("inf")
@@ -804,7 +822,7 @@ class CaseBackend:
                 for host, edge in adjacency.items():
                     if host in named or host in excluded or host not in inside:
                         continue
-                    n, first, last = count_between(edge["times"], lo, hi)
+                    n, first, last = _between(g, *((host, t) if direction == "out" else (t, host)), lo, hi)
                     if not n:
                         continue
                     h = hosts.setdefault(host, {"ip": host, "flows": 0, "out": 0, "in": 0, "first": first,
@@ -830,11 +848,20 @@ class CaseBackend:
             "connections": connections,
         }
 
-    def _edge(self, src, dst, intervals, where=None):
-        n, first, last, ports, found = self.store.edge(src, dst, intervals, where)
+    def _edge(self, src, dst, intervals, where=None, slacked=True):
+        """The flows src -> dst that were open in the intervals, as the map draws them: how many, the
+        first and last to start, the first and last moment in the intervals one was open, ...
+        `slacked`: the intervals were widened by TIME_SLACK."""
+        n, first, last, end, ports, found = self.store.edge(src, dst, intervals, where)
+        if n:
+            open_from, open_to = _open_span(first, end, intervals)
+            if slacked:
+                open_from, open_to = _unslacked(open_from, open_to, intervals[0][0], intervals[-1][1])
         return {"source": src, "target": dst, "count": n,
                 "first_seen": fmt_time(_utc(first)) if n else None,
                 "last_seen": fmt_time(_utc(last)) if n else None,
+                "open_from": fmt_time(_utc(open_from)) if n else None,
+                "open_to": fmt_time(_utc(open_to)) if n else None,
                 "ports": _top_ports(ports), "protocols": found}
 
     def edge(self, src, dst, start, end, scope=None):
@@ -842,8 +869,8 @@ class CaseBackend:
         return self._edge(src, dst, [(lo, hi)], self._where(scope))
 
     def flows(self, src, dst, start, end, offset, limit, scope=None, within=None):
-        """One page of the flows src -> dst that started in [start, end]; with `within`
-        ([(lo, hi)] in epoch seconds, from suspects()), only those within it."""
+        """One page of the flows src -> dst that were open in [start, end]; with `within`
+        ([(lo, hi)] in epoch seconds, from suspects()), only those open in it."""
         lo, hi = start.timestamp() - TIME_SLACK, end.timestamp() + TIME_SLACK
         g, where = self._view(scope)
         if within is not None:
@@ -851,7 +878,7 @@ class CaseBackend:
             clipped = [(max(a, lo), min(b, hi)) for a, b in within if max(a, lo) <= min(b, hi)]
             total = self.store.count(src, dst, clipped, where) if clipped else 0
         else:
-            total = count_between(g[src][dst]["times"], lo, hi)[0] if g.has_edge(src, dst) else 0
+            total = _between(g, src, dst, lo, hi)[0]
         page = self.store.flows(src, dst, lo, hi, offset, limit, where, within) if offset < total else []
         labels = self._labels(src, dst, page[0].start, page[-1].start) if page else {}
         return {"total": total, "flows": [{
@@ -872,11 +899,11 @@ class CaseBackend:
         return out
 
     def accounts(self, src, dst, start, end):
-        """The accounts that made flows src -> dst that started in [start, end] (D28): each with
+        """The accounts that made flows src -> dst that were open in [start, end] (D28): each with
         how many flows, the first and last of them, and the events that tell it, earliest first."""
         lo, hi = start.timestamp() - TIME_SLACK, end.timestamp() + TIME_SLACK
         found = {}
-        for flow_start, sport, dport, proto, account, event, *_ in self.store.logons(src, dst, lo, hi):
+        for flow_start, sport, dport, proto, account, event in self.store.logons_open(src, dst, lo, hi):
             a = found.setdefault(account, {"account": account, "flows": set(), "events": set()})
             a["flows"].add((flow_start, sport, dport, proto))
             a["events"].add(event)
@@ -886,15 +913,16 @@ class CaseBackend:
                        for a in found.values()), key=lambda a: (a["first_seen"], a["account"]))
 
     def protocols(self, start, end, scope=None):
-        """(start, end, {protocol: flows}) of the flows that started in the time range (the whole
+        """(start, end, {protocol: flows}) of the flows open in the time range (the whole
         case without one) and pass the filters."""
         return start, end, self.store.protocols(*_epochs((start, end)), self._where(scope))
 
     def threat_line(self, a, b, first, last, window, max_hops, exclude, max_hosts,
-                    bounds=(None, None), scope=None):
-        """Hosts and hops time-consistent with the conversation a -> b (see analysis.py),
-        using only flows within the analyst's time range `bounds`. No hops at all if it is on
-        the map but never got through: nobody moved over it."""
+                    bounds=(None, None), scope=None, marks=None):
+        """Hosts and hops time-consistent with the conversation a -> b (see analysis.py), using only
+        what was open within the analyst's time range `bounds`. marks: the marked hosts
+        (compromised.reached). No hops at all if it is on the map but never got through: nobody
+        moved over it."""
         first = first.timestamp() - TIME_SLACK
         last = last.timestamp() + TIME_SLACK
         window = window.total_seconds()
@@ -907,42 +935,45 @@ class CaseBackend:
                 return {"nodes": _line_nodes(a, b, start, end, none, none), "edges": [], "truncated": False}
             raise ValidationError(f"no flows from {a} to {b} in that time range")
         up, down = analysis.threat_line(g, a, b, first, last, window, max_hops,
-                                        _Excluded(exclude), max_hosts, _epochs(bounds))
+                                        _Excluded(exclude), max_hosts, _epochs(bounds), marks, TIME_SLACK)
         found = [(a, b, [(first, last)], "selected")]
         for reach, role in ((up, "up"), (down, "down")):
             found += [(s, d, iv, role) for s, d, iv in analysis.tree_edges(reach)]
         labelled = self.store.logon_count() > 0       # accounts on each connection (D28)
         edges = []
         for s, d, iv, role in found:
-            e = dict(self._edge(s, d, iv, where), role=role)
+            e = dict(self._edge(s, d, iv, where, slacked=role == "selected"), role=role)
             if labelled:
                 e["accounts"] = self.store.edge_accounts(s, d, iv, where)
             edges.append(e)
         return {"nodes": _line_nodes(a, b, start, end, up, down), "edges": edges,
                 "truncated": up.truncated or down.truncated}
 
-    def attack_paths(self, compromised, window, max_hops, exclude, bounds=(None, None),
+    def attack_paths(self, marks, window, max_hops, exclude, bounds=(None, None),
                      max_paths=None, scope=None):
-        """Time-respecting paths between each pair of compromised hosts ({ip: epoch or None};
-        see analysis.attack_paths), using only flows within the time range `bounds`: up to
+        """Time-respecting paths between each pair of marked hosts (compromised.reached; see
+        analysis.attack_paths), using only what was open within the time range `bounds`: up to
         max_paths per pair, shortest first."""
         g, where = self._view(scope, moving=True)
         found = analysis.attack_paths(
-            g, compromised, window.total_seconds(), max_hops, _Excluded(exclude),
-            self._data_start(), TIME_SLACK, _epochs(bounds), max_paths)
+            g, marks, window.total_seconds(), max_hops, _Excluded(exclude), TIME_SLACK, _epochs(bounds), max_paths)
         flows = {}
-        return {"pairs": [{"from": a, "to": b, "paths": self._paths(paths, flows, where), "truncated": cut}
+        return {"pairs": [{"from": a, "to": b, "paths": self._paths(paths, flows, marks, where), "truncated": cut}
                           for a, b, paths, cut in found]}
 
     def paths_between(self, a, b, ta, tb, window, max_hops, exclude, bounds=(None, None),
-                      max_paths=None, scope=None):
-        """Every time-respecting path from a to b (see analysis.paths_between). ta, tb: when
-        each was compromised, datetimes or None if unknown."""
+                      max_paths=None, scope=None, marks=None):
+        """Every time-respecting path from a to b (see analysis.paths_between): it leaves a at `ta` or
+        later and reaches b by `tb` (datetimes, or None: any time). marks: the marked hosts
+        (compromised.reached), for those on the way, and whether a's callers count (if it is one)."""
         g, where = self._view(scope, moving=True)
+        blocked, calls = _Excluded(exclude), None
+        if marks and a in marks and a in g:
+            calls = analysis.called(g, marks, a, blocked, TIME_SLACK, _epochs(bounds))
+        marks = {**(marks or {}), a: analysis.Mark(since=_epoch(ta)), b: analysis.Mark(by=_epoch(tb))}
         found, truncated = analysis.paths_between(
-            g, a, b, _epoch(ta), _epoch(tb), window.total_seconds(), max_hops,
-            _Excluded(exclude), self._data_start(), TIME_SLACK, _epochs(bounds), max_paths)
-        return {"paths": self._paths(found, {}, where), "truncated": truncated}
+            g, a, b, marks, window.total_seconds(), max_hops, blocked, TIME_SLACK, _epochs(bounds), max_paths, calls=calls)
+        return {"paths": self._paths(found, {}, marks, where), "truncated": truncated}
 
     # ---- marks: suspect flows (D16) and exports ------------------------------------------
 
@@ -951,38 +982,41 @@ class CaseBackend:
         """What the marks keep of the drawn connections `edges` ([(src, dst, lo, hi)], each with
         the span drawn, epoch seconds): one entry per connection, with "status" "kept" (and,
         counting only its marked and suspect flows, "count", "first_seen", "last_seen",
-        "ports", "protocols", "marked", "suspect" and "within", the intervals to list them
-        by), "hidden", or "unaffected" (no marked host in its part of the map)."""
+        "ports", "protocols", "marked", "suspect", "within", the intervals to list them by, and
+        "called_back", whether it is there only because its source called a marked host the attacker
+        was on), "hidden", or "unaffected" (no marked host in its part of the map)."""
         where = self._where(scope, moving=True)
         lo_b, hi_b = _epochs(bounds)
         drawn = {(src, dst) for src, dst, _, _ in edges}
-        marked = {pair: [t for _, t in found] for pair, found in self._marked(flows).items() if pair in drawn}
+        marked = {pair: [(start, end) for _, start, end in found]
+                  for pair, found in self._marked(flows).items() if pair in drawn}
         on_map = {h for pair in drawn for h in pair}
         marks = {h: t for h, t in reached(hosts, flows).items() if h in on_map}
         found = analysis.suspects(self._drawn(edges, marked, where, lo_b, hi_b), marks, window.total_seconds(),
                                   max_hops, _Excluded(exclude), (lo_b, hi_b), TIME_SLACK)
         part = _parts(on_map, drawn)
         affected = {part[h] for h in marks}
-        return {"edges": [self._kept(src, dst, found.get((src, dst), []), marked.get((src, dst), []), where)
+        return {"edges": [self._kept(src, dst, found, marked.get((src, dst), []), where)
                           if part[src] in affected else {"source": src, "target": dst, "status": "unaffected"}
                           for src, dst, _, _ in edges]}
 
     def _drawn(self, edges, marked, where, lo_b, hi_b):
-        """A graph of the flows on the drawn connections: within each one's span and the time
+        """A graph of the flows on the drawn connections: open within each one's span and the time
         range, and the marked ones on them."""
-        points = {(src, dst, t) for src, dst, lo, hi in edges
-                  for t in self.store.times(src, dst, max(lo - TIME_SLACK, lo_b), min(hi + TIME_SLACK, hi_b), where)}
-        points.update((src, dst, t) for (src, dst), times in marked.items() for t in times)
-        return build_graph(points)
+        spans = {(src, dst, start, end) for src, dst, lo, hi in edges for start, end in
+                 self.store.spans(src, dst, max(lo - TIME_SLACK, lo_b), min(hi + TIME_SLACK, hi_b), where)}
+        spans.update((src, dst, start, end) for (src, dst), found in marked.items() for start, end in found)
+        return build_graph(spans)
 
-    def _kept(self, src, dst, runs, locked, where):
-        """A drawn connection in a part of the map with a marked host: "kept", counting its
-        suspect flows (`runs`) and marked ones (start times `locked`), or "hidden" if none."""
-        intervals = analysis.merge(runs + [(t, t) for t in locked])
-        e = self._edge(src, dst, intervals, where) if intervals else {"count": 0}
+    def _kept(self, src, dst, suspects, locked, where):
+        """A drawn connection in a part of the map with a marked host: "kept", counting its suspect
+        flows (analysis.Suspects) and marked ones (`locked`), or "hidden" if none."""
+        lines, back = (kind.get((src, dst), []) for kind in suspects)
+        intervals = analysis.merge(lines + back + [(start, start) for start, _ in locked])
+        e = self._edge(src, dst, intervals, where, slacked=False) if intervals else {"count": 0}
         if not e["count"]:
             return {"source": src, "target": dst, "status": "hidden"}
-        return dict(e, status="kept", marked=len(locked), suspect=e["count"] - len(locked),
+        return dict(e, status="kept", marked=len(locked), suspect=e["count"] - len(locked), called_back=bool(back and not lines),
                     within=[[fmt_time(_utc(a)), fmt_time(_utc(b))] for a, b in intervals])
 
     def export(self, edges, hosts, flows, limit, window=None, max_hops=None, exclude=(),
@@ -1007,19 +1041,24 @@ class CaseBackend:
                 rows.append(row)
         return {"hosts": host_rows(hosts, flows), "flows": rows, "truncated": truncated}
 
-    def _data_start(self):
-        return self.span[0].timestamp() if self.span else None
-
-    def _paths(self, found, flows, where=None):
+    def _paths(self, found, flows, marks, where=None):
         """[[Hop, ...], ...] -> JSON, each hop with its flow's details (`flows` caches them)."""
         for h in {h for hops in found for h in hops} - flows.keys():
-            flows[h] = self.store.flow_at(h.src, h.dst, h.start, where)
-        return [{"hops": [{"source": f.src, "target": f.dst, "start": fmt_time(_utc(f.start)),
-                           "sport": f.sport, "dport": f.dport, "proto": f.proto,
-                           "packets": f.packets, "bytes": f.bytes, "bytes_sent": f.bytes_sent,
-                           "bytes_received": f.bytes_received, "protocols": f.protocols,
-                           "accounts": self._flow_accounts(f)}
-                          for f in (flows[h] for h in hops)]} for hops in found]
+            flows[h] = self.store.flow_at(*((h.dst, h.src) if h.back else (h.src, h.dst)), h.time, where)
+        return [{"hops": self._hops(hops, [flows[h] for h in hops], marks)} for hops in found]
+
+    def _hops(self, hops, flows, marks):
+        """One path's hops with their flows. "time": the first moment the hop could be made at over
+        that flow, given the ones before; later than the flow's start if it was open already."""
+        out, t = [], -analysis.INF
+        for h, f in zip(hops, flows):
+            since = marks[h.src].since if h.src in marks else None
+            t = min(h.time, max(t, f.start, -analysis.INF if since is None else since))
+            out.append({"source": h.src, "target": h.dst, "time": fmt_time(_utc(t)), "start": fmt_time(_utc(f.start)),
+                        "called_back": h.back, "sport": f.sport, "dport": f.dport, "proto": f.proto,
+                        "packets": f.packets, "bytes": f.bytes, "bytes_sent": f.bytes_sent,
+                        "bytes_received": f.bytes_received, "protocols": f.protocols, "accounts": self._flow_accounts(f)})
+        return out
 
     def _flow_accounts(self, f):
         """The accounts that made one flow (D28), sorted."""

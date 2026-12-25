@@ -236,7 +236,7 @@ permissions `events/read`, `jobs/read` and `jobs/write` (README, *PCAP for a flo
 | 1 | Anchor `2024-05-01T12:00:00Z`; map `10.0.0.5` outbound. | 10.0.0.5 is drawn larger than the rest, in the red of the legend's *IOC host*. Its 12 peers are grey. Orange arrows, the legend's *outbound (future)*, run from 10.0.0.5 to each peer. Every edge label can be read; zoom in if they crowd. | Hosts, connections and their direction are drawn as the legend says (GRA-2). | |
 | 2 | Compare the arrows labelled `469 · …`, `460 · …` and `163 · …` with those labelled `1 · …` and `2 · …`. | The busier connections are drawn visibly thicker. | Line width shows the number of connections. | |
 | 3 | Set Direction *Inbound*; left-click the peer 10.1.6.3. | Blue arrows, the legend's *inbound (past)*, point into 10.1.6.3 from its new peers. | Inbound colour. | |
-| 4 | Right-click 10.1.6.3. | The menu opens at the pointer. Its first line (the host and its anchor) is smaller and grey, a line separates the expand items from the rest, and every item can be read. | The menu (GRA-4). | |
+| 4 | Right-click 10.1.6.3. | The menu opens at the pointer. Its first line (the host and when it was contacted) is smaller and grey, a line separates the expand items from the rest, and every item can be read. | The menu (GRA-4). | |
 | 5 | *Highlight protocol*: choose the first protocol listed. Then *All*. | The connections carrying it glow pale yellow around their own colour (blue or orange still shows), and their arrows and labels can be read; every other connection is faded but can still be made out. With *All*, the map is as before. | The protocol highlight stands out (D14). | |
 | 6 | Host `nope`; Map. | The status line turns red. | Errors stand out. | |
 
@@ -247,9 +247,9 @@ permissions `events/read`, `jobs/read` and `jobs/write` (README, *PCAP for a flo
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
 | 1 | Map `10.0.0.9` inbound; left-click the arrow 10.0.0.5 → 10.0.0.9. | 203.0.113.66's border and the arrow 203.0.113.66 → 10.0.0.5 are violet, the legend's *threat line: earlier*. 10.0.0.20's border and the arrow 10.0.0.9 → 10.0.0.20 are teal, *threat line: later*. The clicked arrow is white. 10.0.0.77 and its arrow are faded but still visible. | The threat line and its time relations can be seen at a glance (INT-1, INT-2). | |
-| 2 | Click the background. Mark `203.0.113.66` (time blank) and `10.0.0.20` at `2024-05-01T12:20:00Z` in the side panel. | Both hosts are dark red with a light red ring, the legend's *compromised*. The arrows of the two attack paths are thick and red, *attack path*, dashed (no flow on them is marked). 10.0.0.77 and its arrow disappear, and the status line ends `1 connection(s) hidden by marks` in amber. | Compromised hosts (ATK-4), attack paths (ATK-1), and what marks hide (ATK-7) stand out. | |
+| 2 | Click the background. Mark `203.0.113.66` (both times blank) and `10.0.0.20`, *in by* `2024-05-01T12:20:00Z`, in the side panel. | Both hosts are dark red with a light red ring, the legend's *compromised*. The arrows of the two attack paths are thick and red, *attack path*, dashed (no flow on them is marked). 10.0.0.77 and its arrow disappear, and the status line ends `1 connection(s) hidden by marks` in amber. | Compromised hosts (ATK-4), attack paths (ATK-1), and what marks hide (ATK-7) stand out. | |
 | 3 | *Paths between two hosts*: from `203.0.113.66` to `10.0.0.20`; **Find paths**. | The same arrows as in step 2 are now thick and pink, *path between two hosts*, clearly different from step 2's red. The rest of the map is faded. | Paths between two hosts stand out. | |
-| 4 | Remove both compromised hosts. Mark `10.0.2.1` (time blank) and `10.0.2.2` at `2024-05-01T13:00:00Z`; click **Show all**. | The status line is amber, clearly different from an error's red, and says `First 11 paths from 10.0.2.1 to 10.0.2.2, shortest first. There are more: …`. | Warnings stand out from errors. | |
+| 4 | Remove both compromised hosts. Mark `10.0.2.1` (both times blank) and `10.0.2.2`, *in by* `2024-05-01T13:00:00Z`; click **Show all**. | The status line is amber, clearly different from an error's red, and says `First 11 paths from 10.0.2.1 to 10.0.2.2, shortest first. There are more: …`. | Warnings stand out from errors. | |
 | 5 | Remove both compromised hosts. | | | |
 
 ### VIS-03 · Marks and filters are drawn as the legend says: marked and suspect connections, what is hidden, a refused filter (INT-7, ATK-5, ATK-7, FIL-S6)
@@ -263,7 +263,8 @@ permissions `events/read`, `jobs/read` and `jobs/write` (README, *PCAP for a flo
 | 3 | Right-click the arrow 10.9.0.2 → 10.9.0.3 → `Mark compromised`. | 10.9.0.2 and 10.9.0.3 turn dark red with a light red ring. The arrow 10.9.0.2 → 10.9.0.3 is solid, like the legend's *marked connection*, drawn in the attack paths' red, as is 10.9.0.3 → 10.9.0.4, which stays dashed. 10.9.0.5 and 10.9.0.7 come back, their arrows dashed. | Marked and suspect connections can be told apart, on attack paths too (INT-7, ATK-5). | |
 | 4 | Type `smb` in *Filter*; press Enter. | The box turns light red, its text still readable; the status line, red, says `at character 1: protocol names are case-sensitive: write SMB`. Typing in the box makes it white again. | A refused filter stands out (FIL-S6). | |
 | 5 | Type `SMB`; press Enter. | `SMB` appears beside the box with an ×, readable on the toolbar; the box is empty. Click the ×. | | |
-| 6 | Remove the marks in the side panel. | | | |
+| 6 | Remove the marks in the side panel. Mark `10.9.0.4`, *in by* and *active from* `2024-05-01T12:05:00Z`. | The arrow 10.9.0.3 → 10.9.0.4 is dashed dark red, with a hollow arrowhead at 10.9.0.3 and a solid one at 10.9.0.4, like the legend's *suspect: connected to a compromised host*. The two ends can be told apart at the normal zoom. | A call back stands out from a move (D41). | |
+| 7 | Remove the mark. | | | |
 
 ### XB-01 · The map works in other browsers: menus, new tabs, clipboard, dialogs, saving and opening files (GRA-4, INT-S2)
 
@@ -319,10 +320,10 @@ recomputed in the background.
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
 | 1 | Map `10.0.0.80` inbound. | Within 3 s the map shows 50 peers and the status `10.0.0.80: showing top 50 of 2000 distinct peer(s), 2024-05-07T12:00:00.727Z → 2024-05-08T12:00:00.727Z`. Panning and zooming are smooth. | A busy host draws quickly. | |
-| 2 | Window `8d`; Map. Then left-click the arrow from 10.1.0.7 (`100071 · 3128`). | Within 3 s the flow list shows `1–50 of 100,071`, and the threat line is drawn: about 600 hosts, with the amber status `Threat line through 10.1.0.7 → 10.0.0.80: 298 earlier host(s) (violet), 299 later host(s) (teal); ≤ 6 hops, ≤ 8d between hops. Click the background to clear. WARNING: stopped at the host limit; the line is incomplete.` Panning and zooming stay smooth, and the browser never reports the page as unresponsive. | A 600-host threat line stays usable. | |
+| 2 | Window `8d`; Map. Then left-click the arrow from 10.1.0.7 (`100071 · 3128`). | Within 3 s the flow list shows `1–50 of 100,071`, and the threat line is drawn: about 600 hosts, with the amber status `Threat line through 10.1.0.7 → 10.0.0.80: 298 earlier host(s) (violet), 299 later host(s) (teal); ≤ 6 hops, ≤ 8d at a host nobody marked. Click the background to clear. WARNING: stopped at the host limit; the line is incomplete.` Panning and zooming stay smooth, and the browser never reports the page as unresponsive. | A 600-host threat line stays usable. | |
 | 3 | Click **Last**. | Within 3 s: `100051–100071 of 100,071`. | | |
 | 4 | **Clear**; Window `24h`. Paths from `10.0.0.80` to `10.0.0.53`. | Within 3 s, 500 pink paths are drawn, and the amber status starts `First 500 paths from 10.0.0.80 to 10.0.0.53, shortest first.` Panning and zooming stay smooth. | 500 paths stay usable. | |
-| 5 | Mark these hosts compromised, one at a time, at these times: 10.0.0.80 `2024-05-05T00:00:00Z`, 10.0.0.53 `…T01:00:00Z`, 10.0.0.1 `…T02:00:00Z`, 10.1.4.24 `…T03:00:00Z`, 10.1.3.235 `…T04:00:00Z`, 10.1.3.92 `…T05:00:00Z`, 10.1.1.42 `…T06:00:00Z`, 10.1.1.237 `…T07:00:00Z`, 10.1.3.110 `…T08:00:00Z`, 10.1.5.138 `…T09:00:00Z` (all on 2024-05-05). | Each mark recomputes the attack paths, and the later ones show `Working… N s`. After the tenth, within 10 s: `78+ attack path(s) between 10 compromised host(s)`, with the paths drawn. | Attack paths among the ten busiest hosts, with IOC times. | |
+| 5 | Mark these hosts compromised, one at a time, *in by* these times: 10.0.0.80 `2024-05-05T00:00:00Z`, 10.0.0.53 `…T01:00:00Z`, 10.0.0.1 `…T02:00:00Z`, 10.1.4.24 `…T03:00:00Z`, 10.1.3.235 `…T04:00:00Z`, 10.1.3.92 `…T05:00:00Z`, 10.1.1.42 `…T06:00:00Z`, 10.1.1.237 `…T07:00:00Z`, 10.1.3.110 `…T08:00:00Z`, 10.1.5.138 `…T09:00:00Z` (all on 2024-05-05). | Each mark recomputes the attack paths, and the later ones show `Working… N s`. After the tenth, within 10 s: `900+ attack path(s) between 10 compromised host(s)`, with the paths drawn. | Attack paths among the ten busiest hosts, with times. | |
 | 6 | While step 5's last recomputation runs (`Working… N s` shown), pan and zoom, right-click a host, and map `10.0.0.53` inbound. | Panning and zooming stay smooth. The details appear at once. The new map is drawn within 3 s, before the paths finish. | The map stays usable while paths are computed (PRF-3). | |
 
 ### TERM-01 · In a real terminal, narrow or resized, the progress line stays on one row (PRF-S3)
@@ -564,15 +565,15 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | GRA-S2 Time-range filtering | `test_case.py`, `test_api.py`; `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | |
 | GRA-S3 Connection metadata | `test_sources.py`, `test_backends.py`; `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 |
 | Bottom N exact (README, *Peer selection*) | `test_backends.py` (the paged scan, the cap), `test_case.py`; `ui_smoke.mjs` (rarest and the cap warning in the status) | SO-02 steps 6, 7 |
-| ATK-1 Attack paths | `test_analysis.py` (against brute force), `test_case.py`; `ui_case.mjs`, `ui_actions.mjs` | VIS-02 |
+| ATK-1 Attack paths | `test_analysis.py` (against brute force), `test_case.py` (the first connection of a case, its time in nanoseconds); `ui_case.mjs`, `ui_actions.mjs` | VIS-02 |
 | ATK-3 Predecessors and successors | `test_case.py`; `ui_smoke.mjs`, `ui_actions.mjs` | |
-| ATK-4 Mark hosts compromised | `test_case.py`, `test_stores.py`, `test_marks.py` (hosts marked through flows, reached times, attack paths); `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs`, `ui_marks.mjs` | VIS-02 |
+| ATK-4 Mark hosts compromised | `test_case.py`, `test_stores.py`, `test_marks.py` (hosts marked through flows, both times, attack paths); `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs`, `ui_marks.mjs` | VIS-02 |
 | ATK-5 Mark a single flow | `test_marks.py` (store, API, locked in through filters); `ui_marks.mjs` (flow list, single-flow menu) | VIS-03 |
 | ATK-6 Marked while any mark holds it | `test_marks.py` (counts, cascade); `ui_marks.mjs` | |
 | ATK-7 Hide what isn't on a line through the marks | `test_analysis.py` (the user story's timeline; against brute force), `test_marks.py` (`/api/suspect`: parts, Window, time range, filters, sent marks); `ui_marks.mjs`, `ui_case.mjs` | VIS-02 step 2, VIS-03 |
 | ATK-8 Marks shared within 5 seconds | `test_marks.py` (versions); `ui_marks.mjs` (a second analyst's page, both ways) | SO-07 step 4 (two workstations through the deployment) |
 | ATK-9 Filters in threat lines and paths | `test_marks.py` (threat line, paths between hosts, attack paths, marked flows passing) | |
-| ATK-10 Expand in the past or the future | `test_case.py` (`time=before|after`); `ui_actions.mjs` (the four menu items) | |
+| ATK-10 Expand in the past or the future | `test_case.py` (`time=before|after`; a host reached several times; a marked host); `ui_actions.mjs` (the four menu items; first and last contact) | |
 | ATK-11 Who talked to an address | `test_case.py` (`/api/contacts`); `ui_case.mjs` (the side panel, the menu item) | |
 | ATK-12 Beacons and long connections | `test_beacons.py` (scores, the store, `/api/flagged`, filter words); `ui_case.mjs` (markers, the side panel) | |
 | ATK-13 Accounts on flows and hops | `test_logons.py` (matching; `/api/accounts`; flows, paths); `ui_case.mjs` (flow list, details, path list), `ui_marks.mjs` (CSV column) | WIN-01 steps 5–7 |
@@ -618,7 +619,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | SEC-1, SEC-2 Local mode: Host check, login token (D23) | `test_local.py`; the browser suites log in with the token | |
 | SEC-3, SEC-4 Locked and pinned dependencies (D24) | `test_supply_chain.py` | |
 | SEC-5 Signed releases (D24) | actionlint (CI lint job) | Not yet run on a real tag |
-| EVA-1 Measured on injected chains, with floors; the attackers not found yet; paths where nobody attacked | `test_detection.py` (`measure.py` on the synthetic cases) | |
+| EVA-1 Measured on injected chains, with floors; other attackers; paths where nobody attacked | `test_detection.py` (`measure.py` on the synthetic cases; what is not found yet is an expected failure) | |
 | EVA-2 Measured on public data | `test_lanl.py` (the loader on files written in LANL's format) | DATA-01 |
 | D3 Edge left-click / right-click | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | XB-01 (other browsers) |
 | D14 Protocols, and the highlight | `test_sources.py` (payload signatures, ports, FTP data connections, both readers), `test_case.py`, `test_backends.py`, `test_query.py` (Zeek's `network.protocol`); `ui_case.mjs`, `ui_actions.mjs`, `ui_smoke.mjs` (drop-down, highlight, saved maps) | VIS-01 step 5; REAL-01 steps 4, 5; REAL-02 steps 2, 4; SO-02 step 8 |
@@ -626,6 +627,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | D8 Time order, hop limit | `test_analysis.py`, `test_case.py` | |
 | D9 Capture DNS, then live DNS | `test_domains.py`, `test_sources.py` (records nobody knows, answers cut short); `ui_smoke.mjs` (every address listed) | SO-03 |
 | D40 The case database replaced whole | `test_case.py` (a build that fails or is killed; built anew under a running server, asked from many threads; a link, permissions; other files) | |
+| D41 Open sessions, leaving a marked host, two times on a mark, calls back, contacts | `test_analysis.py` (against brute force; marking more never hides a connection), `test_marks.py`, `test_case.py`, `test_detection.py`; `ui_marks.mjs` (a call back drawn, listed, in the timeline; the form, the saved map), `ui_actions.mjs` (contacts) | VIS-03 step 6 |
 | D10 Flows in time order; time range | `test_case.py`; `ui_actions.mjs` | |
 | D11 Paths between two hosts | `test_analysis.py`, `test_case.py`; `ui_case.mjs`, `ui_actions.mjs` | |
 | D12 PCAP from the sensors | `test_soc.py`, `test_backends.py`; `ui_smoke.mjs` | SO-04, SO-05 |

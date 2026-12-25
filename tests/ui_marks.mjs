@@ -209,7 +209,7 @@ try {
   assert.equal(hostsFile.suggestedFilename(), `threatbridge-${A}-hosts.csv`);
   assert.equal(flowsFile.suggestedFilename(), `threatbridge-${A}-flows.csv`);
   assert.equal(await readFile(await hostsFile.path(), "utf8"),
-               `ip,time,note,marked,count\r\n${B},,"'=1+1, ""x""",direct,1\r\n`);
+               `ip,time,since,note,marked,count\r\n${B},,,"'=1+1, ""x""",direct,1\r\n`);
   const flowLines = (await readFile(await flowsFile.path(), "utf8")).trim().split("\r\n");
   assert.equal(flowLines[0], "start,end,src,sport,dst,dport,proto,protocols,packets,bytes,bytes_sent,bytes_received," +
                "community_id,accounts,status");
@@ -293,7 +293,8 @@ try {
   assert.equal(read.styled, "solid", "its own style applies");
   assert.deepEqual(read.images, ["data:image/png;base64,"]);
   assert.ok(!read.pwned, "a note's markup doesn't run");
-  assert.deepEqual(read.tables["Marked hosts"], [["Host", "Time", "Note", "Marked", "Marked flows"], [B, "—", NOTE, "direct", "1"]]);
+  assert.deepEqual(read.tables["Marked hosts"], [["Host", "In by", "Active from", "Note", "Marked", "Marked flows"],
+                                                      [B, "—", "—", NOTE, "direct", "1"]]);
   const files = read.tables["Evidence files"];
   assert.deepEqual(files[0], ["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"]);
   assert.deepEqual(files.slice(1).map((r) => r[0].split("/").pop()).sort(),
@@ -314,8 +315,8 @@ try {
                    [["TB_DHCP_TIMEZONE", "UTC"], ["TB_LOGON_TOLERANCE", "2m"]]);
   const mdText = await readFile(await report["report.md"].path(), "utf8");
   assert.ok(mdText.startsWith(`# ThreatBridge report: ${A}\n`));
-  assert.ok(mdText.includes(`\n## Marked hosts\n\n| Host | Time | Note | Marked | Marked flows |\n|---|---|---|---|---|\n` +
-                            `| ${A === B ? "" : B} | — | \\<img src=x onerror="window.pwned=1"\\> \\| \\*x\\* \\[y\\](z) | direct | 1 |\n`),
+  assert.ok(mdText.includes(`\n## Marked hosts\n\n| Host | In by | Active from | Note | Marked | Marked flows |\n|---|---|---|---|---|---|\n` +
+                            `| ${A === B ? "" : B} | — | — | \\<img src=x onerror="window.pwned=1"\\> \\| \\*x\\* \\[y\\](z) | direct | 1 |\n`),
             mdText);
   assert.ok(mdText.includes(`![The map](threatbridge-${A}-map.png)`));
   assert.ok(mdText.includes("The first 4 only.") && /\| changed \|/.test(mdText));
@@ -326,7 +327,7 @@ try {
   await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/compromised") && r.request().method() === "POST"),
                      page.click("#compromised-form button")]);
   assert.equal(unused(), 1, "nothing to ask about");
-  assert.deepEqual((await shared()).marked, [{ ip: B, time: null, note: '=1+1, "x"' }]);
+  assert.deepEqual((await shared()).marked, [{ ip: B, time: null, since: null, note: '=1+1, "x"' }]);
 
   // Another analyst's marks appear within seconds, and what they hide (ATK-8).
   const other = await ctx.newPage();
@@ -380,7 +381,7 @@ try {
   const saved = await (await page.request.get(`${BASE}/api/sessions?name=story`)).json();
   assert.equal(saved.map.version, 2);
   assert.deepEqual(saved.map.filters, ["NOT DNS"]);
-  assert.deepEqual(saved.map.marks, { hosts: [{ ip: B, time: null, note: '=1+1, "x"' }], flows: [] });
+  assert.deepEqual(saved.map.marks, { hosts: [{ ip: B, time: null, since: null, note: '=1+1, "x"' }], flows: [] });
   assert.deepEqual(saved.map.queries.map((q) => q.op), ["root", "threatline", "routes"]);
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 3 of 3 queries with 0 filter\(s\)/);
@@ -516,8 +517,75 @@ try {
   await clickMap(page);
   await waitStatus(/^10\.9\.0\.2: showing/);
 
+  // Calls back: the attacker was in on B by 12:05 and active on it from then, and X connected to
+  // it at 12:11:40. They may control X through that: it stays, drawn as a call back, one step
+  // only (X -> C goes). With C marked too, the path goes B, X, C.
+  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await page.waitForSelector("#compromised-list li", { state: "detached" });      // seen within 5 s
+  await page.fill("#ip", X);
+  await clickMap(page);
+  await waitStatus(/^10\.9\.0\.3: showing top 2 of 2 distinct peer/);
+  const FIVE = "2024-05-01T12:05:00.000Z", CALLED = "2024-05-01T12:11:40.000Z";
+  await page.fill("#compromised-ip", B);
+  await page.fill("#compromised-time", "2024-05-01T12:05:00Z");
+  await page.fill("#compromised-since", "2024-05-01T12:05:00Z");
+  await page.click("#compromised-form button");
+  await page.waitForSelector(`#compromised-list li >> text=${B} @ ${FIVE}, active from ${FIVE}`);
+  assert.equal(await page.inputValue("#compromised-since"), "");
+  assert.equal(await hiddenNote(), "1 connection(s) hidden by marks");
+  assert.deepEqual(await hidden(), [`${X}->${C}`, C]);
+  assert.ok((await classes(`${X}->${B}`)).includes("called-back"));
+  assert.deepEqual([await style(`${X}->${B}`, "source-arrow-shape"), await style(`${X}->${B}`, "source-arrow-fill"),
+                    await style(`${X}->${B}`, "line-style")], ["triangle", "hollow", "dashed"]);
+  p = await at(edge(X, B), "edge");
+  await page.mouse.click(p.x, p.y, { button: "right" });
+  await page.keyboard.press("Escape");
+  assert.ok((await page.textContent("#detail-body")).includes(`Suspect because${X} connected to ${B}, compromised by then`));
+  await shot("called-back");
+  // Leaving "active from" out of the form would take it away: it asks (D37).
+  let sinceAsked = null;
+  answer((d) => { sinceAsked = d.message(); return d.dismiss(); });
+  await page.fill("#compromised-ip", B);
+  await page.fill("#compromised-time", "2024-05-01T12:05:00Z");
+  await page.click("#compromised-form button");
+  assert.equal(sinceAsked, `${B} is marked compromised at ${FIVE}, active from ${FIVE} for everyone. Change it to 2024-05-01T12:05:00Z?`);
+  await page.fill("#compromised-ip", C);
+  await page.fill("#compromised-time", "2024-05-01T13:00:00Z");
+  await page.click("#compromised-form button");
+  await page.waitForSelector("#path-list li.path");
+  assert.deepEqual(await listed("#path-list li.path"),
+                   [[`${B} → ${X} → ${C}`, `${CALLED} → 2024-05-01T12:16:40.000Z`, `${X} connected to ${B}`]]);
+  await settled();
+  assert.ok((await classes(`${X}->${B}`)).includes("attack-back") && !(await classes(`${X}->${C}`)).includes("attack-back"));
+  assert.deepEqual(await hidden(), []);
+  await page.click("#path-list li.path");
+  assert.deepEqual(await page.$$eval("#detail-body ol.timeline li", (l) => l.map((x) => [x.querySelector("div").textContent,
+    x.querySelector("small").textContent.split(" · ")[0]])), [[`${B} → ${X}`, `${X} connected to ${B}`], [`${X} → ${C}`, "SMB"]]);
+  // The ends of the paths fill in the times they go by: from B once active on it, to C by its time.
+  await menu(node(B), "Find paths from this host");
+  await menu(node(C), "Find paths to this host");
+  await waitStatus(/^1 path\(s\) from 10\.9\.0\.4 to 10\.9\.0\.5\. /);
+  assert.deepEqual([await page.inputValue("#route-src-time"), await page.inputValue("#route-dst-time")],
+                   [FIVE, "2024-05-01T13:00:00.000Z"]);
+  // An opened map keeps the times, its marks' too, and marks hosts the same way.
+  const [timesFile] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
+  const times = JSON.parse(await readFile(await timesFile.path(), "utf8"));
+  keepMap("times", times);
+  assert.deepEqual(times.marks.hosts.map((h) => [h.ip, h.time, h.since]), [[B, FIVE, FIVE], [C, "2024-05-01T13:00:00.000Z", null]]);
+  assert.deepEqual(times.edges.filter((e) => e.target === B).map((e) => [e.open_from, e.open_to]), [[CALLED, "2024-05-01T12:11:40.001Z"]]);
+  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await openFile(page, "times.json", times);
+  await waitStatus(/^Opened times\.json: /);
+  assert.deepEqual((await listed("#compromised-list li")).map((l) => l[0]),
+                   [`${B} @ ${FIVE}, active from ${FIVE}`, `${C} @ 2024-05-01T13:00:00.000Z`]);
+  await page.fill("#compromised-ip", F);
+  await page.fill("#compromised-since", "2024-05-01T12:30:00Z");
+  await page.click("#compromised-form button");
+  await page.waitForSelector(`#compromised-list li >> text=${F} @ time unknown, active from 2024-05-01T12:30:00.000Z`);
+  assert.deepEqual((await shared()).hosts, []);
+
   // Clean up for the next test on this server.
-  for (const ip of [B, Y]) await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${ip}') button`));
+  await clickMap(page);                                  // the shared marks again: none
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   answer((d) => d.accept());
   await page.click("#session-list li:has-text('story') button");

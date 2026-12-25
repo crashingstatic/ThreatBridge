@@ -14,7 +14,7 @@ last hop.
   A hop not seen can't be found by anything.
 - **Suspect hops / hosts**: with the victim marked compromised at its first contact, the
   chain's hops that are suspect at their times, and how many hosts the suspect connections
-  touch. The second number is what the analyst is pointed at.
+  touch. The second number is what the analyst is pointed at. The mark says *in by* only.
 - **Path hops / chain listed / paths / path hosts**: attack paths from the victim at its first
   contact to the last hop's target at its time. A hop counts when its host pair is on a listed
   path (a path shows the earliest flow of a pair that keeps the order, which may not be the
@@ -29,12 +29,65 @@ last hop.
   reached it. How many of the attacker's steps lie on a path between the two hosts they join.
 - **Pairs joined by a path**: a workstation and a server marked compromised half an hour to two
   hours apart, 300 times, in an office nobody attacked. Every path found is a false one.
+- **Marks say**: what the two marks tell. *In by*: when the attacker was in at the latest, as an
+  alert does. *And active from then*: also that they could not have acted from the host before.
 
 ## Synthetic case (CI)
 
 `python -m threatbridge.measure`; CI holds floors on it (`tests/test_detection.py`).
 
-### 0.1.0, 2026-12-25: attackers who don't move by the search's rule
+### 0.1.0, 2026-12-25: with the rule of D41
+
+The same cases after the search's rule changed (REQUIREMENTS.md, D41): a connection can be used
+while it is open, a marked host can be left at any later time, and a host that connected to a
+marked one may be controlled through it. The clocks are still taken as right.
+
+| Attacker | Suspect hops | Path hops | Chains listed | Steps, every host marked | Most suspect hosts | Most paths | Most line hosts |
+|---|---|---|---|---|---|---|---|
+| moves every 10 to 40 minutes | 24/24 | 18/18 | 6/6 | 18/18 | 254 | 8 | 10 |
+| waits 1 to 3 days | 16/24 | 12/18 | 0/6 | 18/18 | 513 | 500 | 215 |
+| waits 1 to 3 days, 4-day Window | 24/24 | 18/18 | 6/6 | 18/18 | 515 | 500 | 301 |
+| uses open sessions | 24/24 | 18/18 | 6/6 | 18/18 | 255 | 10 | 5 |
+| is called back | 14/24 | 18/18 | 6/6 | 18/18 | 252 | 10 | 5 |
+| crosses sensors 30 s apart | 17/24 | 12/18 | 4/6 | 18/18 | 254 | 7 | 10 |
+
+| No attack | Marks say | Pairs joined by a path | Most paths | Suspect hosts, one workstation marked |
+|---|---|---|---|---|
+| office | in by | 80/300 | 7 | 216 |
+| office | in by, and active from then | 37/300 | 3 | 216 |
+| office with a management server | in by | 168/300 | 131 | 498 |
+| office with a management server | in by, and active from then | 51/300 | 9 | 496 |
+
+What it says:
+
+- With every host marked at its true time, **every step of every attacker is on a path** (it was 18, 5,
+  18, 1, 12 and 12 of 18). Marking what is known no longer hides the attack.
+- Attackers who use open sessions or are called back are found from the first two indicators alone:
+  every chain is listed.
+- Someone who waits longer than the Window at a host nobody marked is still lost there: none of those
+  chains is listed until the Window is as wide as the wait, or that host is marked.
+- With only the victim marked, a call back shows as one suspect step. The hops beyond it (10 of 24)
+  become suspect once the host that called is marked too.
+- Sensors 30 seconds apart still break two chains in six (fix plan item 26).
+- The price is more false paths where nobody attacked: 80 pairs in 300 joined (it was 35), and 168 (it was
+  47) with a management server, whose sessions reach everything. When the marks also say since when the
+  attacker was active, 37 and 51. A path between two marked hosts is a lead, not a finding.
+
+The chains one by one:
+
+| Chain | Active hosts | Hops seen in flows | Suspect hops | Suspect hosts | Path hops | Chain listed | Paths | Path hosts | Chain hosts on the line | Line hosts | Milliseconds (suspects, paths, line) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| busy 1 | 525 | 4/4 | 4/4 | 236 | 3/3 | yes | 4 | 5 | 4/5 | 4 | 2, 3, 0 |
+| busy 2 | 525 | 4/4 | 4/4 | 226 | 3/3 | yes | 8 | 9 | 4/5 | 10 | 2, 3, 0 |
+| busy 3 | 525 | 4/4 | 4/4 | 219 | 3/3 | yes | 3 | 4 | 4/5 | 4 | 2, 2, 0 |
+| quiet 1 | 525 | 4/4 | 4/4 | 237 | 3/3 | yes | 1 | 4 | 4/5 | 5 | 2, 1, 0 |
+| quiet 2 | 525 | 4/4 | 4/4 | 223 | 3/3 | yes | 1 | 4 | 4/5 | 4 | 1, 1, 0 |
+| quiet 3 | 525 | 4/4 | 4/4 | 254 | 3/3 | yes | 2 | 5 | 4/5 | 6 | 2, 1, 0 |
+
+Every hop is still found and every chain listed. The victim alone points at 219 to 254 hosts of 525; paths
+at 4 to 9.
+
+### 0.1.0, 2026-12-25: attackers who don't move by the search's rule, before D41
 
 The chains measured first (below) move forward every 10 to 40 minutes, which is what the search
 assumes, so they could only be found. These are the same chains with one thing changed:
@@ -65,10 +118,10 @@ true time, 6 to 17 of the 18 steps are missed. (Of the suspect hops, 6 are only 
 first contacts, which were given.) A wider Window finds the one who waits, but
 then 515 of about 525 hosts are suspect and a pair has 500 paths or more. And a path proves
 little by itself: about one pair in nine is joined by one where nobody attacked, more with a
-management server. [FIX_PLAN.md](FIX_PLAN.md) items 23 to 26 are to find these attackers; this
-table will show what that costs.
+management server. [FIX_PLAN.md](FIX_PLAN.md) items 23 to 26 are to find these attackers; the run
+above shows what the first three of them cost.
 
-### 0.1.0, 2026-11-24, Linux x86_64, 4 CPUs, Python 3.13 (cloud container)
+### 0.1.0, 2026-11-24, before D41, Linux x86_64, 4 CPUs, Python 3.13 (cloud container)
 
 A seeded day of office traffic: 300 workstations, a domain controller, DNS, a proxy, a file
 server, ten application servers and five administrators' jump hosts, 30,000 flows. Three chains

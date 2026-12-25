@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from evidence import write_bulk_pcap
+from threatbridge.analysis import Mark
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
 from threatbridge.model import Flow
@@ -72,9 +73,9 @@ def test_interactive_queries_stay_fast_on_a_busy_case():
     start, end = backend.span
     day = timedelta(days=1)
     busiest = max(g.nodes, key=g.degree)
-    a, b = max(g.edges, key=lambda e: len(g.edges[e]["times"]))
-    first = datetime.fromtimestamp(g[a][b]["times"][0], timezone.utc)
-    last = datetime.fromtimestamp(g[a][b]["times"][-1], timezone.utc)
+    a, b = max(g.edges, key=lambda e: len(g.edges[e]["starts"]))
+    first = datetime.fromtimestamp(g[a][b]["starts"][0], timezone.utc)
+    last = datetime.fromtimestamp(g[a][b]["ends"][-1], timezone.utc)
     busy = sorted(g.nodes, key=lambda h: -g.degree(h))[:10]
     timings = {}
 
@@ -88,10 +89,10 @@ def test_interactive_queries_stay_fast_on_a_busy_case():
     timed("flow list, last page", lambda: backend.flows(a, b, start, end, 99_950, 50))
     line = timed("threat line, busiest connection", lambda: backend.threat_line(a, b, first, last, day, 6, [], 300))
     pairs = timed("attack paths, 10 busy hosts", lambda: backend.attack_paths(
-        {h: None for h in busy}, day, 6, [], max_paths=10))
+        {h: Mark() for h in busy}, day, 6, [], max_paths=10))
     middle = start.timestamp() + (end - start).total_seconds() / 2
     timed("attack paths, 10 busy hosts with IOC times", lambda: backend.attack_paths(
-        {h: middle + i * 3600 for i, h in enumerate(busy)}, day, 6, [], max_paths=10))
+        {h: Mark(by=middle + i * 3600) for i, h in enumerate(busy)}, day, 6, [], max_paths=10))
     between = timed("paths between two busy hosts", lambda: backend.paths_between(
         busy[0], busy[1], None, None, day, 6, [], max_paths=500))
     print("\n" + "  ".join(f"{k}: {v:.2f}s" for k, v in timings.items()))
@@ -131,8 +132,8 @@ def test_filters_and_marks_stay_usable_on_a_busy_case():
     peers = timed("next query, same filter", lambda: backend.neighbors(busiest, "in", start, end, 50, "top", [], scope))
     timed("narrow filter (SMB port)", lambda: backend.neighbors(busiest, "in", start, end, 50, "top", [],
                                                                 Scope(filters.parse("dport 445"))))
-    edges = sorted(g.edges, key=lambda e: -len(g.edges[e]["times"]))[:300]
-    drawn = [(a, b, g[a][b]["times"][0], g[a][b]["times"][-1]) for a, b in edges]
+    edges = sorted(g.edges, key=lambda e: -len(g.edges[e]["starts"]))[:300]
+    drawn = [(a, b, g[a][b]["starts"][0], g[a][b]["ends"][-1]) for a, b in edges]
     marks = [{"ip": h, "time": None, "note": ""} for h in sorted({e[1] for e in edges})[:3]]
     kept = timed("suspect connections, 300 drawn", lambda: backend.suspects(drawn, marks, [], day, 6, []))
     timed("suspect connections, 300 drawn, filtered", lambda: backend.suspects(drawn, marks, [], day, 6, [], scope=scope))

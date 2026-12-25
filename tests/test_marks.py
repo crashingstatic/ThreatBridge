@@ -3,12 +3,14 @@ stores, the backends and the HTTP API."""
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from threatbridge.communityid import community_id
 from threatbridge import app as app_module
+from threatbridge.analysis import Mark
 from threatbridge import backends
 from threatbridge import compromised as comp
 from threatbridge import filters
@@ -65,23 +67,39 @@ def test_hosts_marked_through_flows_count_and_take_the_earliest_time(tmp_path):
     store.mark(A, "2024-05-01T12:30:00Z", "EDR")
     view = store.mark_flow(key(STORY[0], "phish"))
     hosts = {h["ip"]: h for h in view["hosts"]}
-    assert hosts[A] == {"ip": A, "time": "2024-05-01T12:00:00.000Z", "note": "EDR", "direct": True, "count": 2}
-    assert hosts[E] == {"ip": E, "time": "2024-05-01T12:00:00.000Z", "note": "", "direct": False, "count": 1}
+    assert hosts[A] == {"ip": A, "time": "2024-05-01T12:00:00.000Z", "since": None, "note": "EDR", "direct": True, "count": 2}
+    assert hosts[E] == {"ip": E, "time": "2024-05-01T12:00:00.000Z", "since": None, "note": "", "direct": False, "count": 1}
     assert view["flows"] == [key(STORY[0], "phish")]
     view = store.mark_flow(key(STORY[1]))
     assert {h["ip"]: h["count"] for h in view["hosts"]} == {E: 1, A: 3, X: 1}
-    assert comp.reached(*store.marks()) == {E: T, A: T, X: T + 5 * M}
+    # In by: the latest that is known, so no earlier way in is missed. The time shown is the earliest.
+    assert comp.reached(*store.marks()) == {E: Mark(T), A: Mark(T + 30 * M), X: Mark(T + 5 * M)}
     # Unmarking a flow drops only it; unmarking a host drops its own mark and its flows.
     view = store.unmark_flow(key(STORY[1]))
     assert {h["ip"]: h["count"] for h in view["hosts"]} == {E: 1, A: 2}
     view = store.unmark(A)
     assert (view["hosts"], view["marked"], view["flows"]) == ([], [], [])
-    # A host marked with its time unknown, and through a flow, was reached at the flow's start.
+    # A host marked with its time unknown, and through a flow: shown as reached at the flow's start,
+    # but they may have come at any time.
     store.mark(B, "")
     store.mark_flow(key(STORY[2]))
-    assert comp.reached(*store.marks()) == {X: T + 10 * M, B: T + 10 * M}
+    assert comp.reached(*store.marks()) == {X: Mark(T + 10 * M), B: Mark()}
     store.unmark_flow(key(STORY[2]))
-    assert comp.reached(*store.marks()) == {B: None}
+    assert comp.reached(*store.marks()) == {B: Mark()}
+
+
+def test_active_from_goes_back_to_an_earlier_marked_flow(tmp_path):
+    store = CompromisedStore(str(tmp_path / "c.json"))
+    assert store.mark(A, "2024-05-01T12:30:00Z", "", "2024-05-01T12:20:00Z")["marked"] == [
+        {"ip": A, "time": "2024-05-01T12:30:00.000Z", "since": "2024-05-01T12:20:00.000Z", "note": ""}]
+    assert comp.reached(*store.marks()) == {A: Mark(T + 30 * M, T + 20 * M)}
+    store.mark_flow(key(STORY[1]))                  # A -> X at 12:05: they were on A then
+    assert comp.reached(*store.marks()) == {A: Mark(T + 30 * M, T + 5 * M), X: Mark(T + 5 * M)}
+    # Marking a host again keeps the time it had, unless given one; "" takes it away.
+    store.mark(A, "2024-05-01T12:30:00Z")
+    assert store.list()["marked"][0]["since"] == "2024-05-01T12:20:00.000Z"
+    assert store.mark(A, "2024-05-01T12:30:00Z", None, "")["marked"][0]["since"] is None
+    assert CompromisedStore(str(tmp_path / "c.json")).list()["marked"][0]["since"] is None
 
 
 def test_marked_flows_are_told_apart_by_all_but_the_note(tmp_path):
@@ -101,7 +119,7 @@ def test_marking_again_without_a_note_keeps_the_note(tmp_path, client):
     store = CompromisedStore(str(tmp_path / "c2.json"))
     store.mark(A, None, "EDR")
     view = store.mark(A, "2024-05-01T12:30:00Z")
-    assert view["marked"] == [{"ip": A, "time": "2024-05-01T12:30:00.000Z", "note": "EDR"}]
+    assert view["marked"] == [{"ip": A, "time": "2024-05-01T12:30:00.000Z", "since": None, "note": "EDR"}]
     assert store.mark(A, None, "")["marked"][0]["note"] == ""
     store.mark_flow(key(STORY[0], "phish"))
     bare = {k: v for k, v in key(STORY[0]).items() if k != "note"}
@@ -112,7 +130,7 @@ def test_marking_again_without_a_note_keeps_the_note(tmp_path, client):
     # The same over the API.
     client.post("/api/compromised", json={"ip": B, "note": "EDR"}, headers=WRITE)
     r = client.post("/api/compromised", json={"ip": B, "time": "2024-05-01T12:10:00Z"}, headers=WRITE).get_json()
-    assert r["marked"] == [{"ip": B, "time": "2024-05-01T12:10:00.000Z", "note": "EDR"}]
+    assert r["marked"] == [{"ip": B, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR"}]
 
 
 @pytest.mark.parametrize("body,error", [
@@ -143,7 +161,7 @@ GOOD = {"src": A, "dst": B, "start": "2024-05-01T12:00:00Z", "sport": 1, "dport"
     (comp.parse_flow, dict(GOOD, sport=65536), "sport must be a port number (0-65535)"),
     (comp.parse_flow, dict(GOOD, dport=-1), "dport must be a port number (0-65535)"),
     (comp.parse_flow, dict(GOOD, note=5), "note must be text"),
-    (comp.parse_host, [], "a host is an object with ip, time and note"),
+    (comp.parse_host, [], "a host is an object with ip, time, since and note"),
     (comp.parse_marks, [], 'marks are an object: {"hosts": [...], "flows": [...]}'),
     (comp.parse_marks, {"hosts": {}}, 'marks are an object: {"hosts": [...], "flows": [...]}'),
 ])
@@ -262,7 +280,9 @@ def test_filters_narrow_expansions_flow_lists_and_connections(client):
     edge = f"/api/edge?src={A}&dst={Y}&from=2024-05-01T12:30:00Z&to=2024-05-01T12:31:00Z"
     assert client.get(edge).get_json() == {"source": A, "target": Y, "count": 2,
                                            "first_seen": "2024-05-01T12:30:00.000Z",
-                                           "last_seen": "2024-05-01T12:31:00.000Z", "ports": [53, 80],
+                                           "last_seen": "2024-05-01T12:31:00.000Z",
+                                           "open_from": "2024-05-01T12:30:00.000Z",
+                                           "open_to": "2024-05-01T12:31:00.000Z", "ports": [53, 80],
                                            "protocols": ["dns", "http"]}
     r = client.get(f"/api/edge?src={A}&dst={Y}")
     assert r.status_code == 400 and r.get_json()["error"] == "from (start of the first flow) is required"
@@ -336,13 +356,16 @@ def test_the_store_queries_take_a_filter(tmp_path):
     span = [(T - 1, T + 100)]
     assert store.count(A, Y, span) == 3 and store.count(A, Y, span, http) == 1
     assert [f.service for f in store.edge_flows(A, Y, span, http)] == ["http"]
-    assert store.times(A, Y, T - 1, T + 100) == [T, T, T + 60] and store.times(A, Y, T - 1, T + 100, http) == [T]
+    assert store.spans(A, Y, T - 1, T + 100) == [(T, T + 1), (T, T + 1), (T + 60, T + 61)]
+    assert store.spans(A, Y, T - 1, T + 100, http) == [(T, T + 1)]
     assert store.flow_at(A, Y, T).service == "dns" and store.flow_at(A, Y, T, http).service == "http"
     # Limited to intervals, one of which touches the range only at its start.
     assert [f.start for f in store.flows(A, Y, T + 60, T + 100, 0, 50, None, [(T, T + 60)])] == [T + 60]
+    # A flow open in two of the intervals is one flow.
+    assert store.count(A, Y, [(T, T + 0.2), (T + 0.8, T + 2)]) == 2
     # A mark names its flow to the millisecond: not one half a second either side.
-    [(_, start)] = store.find(A, X, T + 10, 50000, 445, "tcp")
-    assert start == T + 10
+    [(_, start, end)] = store.find(A, X, T + 10, 50000, 445, "tcp")
+    assert (start, end) == (T + 10, T + 11)
 
 
 # Pairs that carry more than one protocol, so a filter changes what a connection counts.
@@ -364,7 +387,7 @@ def test_a_filter_narrows_every_connection_of_a_threat_line():
         (X, B): ("selected", 1, ["rdp"]), (A, X): ("up", 2, ["http", "smb"]), (E, A): ("up", 1, ["ssl"]),
         (B, F): ("down", 1, ["ssh"])}
     nodes = {n["id"]: n for n in line["nodes"]}
-    assert nodes[E] == {"id": E, "role": "up", "time": iso(T), "hops": 2}
+    assert nodes[E] == {"id": E, "role": "up", "time": iso(T + 1), "hops": 2}       # the last moment it was open
     assert nodes[F] == {"id": F, "role": "down", "time": iso(T + 20 * M), "hops": 1}
 
 
@@ -375,10 +398,11 @@ def test_a_filter_picks_the_flow_each_hop_of_a_path_shows():
     scope = Scope(filters.parse("NOT (SMB OR DNS)"))
     [path] = backend.paths_between(E, B, None, None, hour, 6, [], scope=scope)["paths"]
     assert [(h["source"], h["protocols"]) for h in path["hops"]] == [(E, ["ssl"]), (A, ["http"]), (X, ["rdp"])]
-    assert path["hops"][1] == {"source": A, "target": X, "start": iso(T + 5 * M), "sport": 50001, "dport": 80,
+    assert path["hops"][1] == {"source": A, "target": X, "time": iso(T + 5 * M), "called_back": False,
+                               "start": iso(T + 5 * M), "sport": 50001, "dport": 80,
                                "proto": "tcp", "packets": 2, "bytes": 120, "bytes_sent": None, "bytes_received": None,
                                "protocols": ["http"], "accounts": []}
-    [pair] = backend.attack_paths({E: None, B: None}, hour, 6, [], scope=scope)["pairs"]
+    [pair] = backend.attack_paths({E: Mark(), B: Mark()}, hour, 6, [], scope=scope)["pairs"]
     assert pair["paths"] == [path]
 
 
@@ -415,14 +439,17 @@ def test_a_reached_time_a_little_after_a_flow_out_still_keeps_it():
 
 
 def test_an_export_lists_only_the_flows_a_kept_connection_counts():
-    # A reached at 12:00:30: E -> A's TLS flow before then, not its DNS flow after; and of
-    # A -> X's two flows at 12:05, only the one that passes the filter.
+    # A in by 12:00:30, active from 12:02: E -> A's TLS flow before then, not its DNS flow at
+    # 12:01; and of A -> X's two flows at 12:05, only the one that passes the filter.
     backend = CaseBackend(Config(backend="case"), flows=MIXED)
     drawn = [(E, A, T, T + 60), (A, X, T + 5 * M, T + 5 * M)]
-    hosts = [comp.parse_host({"ip": A, "time": iso(T + 30)})]
-    r = backend.export(drawn, hosts, [], 100, window=timedelta(hours=1), max_hops=6, exclude=[],
-                       scope=Scope(filters.parse("NOT SMB")))
-    assert [(f["src"], f["dst"], f["protocols"]) for f in r["flows"]] == [(E, A, ["ssl"]), (A, X, ["http"])]
+    def exported(**since):
+        r = backend.export(drawn, [comp.parse_host({"ip": A, "time": iso(T + 30), **since})], [], 100,
+                           window=timedelta(hours=1), max_hops=6, exclude=[], scope=Scope(filters.parse("NOT SMB")))
+        return [(f["src"], f["dst"], f["protocols"]) for f in r["flows"]]
+    assert exported(since=iso(T + 2 * M)) == [(E, A, ["ssl"]), (A, X, ["http"])]
+    # Without that time, they may have been on A when E called it at 12:01.
+    assert exported() == [(E, A, ["ssl"]), (E, A, ["dns"]), (A, X, ["http"])]
 
 
 def test_the_conversations_own_hosts_stay_selected():
@@ -463,31 +490,40 @@ def test_suspect_connections(client):
         (E, A): "kept", (A, X): "kept", (X, B): "kept", (X, C): "hidden", (B, F): "kept",
         (A, Y): "hidden", ("10.8.0.1", "10.8.0.2"): "unaffected"}
     assert got[(X, B)] == {"source": X, "target": B, "status": "kept", "count": 1, "marked": 0, "suspect": 1,
+                           "called_back": False,
                            "first_seen": "2024-05-01T12:10:00.000Z", "last_seen": "2024-05-01T12:10:00.000Z",
+                           "open_from": "2024-05-01T12:10:00.000Z", "open_to": "2024-05-01T12:10:00.001Z",
                            "ports": [3389], "protocols": ["rdp"],
-                           "within": [["2024-05-01T12:10:00.000Z", "2024-05-01T12:10:00.000Z"]]}
-    # Marking A -> Y's first flow (12:30) marks A and Y, reached then: the flow is kept as
-    # marked, the next (12:31) as suspect, and the one at 13:40, past the Window, is not counted.
+                           "within": [["2024-05-01T12:10:00.000Z", "2024-05-01T12:10:00.001Z"]]}
+    # Marking A -> Y's first flow (12:30) marks A and Y, reached then: the flow is kept as marked,
+    # and the next ones as suspect, the one at 13:40 too: A can be left at any time after.
     client.post("/api/compromised/flows", json=key(STORY[5]), headers=WRITE)
     got = suspect(client)
     assert {k: got[(A, Y)][k] for k in ("status", "count", "marked", "suspect", "protocols", "last_seen")} == \
-        {"status": "kept", "count": 2, "marked": 1, "suspect": 1, "protocols": ["dns", "http"],
-         "last_seen": "2024-05-01T12:31:00.000Z"}
-    assert got[(X, C)]["status"] == "hidden"                  # before A was reached, on no line
-    # Its flow list, by the intervals given, holds just those two.
+        {"status": "kept", "count": 3, "marked": 1, "suspect": 2, "protocols": ["dns", "http"],
+         "last_seen": "2024-05-01T13:40:00.000Z"}
+    # In by 12:30 says nothing of when A was left: A -> X -> C, from 12:05 on, may be theirs too.
+    # Active from 12:30 does.
+    assert got[(X, C)]["status"] == "kept"
+    client.post("/api/compromised", json={"ip": A, "time": "2024-05-01T12:30:00Z", "since": "2024-05-01T12:30:00Z"},
+                headers=WRITE)
+    assert suspect(client)[(X, C)]["status"] == "hidden"
+    # Its flow list, by the intervals given, holds just those three.
     r = client.post("/api/flows", json={"src": A, "dst": Y, "from": "2024-05-01T12:30:00Z", "to": "2024-05-01T13:40:00Z",
                                         "within": got[(A, Y)]["within"]}, headers=WRITE).get_json()
-    assert r["total"] == 2 and [f["dport"] for f in r["flows"]] == [53, 80]
+    assert r["total"] == 3 and [f["dport"] for f in r["flows"]] == [53, 80, 53]
     # Filters narrow the lines: without SMB, E -> A -> X -> B is broken at A -> X.
     got = suspect(client, filters=["NOT SMB"])
     assert got[(A, X)]["status"] == "hidden" and got[(E, A)]["status"] == "kept"     # E -> A leads to A
     # A map's own marks (D19) replace the shared ones.
     got = suspect(client, marks={"hosts": [{"ip": "10.8.0.2"}], "flows": []})
     assert got[("10.8.0.1", "10.8.0.2")]["status"] == "kept" and got[(X, B)]["status"] == "unaffected"
-    # The Window and the time range bound the lines.
-    got = suspect(client, window="4m")
-    assert got[(A, X)]["status"] == "hidden"
-    got = suspect(client, range_from="2024-05-01T12:04:00Z")
+    # The Window and the time range bound the lines: 5 minutes at A, which nobody marked here.
+    marks = {"hosts": [{"ip": B, "time": "2024-05-01T12:10:00Z"}], "flows": []}
+    assert suspect(client, marks)[(E, A)]["status"] == "kept"
+    got = suspect(client, marks, window="4m")
+    assert got[(E, A)]["status"] == "hidden" and got[(X, B)]["status"] == "kept"
+    got = suspect(client, marks, range_from="2024-05-01T12:04:00Z")
     assert got[(E, A)]["status"] == "hidden" and got[(A, X)]["status"] == "kept"
 
 
@@ -501,6 +537,34 @@ def test_suspect_connections(client):
 def test_suspect_requests_are_checked(client, body, error):
     r = client.post("/api/suspect", json=body, headers=WRITE)
     assert r.status_code == 400 and r.get_json()["error"].startswith(error)
+
+
+def test_a_host_that_called_a_marked_one_is_kept_as_such(tmp_path):
+    # Y calls B at 12:00, a session open for an hour; the attacker was on B from 11:00. Y then
+    # goes on to F. A calls B once before.
+    cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False)
+    flows = [flow(A, B, T - 2 * 3600), replace(flow(Y, B, T, 443, "ssl"), end=T + 3600), flow(Y, F, T + 5 * M)]
+    c = create_app(cfg, CaseBackend(cfg, flows=flows), ExcludeStore(str(tmp_path / "ex.json"))).test_client()
+    on_b = {"ip": B, "time": iso(T - 3600), "since": iso(T - 3600)}
+    c.post("/api/compromised", json=on_b, headers=WRITE)
+    edges = [{"source": f.src, "target": f.dst, "from": iso(f.start), "to": iso(f.end)} for f in flows]
+    r = c.post("/api/suspect", json={"edges": edges}, headers=WRITE).get_json()["edges"]
+    assert [(e["source"], e["status"], e.get("called_back")) for e in r] == [
+        (A, "kept", False), (Y, "kept", True), (Y, "hidden", None)]         # one step: not on to F
+    assert (r[1]["count"], r[1]["open_from"], r[1]["open_to"]) == (1, iso(T), iso(T + 3600))
+    # With F marked too, the path goes back over Y's session, from the moment it opened.
+    c.post("/api/compromised", json={"ip": F, "time": iso(T + 5 * M)}, headers=WRITE)
+    [pair] = [p for p in c.get("/api/paths").get_json()["pairs"] if (p["from"], p["to"]) == (B, F)]
+    [path] = pair["paths"]
+    assert [(h["source"], h["target"], h["called_back"], h["start"], h["time"]) for h in path["hops"]] == [
+        (B, Y, True, iso(T), iso(T)), (Y, F, False, iso(T + 5 * M), iso(T + 5 * M))]
+    assert path["hops"][0]["dport"] == 443
+    # Asked for by its two ends, the same; not from a host nobody marked.
+    ask = lambda a, b: [[h["called_back"] for h in p["hops"]]  # noqa: E731
+                        for p in c.get(f"/api/paths?src={a}&dst={b}").get_json()["paths"]]
+    assert ask(B, F) == [[True, False]] and ask(F, Y) == [[True]] and ask(B, A) == [[True]]
+    c.delete("/api/compromised", json={"ip": B}, headers=WRITE)
+    assert ask(B, F) == []
 
 
 def test_how_many_connections_and_intervals_a_map_may_send(client, monkeypatch):
@@ -578,9 +642,9 @@ def test_elasticsearch_exports_marked_hosts_and_flows(monkeypatch):
                                  "bytes_received": None}]})
     monkeypatch.setattr(backend, "flows", lists.flows)
     assert backend.export([(A, X, 0, 0)], [comp.parse_host({"ip": B})], [ax], 10) == {
-        "hosts": [{"ip": B, "time": None, "note": "", "count": 1, "marked": "direct"},
-                  {"ip": A, "time": ax["start"], "note": "", "count": 1, "marked": "flows"},
-                  {"ip": X, "time": ax["start"], "note": "", "count": 1, "marked": "flows"}],
+        "hosts": [{"ip": B, "time": None, "since": None, "note": "", "count": 1, "marked": "direct"},
+                  {"ip": A, "time": ax["start"], "since": None, "note": "", "count": 1, "marked": "flows"},
+                  {"ip": X, "time": ax["start"], "since": None, "note": "", "count": 1, "marked": "flows"}],
         "flows": [{"start": ax["start"], "end": "2024-05-01T12:05:01.000Z", "src": A, "sport": 50000, "dst": X,
                    "dport": 445, "proto": "tcp", "protocols": ["smb"], "packets": 2, "bytes": 120,
                    "bytes_sent": 120, "bytes_received": None,
@@ -592,8 +656,9 @@ def test_exports(client):
     client.post("/api/compromised", json={"ip": B, "time": "2024-05-01T12:10:00Z", "note": "EDR"}, headers=WRITE)
     client.post("/api/compromised/flows", json=key(STORY[2]), headers=WRITE)                  # X -> B
     r = client.post("/api/export", json={"edges": EDGES, "window": "1h"}, headers=WRITE).get_json()
-    assert r["hosts"] == [{"ip": X, "time": "2024-05-01T12:10:00.000Z", "note": "", "count": 1, "marked": "flows"},
-                          {"ip": B, "time": "2024-05-01T12:10:00.000Z", "note": "EDR", "count": 2, "marked": "both"}]
+    assert r["hosts"] == [
+        {"ip": X, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "", "count": 1, "marked": "flows"},
+        {"ip": B, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR", "count": 2, "marked": "both"}]
     # X, reached at 12:10 through the marked flow, went on to C at 12:15: suspect too.
     assert [(f["src"], f["dst"], f["status"]) for f in r["flows"]] == [
         (E, A, "suspect"), (A, X, "suspect"), (X, B, "marked"), (X, C, "suspect"), (B, F, "suspect")]

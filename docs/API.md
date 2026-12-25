@@ -1,6 +1,6 @@
 # ThreatBridge HTTP API
 
-The map uses this API, and scripts, MCP servers and data tools can too. API version **1**.
+The map uses this API, and scripts, MCP servers and data tools can too. API version **2**.
 Every endpoint is a stable interface (EXT-S2): its paths, parameters and fields stay as they are
 described. New endpoints, parameters and response fields can be added without changing the
 version; anything removed or changed in meaning raises it and is listed here first. `api_version`
@@ -14,6 +14,23 @@ what a schema can't say.
 
 ## Changes
 
+- **Open connections, marks with two times, calls back (D41). `api_version` is now 2**, as these
+  changed meaning, in the case backend except where noted:
+  - `from`/`to`, `range_from`/`range_to` and the window of an expansion take the flows that were open
+    at some time in them, not only those that started in them. `open_from` and `open_to`, beside
+    `first_seen` and `last_seen`, say when in the time asked for one of a connection's flows was open; use
+    them as `from` and `to` in later queries on it. `/api/suspect` and `/api/export` expect them so.
+  - A marked host is left at any later time; the window applies only at hosts nobody marked. In
+    `/api/paths`, `src_time` is when the attacker was active on `src` from, and `dst_time` when they were
+    in on `dst` by.
+  - A mark has `since`, when the attacker was active on the host from, beside `time`, when they were in
+    by (both backends).
+  - A path's hop has `time`, the first moment it could be made at, and `start`, when its flow started. With
+    `called_back` the flow runs from `target` to `source`. `/api/suspect`'s connections have `called_back` too.
+  - `/api/neighbors` takes `ts_last`, the last time the host was reached: the window before ends then, the
+    window after runs on from it. `after` a marked host runs to the end of the data (both backends).
+  - A saved map's hosts have `last`, their last contact, and `anchor` is the first; its connections have
+    `open_from` and `open_to`. Maps saved before open as they were.
 - **DHCP times read as UTC (D27).** `case` in `GET /api/config` has `dhcp_read_as_utc`: the Windows
   DHCP logs whose local times were read as UTC because `TB_DHCP_TIMEZONE` isn't set. An addition, so
   `api_version` stays 1.
@@ -84,7 +101,7 @@ what a schema can't say.
   `w`), at most `max_window` (`TB_MAX_WINDOW`, default `30d`). Default: `default_window`
   (`TB_WINDOW`, `24h`).
 - **The time range** (`range_from`, `range_to`, optional, either end open) limits every query that
-  takes it: only flows that started inside it count.
+  takes it: only flows open at some time in it count (Security Onion and demo: that started in it).
 - **Filters** (D17), on every query about flows: repeat `filter=` in a query string, or send
   `"filters": [...]` with a `POST`. A flow counts only if it matches every one, or is a marked
   flow. Up to `max_filters`, each up to `limits.filter_length` characters; an expression that
@@ -184,10 +201,12 @@ protocol    = a name in "protocols", or another Zeek service in capitals ;
 
 ## Marks and suspect connections
 
-The marks (D15) are shared by every analyst. A host is marked itself, with an optional time and
+The marks (D15) are shared by every analyst. A host is marked itself, with two optional times and a
 note, or through a marked flow it is an end of. `hosts` in every answer about marks lists every
-marked host either way: its `count` is its own mark plus its marked flows, and its `time` is when
-it was reached, the earliest known of its own mark's time and those flows' starts. `marked` lists
+marked host either way: its `count` is its own mark plus its marked flows, its `time` is when the
+attacker was in by, the earliest known of its own mark's time and those flows' starts, and its `since`
+is when they were active on it from. The searches use the latest of those times, not the earliest, so that
+no mark hides how the attacker got there. `marked` lists
 the hosts marked themselves. Unmarking a host also unmarks the flows it is an end of; marking a
 host or flow again replaces its mark, and keeps its note unless the request gives one (D37: a
 note another analyst wrote since isn't lost to a client's older copy). `PUT /api/compromised` replaces every mark at once, or
@@ -197,11 +216,11 @@ nothing if any is invalid; the map does it to share an opened map's marks, after
 `POST /api/suspect` says what the marks keep of the connections on a map (D16). Connections are
 grouped into parts of the map, the hosts the connections sent join. In a part with no marked
 host a connection is `unaffected`. In a part with marks, a flow is suspect when it lies on a
-time-ordered line, by the rules of attack paths, that ends at a marked host (no later than it
-was reached) or starts at one (within the window after). A connection that carries no marked or
+time-ordered line, by the rule of attack paths (D41), that ends at a marked host or starts at one, or
+when its source called a marked host by it (`called_back`, if that is the only reason). A connection that carries no marked or
 suspect flow is `hidden`; one that does is `kept`, with the
-counts, times, ports and protocols of those flows only, and `within`, the intervals they started
-in, which `POST /api/flows` takes to list them. `POST /api/export` gives the same flows, and every
+counts, times, ports and protocols of those flows only, and `within`, the intervals in which they
+fit, which `POST /api/flows` takes to list them. `POST /api/export` gives the same flows, and every
 marked host, for a CSV export.
 
 ## The map document

@@ -223,11 +223,18 @@ class Resolved(Shape):
     anchor: Time = Field(description="the time the map starts from")
 
 
+OPEN_FROM = ("case backend: the first moment of the time asked for at which one of its flows was open; later than "
+             "first_seen when that flow was open already")
+OPEN_TO = "case backend: the last such moment"
+
+
 class Peer(Shape):
     peer: str
     count: int = Field(description="its flows")
-    first_seen: Optional[Time]
-    last_seen: Optional[Time]
+    first_seen: Optional[Time] = Field(description="when the first of them started")
+    last_seen: Optional[Time] = Field(description="when the last of them started")
+    open_from: Optional[Time] = Field(None, description=OPEN_FROM)
+    open_to: Optional[Time] = Field(None, description=OPEN_TO)
     ports: Ports
     protocols: Protocols
 
@@ -271,7 +278,7 @@ class Flagged(Shape):
     long_connection: float = Field(description="seconds")
     beacons: list[Beacon] = Field(description=(
         "beacons active in the time range, best first; scored on all the case's flows, so filters don't change them"))
-    long: list[LongPair] = Field(description="host pairs with long flows that started in the time range and pass the "
+    long: list[LongPair] = Field(description="host pairs with long flows open in the time range that pass the "
                                              "filters, the longest first")
     truncated: bool = Field(description="whether either list stops at limit")
 
@@ -281,7 +288,8 @@ class Neighbors(Shape):
         "ip": "10.0.0.9", "direction": "in", "time": "before", "order": "top", "anchor": "2024-05-01T13:00:00.000Z",
         "start": "2024-04-30T13:00:00.000Z", "end": "2024-05-01T13:00:00.000Z",
         "peers": [{"peer": "10.0.0.5", "count": 1, "first_seen": "2024-05-01T12:10:00.000Z",
-                   "last_seen": "2024-05-01T12:10:00.000Z", "ports": [445], "protocols": ["smb"]}],
+                   "last_seen": "2024-05-01T12:10:00.000Z", "open_from": "2024-05-01T12:10:00.000Z",
+                   "open_to": "2024-05-01T12:10:00.001Z", "ports": [445], "protocols": ["smb"]}],
         "distinct_peers": 2, "truncated": False})
     ip: str
     direction: Direction
@@ -353,8 +361,10 @@ class Edge(Shape):
     source: str
     target: str
     count: int = Field(description="its flows; 0 for none")
-    first_seen: Optional[Time] = Field(description="null for no flows")
-    last_seen: Optional[Time]
+    first_seen: Optional[Time] = Field(description="when the first of them started; null for no flows")
+    last_seen: Optional[Time] = Field(description="when the last of them started")
+    open_from: Optional[Time] = Field(None, description=OPEN_FROM)
+    open_to: Optional[Time] = Field(None, description=OPEN_TO)
     ports: Ports
     protocols: Protocols
 
@@ -364,8 +374,8 @@ class ContactHost(Shape):
     flows: int = Field(description="its flows with the target, both ways")
     out: int = Field(description="those it opened")
     in_: int = Field(alias="in", description="those the target opened")
-    first_seen: Time
-    last_seen: Time
+    first_seen: Time = Field(description="the first moment in the time range at which one of them was open")
+    last_seen: Time = Field(description="the last such moment")
     peers: list[str] = Field(description="the target's addresses it exchanged flows with")
 
 
@@ -373,10 +383,11 @@ class Contacts(Shape):
     model_config = example({
         "target": "203.0.113.66", "kind": "address", "start": None, "end": None, "addresses": ["203.0.113.66"],
         "hosts": [{"ip": "10.0.0.5", "flows": 1, "out": 0, "in": 1, "first_seen": "2024-05-01T12:00:00.000Z",
-                   "last_seen": "2024-05-01T12:00:00.000Z", "peers": ["203.0.113.66"]}],
+                   "last_seen": "2024-05-01T12:00:00.001Z", "peers": ["203.0.113.66"]}],
         "distinct_hosts": 1, "truncated": False,
         "connections": [{"source": "203.0.113.66", "target": "10.0.0.5", "count": 1,
                          "first_seen": "2024-05-01T12:00:00.000Z", "last_seen": "2024-05-01T12:00:00.000Z",
+                         "open_from": "2024-05-01T12:00:00.000Z", "open_to": "2024-05-01T12:00:00.001Z",
                          "ports": [443], "protocols": ["ssl"]}]})
     target: str = Field(description="the target as read: an address, a network, or a domain name")
     kind: Literal["address", "network", "domain"]
@@ -429,9 +440,12 @@ class ThreatLine(Shape):
 
 
 class Hop(Shape):
-    source: str
-    target: str
-    start: Time
+    source: str = Field(description="the host the attacker moved from")
+    target: str = Field(description="the host they moved to")
+    time: Time = Field(description="the first moment the hop could be made at over this flow, given the hops before it")
+    start: Time = Field(description="when the flow started: earlier than time if it was open already")
+    called_back: bool = Field(description="the flow runs from target to source: target called source, a marked host "
+                                          "(a reverse shell)")
     sport: Optional[int]
     dport: Optional[int]
     proto: str
@@ -467,7 +481,8 @@ class AttackPaths(Shape):
 
 
 class DrawnEdge(Shape):
-    """A connection on the map, with the span drawn."""
+    """A connection on the map, with the span drawn: its open_from and open_to (Security Onion: its
+    first_seen and last_seen)."""
     source: str
     target: str
     from_: str = Field(alias="from")
@@ -488,16 +503,23 @@ class KeptEdge(Edge):
     status: Literal["kept"]
     marked: int = Field(description="its marked flows")
     suspect: int = Field(description="its suspect flows")
-    within: list[tuple[Time, Time]] = Field(description="the intervals they started in, to list them (POST /api/flows)")
+    called_back: bool = Field(description="it is suspect only because its source called a marked host the attacker "
+                                          "was on: they may control the source through it (a reverse shell)")
+    within: list[tuple[Time, Time]] = Field(description="when they fit, to list them (POST /api/flows)")
 
 
 class Suspects(Shape):
     edges: list[Union[KeptEdge, OtherEdge]] = Field(description="one per connection sent")
 
 
+IN_BY = "when the attacker was in by"
+ACTIVE_FROM = "when they were active on it from"
+
+
 class ExportHost(Shape):
     ip: str
-    time: Optional[Time]
+    time: Optional[Time] = Field(description=IN_BY + "; null: unknown")
+    since: Optional[Time] = Field(description=ACTIVE_FROM + "; null: unknown")
     note: str
     count: int
     marked: Literal["direct", "flows", "both"] = Field(description="marked itself, through marked flows, or both")
@@ -547,7 +569,8 @@ class ExcludeEntry(Shape):
 
 class HostMark(Shape):
     ip: str
-    time: Optional[Time]
+    time: Optional[Time] = Field(description=IN_BY + "; null: unknown")
+    since: Optional[Time] = Field(description=ACTIVE_FROM + "; null: unknown")
     note: str
 
 
@@ -563,7 +586,9 @@ class FlowMark(Shape):
 
 class HostMarkIn(Shape):
     ip: str
-    time: Union[str, float, None] = Field(None, description="ISO-8601 or epoch; blank or null: unknown")
+    time: Union[str, float, None] = Field(None, description=IN_BY + ": ISO-8601 or epoch; blank or null: unknown")
+    since: Union[str, float, None] = Field(None, description=(
+        ACTIVE_FROM + ": ISO-8601 or epoch; blank: unknown; left out or null: a host marked already keeps it"))
     note: Optional[str] = Field(None, description=("up to limits.note characters; left out or null: a host "
                                                    "marked already keeps its note"))
 
@@ -593,7 +618,10 @@ class HostToUnmark(Shape):
 class MarkedHost(Shape):
     ip: str
     time: Optional[Time] = Field(description=(
-        "when it was reached: the earliest known of its own mark's time and its marked flows' starts; null: unknown"))
+        IN_BY + ": the earliest known of its own mark's time and its marked flows' starts; null: unknown. The searches "
+        "use the latest of them, so that no mark hides how the attacker got there"))
+    since: Optional[Time] = Field(description=(
+        ACTIVE_FROM + ", as its own mark says, or the start of a marked flow before that; null: unknown"))
     note: str
     direct: bool = Field(description="it is marked itself")
     count: int = Field(description="its own mark, plus the marked flows it is an end of")
@@ -602,8 +630,9 @@ class MarkedHost(Shape):
 class MarksView(Shape):
     """The marks (D15), shared by every analyst."""
     model_config = example({
-        "hosts": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "note": "EDR", "direct": True, "count": 2}],
-        "marked": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "note": "EDR"}],
+        "hosts": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "since": None, "note": "EDR", "direct": True,
+                   "count": 2}],
+        "marked": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "since": None, "note": "EDR"}],
         "flows": [{"src": "10.0.0.9", "dst": "10.0.0.20", "start": "2024-05-01T13:20:00.000Z", "sport": 50001,
                    "dport": 3389, "proto": "tcp", "note": ""}],
         "version": "5f0c2a91d0e4b7c3"})
@@ -745,8 +774,10 @@ class MapNode(Shape):
     position: Position = None
     pinned: bool = Field(None, description="dragged by the analyst: automatic Fit leaves it where it is (D29)")
     classes: list[str] = Field(None, description=(
-        "the highlights (up, down, line-selected, faded, attack, route), and other classes, which opening a map ignores"))
-    anchor: str = None
+        "the highlights (up, down, line-selected, faded, attack, attack-back, route, route-back), and other classes, "
+        "which opening a map ignores"))
+    anchor: str = Field(None, description="the first time a query reached it")
+    last: str = Field(None, description="the last, if it was reached more than once")
     root: bool = None
     depth: float = None
     expandedIn: bool = None
@@ -764,6 +795,8 @@ class MapEdge(Shape):
     classes: list[str] = None
     first_seen: str = None
     last_seen: str = None
+    open_from: str = None
+    open_to: str = None
 
 
 class MapView(Shape):
@@ -772,7 +805,8 @@ class MapView(Shape):
 
 
 class NodeData(Shape):
-    anchor: str = None
+    anchor: str = Field(None, description="the first time a query reached it")
+    last: str = Field(None, description="the last, if it was reached more than once")
     root: bool = None
     depth: float = None
     expandedIn: bool = None
@@ -802,6 +836,7 @@ class MapQuery(Shape):
     source: str = None
     target: str = Field(None, description="edge: the responder; contacts: the address, network or domain name")
     anchor: Optional[str] = None
+    last: Optional[str] = None
     data: NodeData = None
 
 
@@ -826,14 +861,14 @@ class MapDocument(Shape):
 
 # ---- query parameters ------------------------------------------------------------------------
 
-RangeFrom = Annotated[str, Field(description="the start of the analyst's time range: only flows that started in it count")]
+RangeFrom = Annotated[str, Field(description="the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)")]
 RangeTo = Annotated[str, Field(description="the end of the analyst's time range")]
 Filter = Annotated[list[str], Field(description="a filter expression (D17); repeat for several, combined with AND")]
 Window = Annotated[str, Field(pattern=r"^\s*\d+\s*[smhdwSMHDW]\s*$", description=(
     "per hop: a number and a unit (s, m, h, d, w), at most max_window; default default_window"))]
 Hops = Annotated[int, Field(description="the hop limit, 1 to limits.hops; default threat_hops")]
-From = Annotated[str, Field(alias="from", description="the start of the first flow wanted")]
-To = Annotated[str, Field(description="the start of the last; default from")]
+From = Annotated[str, Field(alias="from", description="the start of the span whose flows are wanted")]
+To = Annotated[str, Field(description="its end; default from")]
 
 
 class ProtocolsQuery(BaseModel):
@@ -857,7 +892,9 @@ class NeighborsQuery(BaseModel):
     direction: Direction = Field(None, description="in (the default): who connected to it; out: who it connected to")
     time: TimeSide = Field(None, description=(
         "before or after the anchor; blank: before for in, after for out"))
-    ts: str = Field(None, description="the anchor; blank: now")
+    ts: str = Field(None, description="the anchor, the first time the host was reached; blank: now")
+    ts_last: str = Field(None, description="the last time it was reached, if there were several: the window before "
+                                           "ends then, the window after runs on from it")
     window: Window = None
     limit: int = Field(None, description="peers to return, 1 to max_limit (larger values are capped); default default_limit")
     order: Order = Field(None, description="top (most connections, the default) or bottom (rarest)")
@@ -948,8 +985,8 @@ class ThreatLineQuery(BaseModel):
 class PathsQuery(BaseModel):
     src: str = Field(None, description="from this host; with neither src nor dst, the paths between the marked hosts")
     dst: str = Field(None, description="to this host")
-    src_time: str = Field(None, description="src's IOC time: the first hop leaves src within the window after it")
-    dst_time: str = Field(None, description="dst's IOC time: the path reaches dst by then")
+    src_time: str = Field(None, description="when the attacker was active on src from: the first hop leaves it then or later")
+    dst_time: str = Field(None, description="when the attacker was in on dst by: the path reaches it by then")
     window: Window = None
     hops: Hops = None
     range_from: RangeFrom = None
@@ -997,7 +1034,7 @@ ENDPOINTS = {
     "api_protocols": Endpoint(
         "How many flows carry each protocol in a time range (D20)", ProtocolCounts, ProtocolsQuery,
         errors=(400, 500, 502), description=(
-            "Of the flows that started in the time range and pass the filters. Without a time range: a "
+            "Of the flows open in the time range that pass the filters. Without a time range: a "
             "case's whole span; Security Onion's last max_window. A Security Onion record naming several "
             "protocols counts for each.")),
     "api_resolve": Endpoint("Check an IP and settle the anchor time a map starts from", Resolved, ResolveQuery,
@@ -1010,8 +1047,8 @@ ENDPOINTS = {
             "list, and the target's own addresses, are left out. Case backend only.")),
     "api_accounts": Endpoint(
         "The accounts that made a connection's flows (D28)", Accounts, AccountsQuery, errors=(400, 501), description=(
-            "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that started "
-            "in [from, to]. Case backend only.")),
+            "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were "
+            "open in [from, to]. Case backend only.")),
     "api_evidence_estimate": Endpoint(
         "How long hashing the evidence files would take (D37)", EvidenceEstimate, errors=(501,), description=(
             "Hashing starts with GET /api/evidence; this only estimates it. The map asks before hashing projected "
@@ -1042,7 +1079,8 @@ ENDPOINTS = {
     "api_flows": Endpoint(
         "One page of a connection's flows, oldest first", Flows, FlowsQuery, errors=(400, 500, 502),
         description=(
-            "The flows src -> dst that started in [from, to]. Security Onion lists at most the first "
+            "The flows src -> dst that were open in [from, to] (Security Onion: that started in it), by start. "
+            "Security Onion lists at most the first "
             "limits.connection_flows of a connection (offset + limit past that is a 400); narrow the time "
             "range for later ones."),
         post_extra={"within": (list[tuple[str, str]], Field(None, description=(
@@ -1050,7 +1088,7 @@ ENDPOINTS = {
             "connection's marked and suspect flows (case backend)")))}),
     "api_edge": Endpoint(
         "One connection, as it would be drawn", Edge, EdgeQuery, errors=(400, 500, 502), description=(
-            "The count, times, ports and protocols of the flows src -> dst that started in [from, to] and "
+            "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and "
             "pass the filters. With none, count is 0 and the times null.")),
     "api_filter": Endpoint(
         "Check one filter expression", CheckedFilter, FilterQuery, errors=(400,), description=(
@@ -1078,7 +1116,7 @@ ENDPOINTS = {
         "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
         Union[PathsBetween, AttackPaths], PathsQuery, errors=(400, 500, 501), description=(
             "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths "
-            "between each pair of marked hosts, each reached when GET /api/compromised says (in a POST, "
+            "between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, "
             "those of its marks), the first limits.paths_per_pair per pair.")),
     "api_suspect": Endpoint(
         "What the marks keep of the drawn connections (D16, case backend)", Suspects, body=MarkedQuery,

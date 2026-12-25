@@ -142,7 +142,7 @@ try {
   await page.mouse.click(p.x, p.y);
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Threat line"));
   assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
-    "1 later host(s) (teal); ≤ 6 hops, ≤ 24h between hops. Click the background to clear.");
+    "1 later host(s) (teal); ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
   assert.ok((await classes("203.0.113.66")).includes("up"));
   assert.ok((await classes("10.0.0.20")).includes("down"));
   assert.ok((await classes("10.0.0.5->10.0.0.9")).includes("line-selected"));
@@ -230,13 +230,13 @@ try {
     ["2024-05-01T12:20:00.000Z", "+10 min", "10.0.0.9 → 10.0.0.20", "Account: CORP\\admin"]]);
   assert.match(hops[1][4], /^SMB · tcp 50001 → 445 · 2 pkts · 80 B \(40 sent, 40 received\)$/);
   const tsv = (await copied("#detail-body button.copy")).trimEnd().split("\n").map((l) => l.split("\t"));
-  assert.deepEqual(tsv[0], ["Time", "Gap", "From", "To", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
+  assert.deepEqual(tsv[0], ["Time", "Gap", "From", "To", "Opened by", "Opened", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
                             "Bytes sent", "Bytes received", "Accounts"]);
-  assert.deepEqual(tsv.slice(1).map((r) => [r[1], r[2], r[3], r[5], r[6], r[7], r[12]]), [
-    ["", "203.0.113.66", "10.0.0.5", "50000", "443", "TLS", ""],
-    ["+10 min", "10.0.0.5", "10.0.0.9", "50001", "445", "SMB", "CORP\\alice"],
-    ["+10 min", "10.0.0.9", "10.0.0.20", "50002", "3389", "RDP", "CORP\\admin"]]);
-  assert.ok(tsv.slice(1).every((r) => r.length === 13 && r.slice(9, 12).join() === "80,40,40"), "bytes as plain numbers");
+  assert.deepEqual(tsv.slice(1).map((r) => [r[1], r[2], r[3], r[4], r[7], r[8], r[9], r[14]]), [
+    ["", "203.0.113.66", "10.0.0.5", "203.0.113.66", "50000", "443", "TLS", ""],
+    ["+10 min", "10.0.0.5", "10.0.0.9", "10.0.0.5", "50001", "445", "SMB", "CORP\\alice"],
+    ["+10 min", "10.0.0.9", "10.0.0.20", "10.0.0.9", "50002", "3389", "RDP", "CORP\\admin"]]);
+  assert.ok(tsv.slice(1).every((r) => r.length === 15 && r[0] === r[5] && r.slice(11, 14).join() === "80,40,40"), "bytes as plain numbers");
   await shot("attack-path");
   // A path from the keyboard (D33): Enter on the entry.
   await page.locator("#path-list li.path").nth(0).focus();
@@ -277,7 +277,7 @@ try {
   await page.click("#route-form button");
   await page.waitForFunction(() => document.querySelectorAll("#route-list li.path").length === 2);
   assert.equal(await page.textContent("#route-summary"), "2 path(s) from 203.0.113.66 to 10.0.0.20.");
-  assert.equal(await status(), "2 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h between hops. " +
+  assert.equal(await status(), "2 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h at a host nobody marked. " +
                                "Click the background to clear.");
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 4);
   assert.ok((await classes("10.0.0.77")).includes("faded"));
@@ -286,7 +286,7 @@ try {
   await findRoutes("203.0.113.66", "2024-05-01T12:05:00Z", "10.0.0.20", "");
   assert.equal(await page.textContent("#route-summary"), "0 path(s) from 203.0.113.66 to 10.0.0.20.");
   assert.deepEqual(await routeList(), [["No time-consistent path."]]);
-  assert.equal(await status(), "0 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h between hops.");
+  assert.equal(await status(), "0 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h at a host nobody marked.");
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 0);
   await findRoutes("203.0.113.66", "", "10.0.0.20", "2024-05-01T12:17:00Z");
   assert.equal(await page.textContent("#route-summary"), "1 path(s) from 203.0.113.66 to 10.0.0.20.");
@@ -334,8 +334,8 @@ try {
   await shot("time-range");
 
   // Outbound in the past and inbound in the future: 10.0.0.20 at 12:17 connected out to
-  // 10.0.0.30 at 11:50, and 10.0.0.9 connected to it at 12:20. Each new host is anchored at
-  // the connection's time on that side: the last seen going back, the first going forward.
+  // 10.0.0.30 at 11:50, and 10.0.0.9 connected to it at 12:20. Each new host's first contact is
+  // that connection.
   await page.fill("#range-from", "");
   await page.fill("#ip", "10.0.0.20");
   await page.fill("#ts", "2024-05-01T12:17:00Z");

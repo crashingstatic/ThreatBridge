@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "ThreatBridge",
-  "version": "1",
+  "version": "2",
   "description": "The HTTP API of ThreatBridge's map. docs/API.md has the conventions (times, windows, the time range, filters, queries as POST, writes, errors), the filter grammar and what marks mean. Every response here lists every field it has."
  },
  "security": [
@@ -537,7 +537,7 @@
   "/api/accounts": {
    "get": {
     "summary": "The accounts that made a connection's flows (D28)",
-    "description": "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that started in [from, to]. Case backend only.",
+    "description": "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were open in [from, to]. Case backend only.",
     "parameters": [
      {
       "name": "src",
@@ -560,7 +560,7 @@
      {
       "name": "from",
       "in": "query",
-      "description": "the start of the first flow wanted",
+      "description": "the start of the span whose flows are wanted",
       "required": true,
       "schema": {
        "type": "string"
@@ -569,7 +569,7 @@
      {
       "name": "to",
       "in": "query",
-      "description": "the start of the last; default from",
+      "description": "its end; default from",
       "schema": {
        "type": "string"
       }
@@ -577,7 +577,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -618,7 +618,7 @@
    },
    "post": {
     "summary": "The accounts that made a connection's flows (D28)",
-    "description": "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that started in [from, to]. Case backend only.",
+    "description": "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were open in [from, to]. Case backend only.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -711,7 +711,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -819,7 +819,7 @@
   "/api/edge": {
    "get": {
     "summary": "One connection, as it would be drawn",
-    "description": "The count, times, ports and protocols of the flows src -> dst that started in [from, to] and pass the filters. With none, count is 0 and the times null.",
+    "description": "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and pass the filters. With none, count is 0 and the times null.",
     "parameters": [
      {
       "name": "src",
@@ -842,7 +842,7 @@
      {
       "name": "from",
       "in": "query",
-      "description": "the start of the first flow wanted",
+      "description": "the start of the span whose flows are wanted",
       "required": true,
       "schema": {
        "type": "string"
@@ -851,7 +851,7 @@
      {
       "name": "to",
       "in": "query",
-      "description": "the start of the last; default from",
+      "description": "its end; default from",
       "schema": {
        "type": "string"
       }
@@ -859,7 +859,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -916,7 +916,7 @@
    },
    "post": {
     "summary": "One connection, as it would be drawn",
-    "description": "The count, times, ports and protocols of the flows src -> dst that started in [from, to] and pass the filters. With none, count is 0 and the times null.",
+    "description": "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and pass the filters. With none, count is 0 and the times null.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -1072,7 +1072,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1180,7 +1180,7 @@
   "/api/flows": {
    "get": {
     "summary": "One page of a connection's flows, oldest first",
-    "description": "The flows src -> dst that started in [from, to]. Security Onion lists at most the first limits.connection_flows of a connection (offset + limit past that is a 400); narrow the time range for later ones.",
+    "description": "The flows src -> dst that were open in [from, to] (Security Onion: that started in it), by start. Security Onion lists at most the first limits.connection_flows of a connection (offset + limit past that is a 400); narrow the time range for later ones.",
     "parameters": [
      {
       "name": "src",
@@ -1203,7 +1203,7 @@
      {
       "name": "from",
       "in": "query",
-      "description": "the start of the first flow wanted",
+      "description": "the start of the span whose flows are wanted",
       "required": true,
       "schema": {
        "type": "string"
@@ -1212,7 +1212,7 @@
      {
       "name": "to",
       "in": "query",
-      "description": "the start of the last; default from",
+      "description": "its end; default from",
       "schema": {
        "type": "string"
       }
@@ -1236,7 +1236,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1293,7 +1293,7 @@
    },
    "post": {
     "summary": "One page of a connection's flows, oldest first",
-    "description": "The flows src -> dst that started in [from, to]. Security Onion lists at most the first limits.connection_flows of a connection (offset + limit past that is a 400); narrow the time range for later ones.",
+    "description": "The flows src -> dst that were open in [from, to] (Security Onion: that started in it), by start. Security Onion lists at most the first limits.connection_flows of a connection (offset + limit past that is a 400); narrow the time range for later ones.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -1358,7 +1358,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1485,7 +1485,15 @@
      {
       "name": "ts",
       "in": "query",
-      "description": "the anchor; blank: now",
+      "description": "the anchor, the first time the host was reached; blank: now",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "ts_last",
+      "in": "query",
+      "description": "the last time it was reached, if there were several: the window before ends then, the window after runs on from it",
       "schema": {
        "type": "string"
       }
@@ -1522,7 +1530,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1653,7 +1661,7 @@
   "/api/paths": {
    "get": {
     "summary": "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, each reached when GET /api/compromised says (in a POST, those of its marks), the first limits.paths_per_pair per pair.",
+    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair.",
     "parameters": [
      {
       "name": "src",
@@ -1674,7 +1682,7 @@
      {
       "name": "src_time",
       "in": "query",
-      "description": "src's IOC time: the first hop leaves src within the window after it",
+      "description": "when the attacker was active on src from: the first hop leaves it then or later",
       "schema": {
        "type": "string"
       }
@@ -1682,7 +1690,7 @@
      {
       "name": "dst_time",
       "in": "query",
-      "description": "dst's IOC time: the path reaches dst by then",
+      "description": "when the attacker was in on dst by: the path reaches it by then",
       "schema": {
        "type": "string"
       }
@@ -1707,7 +1715,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1771,7 +1779,7 @@
    },
    "post": {
     "summary": "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, each reached when GET /api/compromised says (in a POST, those of its marks), the first limits.paths_per_pair per pair.",
+    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -1859,7 +1867,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1899,12 +1907,12 @@
   "/api/protocols": {
    "get": {
     "summary": "How many flows carry each protocol in a time range (D20)",
-    "description": "Of the flows that started in the time range and pass the filters. Without a time range: a case's whole span; Security Onion's last max_window. A Security Onion record naming several protocols counts for each.",
+    "description": "Of the flows open in the time range that pass the filters. Without a time range: a case's whole span; Security Onion's last max_window. A Security Onion record naming several protocols counts for each.",
     "parameters": [
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -1961,7 +1969,7 @@
    },
    "post": {
     "summary": "How many flows carry each protocol in a time range (D20)",
-    "description": "Of the flows that started in the time range and pass the filters. Without a time range: a case's whole span; Security Onion's last max_window. A Security Onion record naming several protocols counts for each.",
+    "description": "Of the flows open in the time range that pass the filters. Without a time range: a case's whole span; Security Onion's last max_window. A Security Onion record naming several protocols counts for each.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -2045,7 +2053,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -2142,7 +2150,7 @@
      {
       "name": "range_from",
       "in": "query",
-      "description": "the start of the analyst's time range: only flows that started in it count",
+      "description": "the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)",
       "schema": {
        "type": "string"
       }
@@ -3127,10 +3135,12 @@
       "type": "integer"
      },
      "first_seen": {
+      "description": "the first moment in the time range at which one of them was open",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
       "type": "string"
      },
      "last_seen": {
+      "description": "the last such moment",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
       "type": "string"
      },
@@ -3165,6 +3175,8 @@
         "count": 1,
         "first_seen": "2024-05-01T12:00:00.000Z",
         "last_seen": "2024-05-01T12:00:00.000Z",
+        "open_from": "2024-05-01T12:00:00.000Z",
+        "open_to": "2024-05-01T12:00:00.001Z",
         "ports": [
          443
         ],
@@ -3183,7 +3195,7 @@
         "flows": 1,
         "in": 1,
         "ip": "10.0.0.5",
-        "last_seen": "2024-05-01T12:00:00.000Z",
+        "last_seen": "2024-05-01T12:00:00.001Z",
         "out": 0,
         "peers": [
          "203.0.113.66"
@@ -3349,7 +3361,7 @@
    },
    "DrawnEdge": {
     "additionalProperties": false,
-    "description": "A connection on the map, with the span drawn.",
+    "description": "A connection on the map, with the span drawn: its open_from and open_to (Security Onion: its\nfirst_seen and last_seen).",
     "properties": {
      "source": {
       "type": "string"
@@ -3396,7 +3408,7 @@
         "type": "null"
        }
       ],
-      "description": "null for no flows"
+      "description": "when the first of them started; null for no flows"
      },
      "last_seen": {
       "anyOf": [
@@ -3407,7 +3419,32 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the last of them started"
+     },
+     "open_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the first moment of the time asked for at which one of its flows was open; later than first_seen when that flow was open already"
+     },
+     "open_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the last such moment"
      },
      "ports": {
       "description": "the most used destination ports, up to 5",
@@ -3876,7 +3913,20 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the attacker was in by; null: unknown"
+     },
+     "since": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when they were active on it from; null: unknown"
      },
      "note": {
       "type": "string"
@@ -3897,6 +3947,7 @@
     "required": [
      "ip",
      "time",
+     "since",
      "note",
      "count",
      "marked"
@@ -4141,7 +4192,7 @@
       "type": "array"
      },
      "long": {
-      "description": "host pairs with long flows that started in the time range and pass the filters, the longest first",
+      "description": "host pairs with long flows open in the time range that pass the filters, the longest first",
       "items": {
        "$ref": "#/components/schemas/LongPair"
       },
@@ -4672,14 +4723,26 @@
     "additionalProperties": false,
     "properties": {
      "source": {
+      "description": "the host the attacker moved from",
       "type": "string"
      },
      "target": {
+      "description": "the host they moved to",
+      "type": "string"
+     },
+     "time": {
+      "description": "the first moment the hop could be made at over this flow, given the hops before it",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
       "type": "string"
      },
      "start": {
+      "description": "when the flow started: earlier than time if it was open already",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
       "type": "string"
+     },
+     "called_back": {
+      "description": "the flow runs from target to source: target called source, a marked host (a reverse shell)",
+      "type": "boolean"
      },
      "sport": {
       "anyOf": [
@@ -4765,7 +4828,9 @@
     "required": [
      "source",
      "target",
+     "time",
      "start",
+     "called_back",
      "sport",
      "dport",
      "proto",
@@ -4833,7 +4898,20 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the attacker was in by; null: unknown"
+     },
+     "since": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when they were active on it from; null: unknown"
      },
      "note": {
       "type": "string"
@@ -4842,6 +4920,7 @@
     "required": [
      "ip",
      "time",
+     "since",
      "note"
     ],
     "type": "object"
@@ -4864,7 +4943,21 @@
         "type": "null"
        }
       ],
-      "description": "ISO-8601 or epoch; blank or null: unknown"
+      "description": "when the attacker was in by: ISO-8601 or epoch; blank or null: unknown"
+     },
+     "since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when they were active on it from: ISO-8601 or epoch; blank: unknown; left out or null: a host marked already keeps it"
      },
      "note": {
       "anyOf": [
@@ -4942,7 +5035,7 @@
         "type": "null"
        }
       ],
-      "description": "null for no flows"
+      "description": "when the first of them started; null for no flows"
      },
      "last_seen": {
       "anyOf": [
@@ -4953,7 +5046,32 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the last of them started"
+     },
+     "open_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the first moment of the time asked for at which one of its flows was open; later than first_seen when that flow was open already"
+     },
+     "open_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the last such moment"
      },
      "ports": {
       "description": "the most used destination ports, up to 5",
@@ -4981,8 +5099,12 @@
       "description": "its suspect flows",
       "type": "integer"
      },
+     "called_back": {
+      "description": "it is suspect only because its source called a marked host the attacker was on: they may control the source through it (a reverse shell)",
+      "type": "boolean"
+     },
      "within": {
-      "description": "the intervals they started in, to list them (POST /api/flows)",
+      "description": "when they fit, to list them (POST /api/flows)",
       "items": {
        "maxItems": 2,
        "minItems": 2,
@@ -5012,6 +5134,7 @@
      "status",
      "marked",
      "suspect",
+     "called_back",
      "within"
     ],
     "type": "object"
@@ -5156,7 +5279,7 @@
         "type": "null"
        }
       ],
-      "description": "null for no flows"
+      "description": "when the first of them started; null for no flows"
      },
      "last_seen": {
       "anyOf": [
@@ -5167,7 +5290,32 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the last of them started"
+     },
+     "open_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the first moment of the time asked for at which one of its flows was open; later than first_seen when that flow was open already"
+     },
+     "open_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the last such moment"
      },
      "ports": {
       "description": "the most used destination ports, up to 5",
@@ -5536,6 +5684,12 @@
      },
      "last_seen": {
       "type": "string"
+     },
+     "open_from": {
+      "type": "string"
+     },
+     "open_to": {
+      "type": "string"
      }
     },
     "required": [
@@ -5572,13 +5726,18 @@
       "type": "boolean"
      },
      "classes": {
-      "description": "the highlights (up, down, line-selected, faded, attack, route), and other classes, which opening a map ignores",
+      "description": "the highlights (up, down, line-selected, faded, attack, attack-back, route, route-back), and other classes, which opening a map ignores",
       "items": {
        "type": "string"
       },
       "type": "array"
      },
      "anchor": {
+      "description": "the first time a query reached it",
+      "type": "string"
+     },
+     "last": {
+      "description": "the last, if it was reached more than once",
       "type": "string"
      },
      "root": {
@@ -5682,6 +5841,16 @@
        }
       ]
      },
+     "last": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "data": {
       "$ref": "#/components/schemas/NodeData"
      }
@@ -5746,7 +5915,19 @@
         "type": "null"
        }
       ],
-      "description": "when it was reached: the earliest known of its own mark's time and its marked flows' starts; null: unknown"
+      "description": "when the attacker was in by: the earliest known of its own mark's time and its marked flows' starts; null: unknown. The searches use the latest of them, so that no mark hides how the attacker got there"
+     },
+     "since": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when they were active on it from, as its own mark says, or the start of a marked flow before that; null: unknown"
      },
      "note": {
       "type": "string"
@@ -5763,6 +5944,7 @@
     "required": [
      "ip",
      "time",
+     "since",
      "note",
      "direct",
      "count"
@@ -5877,6 +6059,7 @@
         "direct": true,
         "ip": "10.0.0.20",
         "note": "EDR",
+        "since": null,
         "time": "2024-05-01T13:00:00.000Z"
        }
       ],
@@ -5884,6 +6067,7 @@
        {
         "ip": "10.0.0.20",
         "note": "EDR",
+        "since": null,
         "time": "2024-05-01T13:00:00.000Z"
        }
       ],
@@ -5940,6 +6124,8 @@
         "count": 1,
         "first_seen": "2024-05-01T12:10:00.000Z",
         "last_seen": "2024-05-01T12:10:00.000Z",
+        "open_from": "2024-05-01T12:10:00.000Z",
+        "open_to": "2024-05-01T12:10:00.001Z",
         "peer": "10.0.0.5",
         "ports": [
          445
@@ -6073,6 +6259,16 @@
        }
       ]
      },
+     "ts_last": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     },
      "window": {
       "anyOf": [
        {
@@ -6140,6 +6336,11 @@
     "additionalProperties": false,
     "properties": {
      "anchor": {
+      "description": "the first time a query reached it",
+      "type": "string"
+     },
+     "last": {
+      "description": "the last, if it was reached more than once",
       "type": "string"
      },
      "root": {
@@ -6425,7 +6626,8 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the first of them started"
      },
      "last_seen": {
       "anyOf": [
@@ -6436,7 +6638,32 @@
        {
         "type": "null"
        }
-      ]
+      ],
+      "description": "when the last of them started"
+     },
+     "open_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the first moment of the time asked for at which one of its flows was open; later than first_seen when that flow was open already"
+     },
+     "open_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the last such moment"
      },
      "ports": {
       "description": "the most used destination ports, up to 5",

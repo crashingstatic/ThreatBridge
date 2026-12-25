@@ -1,14 +1,16 @@
 """Shared, file-backed marks (D15): hosts the analysts marked as compromised, and single flows.
 
 The file holds {"hosts": [...], "flows": [...]}: the hosts marked themselves, each
-{"ip", "time" (ISO-8601 UTC or None if unknown), "note"}, and the flows marked, each
-{"src", "dst", "start", "sport", "dport", "proto", "note"}. A flow marks its two hosts too:
-marked_hosts() works out every marked host, with its mark count and the time it was reached.
+{"ip", "time", "since", "note"}, and the flows marked, each {"src", "dst", "start", "sport",
+"dport", "proto", "note"}. `time` is when the attacker was in by, `since` when they were active on
+the host from (ISO-8601 UTC, or None if unknown). A flow marks its two hosts too: marked_hosts()
+works out every marked host, with its mark count and its times.
 """
 import hashlib
 import json
 import logging
 
+from .analysis import Mark
 from .jsonstore import JsonStore
 from .query import ValidationError, fmt_time, parse_ip, parse_time
 
@@ -59,10 +61,10 @@ def parse_flow(body):
 
 
 def parse_host(body):
-    """A host marked itself, from {"ip", "time"[, "note"]}."""
+    """A host marked itself, from {"ip", "time"[, "since", "note"]}."""
     if not isinstance(body, dict):
-        raise ValidationError("a host is an object with ip, time and note")
-    return {"ip": parse_ip(body.get("ip")), "time": _time(body.get("time")),
+        raise ValidationError("a host is an object with ip, time, since and note")
+    return {"ip": parse_ip(body.get("ip")), "time": _time(body.get("time")), "since": _time(body.get("since")),
             "note": _note(body.get("note"))}
 
 
@@ -86,24 +88,34 @@ def parse_marks(body):
 
 
 def marked_hosts(hosts, flows):
-    """Every marked host: {"ip", "time", "note", "direct", "count"}, by time then IP. `count`
-    is its own mark (`direct`) plus the marked flows it is an end of; `time`, when it was
-    reached: the earliest known of its own mark's time and those flows' starts (None if
-    none is known)."""
-    out = {h["ip"]: {"ip": h["ip"], "time": h["time"], "note": h["note"], "direct": True,
+    """Every marked host: {"ip", "time", "since", "note", "direct", "count"}, by time then IP.
+    `count` is its own mark (`direct`) plus the marked flows it is an end of. `time`, when the
+    attacker was in by: the earliest known of its own mark's time and those flows' starts (None if
+    none is known). `since`, when they were active on it from: what its own mark says, or the
+    start of an earlier marked flow (None if its own mark doesn't say)."""
+    out = {h["ip"]: {"ip": h["ip"], "time": h["time"], "since": h.get("since"), "note": h["note"], "direct": True,
                      "count": 1} for h in hosts}
     for f in flows:
         for ip in dict.fromkeys((f["src"], f["dst"])):
-            row = out.setdefault(ip, {"ip": ip, "time": None, "note": "", "direct": False, "count": 0})
+            row = out.setdefault(ip, {"ip": ip, "time": None, "since": None, "note": "", "direct": False, "count": 0})
             row["count"] += 1
             if row["time"] is None or f["start"] < row["time"]:
                 row["time"] = f["start"]
+            if row["since"] is not None and f["start"] < row["since"]:
+                row["since"] = f["start"]
     return sorted(out.values(), key=lambda h: (h["time"] or "", h["ip"]))
 
 
 def reached(hosts, flows):
-    """{ip: when each marked host was reached, as epoch seconds, or None if unknown}."""
-    return {h["ip"]: parse_time(h["time"]).timestamp() if h["time"] else None
+    """{ip: analysis.Mark} of every marked host, for the searches. They keep each mark's time: one
+    more mark, if it is right, must never hide how the attacker got there. So a host may be
+    reached up to the latest of them, and at any time if its own mark's time is unknown."""
+    epoch = lambda t: parse_time(t).timestamp() if t else None   # noqa: E731
+    by = {h["ip"]: [epoch(h["time"])] for h in hosts}
+    for f in flows:
+        for ip in (f["src"], f["dst"]):
+            by.setdefault(ip, []).append(epoch(f["start"]))
+    return {h["ip"]: Mark(None if None in by[h["ip"]] else max(by[h["ip"]]), epoch(h["since"]))
             for h in marked_hosts(hosts, flows)}
 
 
@@ -135,25 +147,26 @@ class CompromisedStore:
         with self.store.locked_all() as lists:
             return self._view(lists)
 
-    def _put(self, kind, entry, same, keep_note=False):
+    def _put(self, kind, entry, same, keep=()):
         """Add `entry` to the list `kind` ("hosts" or "flows"), in place of the one it is the
-        `same` as. With keep_note, the entry keeps the note of the one it replaces: a note
-        another analyst wrote meanwhile isn't lost (D37)."""
+        `same` as. The fields in `keep` stay as they were in the one it replaces: a note another
+        analyst wrote meanwhile isn't lost (D37)."""
         with self.store.locked_all() as lists:
-            replaced = [e for e in lists[kind] if same(e)]
+            replaced = self._valid([e for e in lists[kind] if same(e)], parse_host if kind == "hosts" else parse_flow)
             kept = [e for e in lists[kind] if not same(e)]
             if len(kept) >= MAX_MARKS:
                 raise ValidationError(f"at most {MAX_MARKS} marked {kind}")
-            if keep_note and replaced:
-                entry = dict(entry, note=replaced[-1].get("note", ""))
+            if replaced:
+                entry = dict(entry, **{k: replaced[-1][k] for k in keep})
             lists[kind][:] = kept + [entry]
             return self._view(lists)
 
-    def mark(self, ip, time=None, note=None):
-        """Mark a host compromised at `time`; with no note (None), a host marked already keeps
-        its note."""
-        entry = parse_host({"ip": ip, "time": time, "note": note})
-        return self._put("hosts", entry, lambda h: self._is(h, entry["ip"]), keep_note=note is None)
+    def mark(self, ip, time=None, note=None, since=None):
+        """Mark a host compromised by `time`, with the attacker active on it from `since`. A host
+        marked already keeps its note if none (None) is given, and its `since` the same way."""
+        entry = parse_host({"ip": ip, "time": time, "note": note, "since": since})
+        return self._put("hosts", entry, lambda h: self._is(h, entry["ip"]),
+                         [k for k, v in (("note", note), ("since", since)) if v is None])
 
     def unmark(self, ip):
         """Remove the host's own mark and every marked flow it is an end of (D15)."""
@@ -167,7 +180,7 @@ class CompromisedStore:
         """Mark a flow; with no note in `body`, a flow marked already keeps its note."""
         entry = parse_flow(body)
         return self._put("flows", entry, lambda f: self._key(f) == flow_key(entry),
-                         keep_note=body.get("note") is None)
+                         ["note"] if body.get("note") is None else [])
 
     def unmark_flow(self, body):
         key = flow_key(parse_flow(body))

@@ -81,9 +81,11 @@ def test_a_case_lists_its_beacons_and_long_connections(tmp_path):
     assert r["long"] == [{"src": OTHER, "dst": "198.51.100.10", "flows": 2, "longest": 7250.0,
                           "first_seen": "2024-05-01T12:00:50.000Z", "last_seen": "2024-05-01T14:30:00.000Z"}]
     assert r["truncated"] is False
-    # The time range: a beacon active in it, long flows that started in it.
-    r = c.get("/api/flagged?range_from=2024-05-01T14:00:00Z").get_json()
-    assert r["beacons"] == [] and [p["flows"] for p in r["long"]] == [1]
+    # The time range: a beacon active in it, long flows open in it.
+    flows = lambda q: [p["flows"] for p in c.get("/api/flagged?" + q).get_json()["long"]]  # noqa: E731
+    assert c.get("/api/flagged?range_from=2024-05-01T14:00:00Z").get_json()["beacons"] == []
+    assert flows("range_from=2024-05-01T14:00:00Z") == [2]
+    assert flows("range_from=2024-05-01T14:15:00Z") == flows("range_to=2024-05-01T13:00:00Z") == [1]
     # The limit, and the exclude list.
     assert c.get("/api/flagged?limit=1").get_json()["truncated"] is False
     c.post("/api/excludes", json={"entry": C2}, headers=WRITE)
