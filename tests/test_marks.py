@@ -289,6 +289,31 @@ def test_filters_narrow_expansions_flow_lists_and_connections(client):
     r = client.get(edge + "&filter=SSH").get_json()
     assert (r["count"], r["first_seen"], r["ports"]) == (0, None, [])
     assert client.get(edge + "&range_from=2024-05-02T00:00:00Z").get_json()["count"] == 0
+    # Several at once, each over its own time (D46): what /api/edge says of each, with that time.
+    alone = [client.get(f"/api/edge?src={s}&dst={d}&from={lo}&to={hi}").get_json() for s, d, lo, hi in (
+        (A, Y, "2024-05-01T12:30:00Z", "2024-05-01T12:30:30Z"), (A, X, "2024-05-01T12:00:00Z", "2024-05-01T13:00:00Z"),
+        (X, A, "2024-05-01T12:00:00Z", "2024-05-01T13:00:00Z"))]
+    spans = [("2024-05-01T12:30:00.000Z", "2024-05-01T12:30:30.000Z")] + [("2024-05-01T12:00:00.000Z", "2024-05-01T13:00:00.000Z")] * 2
+    sent = [{"source": e["source"], "target": e["target"], "from": lo, "to": hi} for e, (lo, hi) in zip(alone, spans)]
+    assert [e["count"] for e in alone] == [1, 1, 0]
+    ask = lambda **more: client.post("/api/edges", json={"edges": sent, **more}, headers=WRITE).get_json()["edges"]  # noqa: E731
+    assert ask() == [{**e, "from": lo, "to": hi} for e, (lo, hi) in zip(alone, spans)]
+    assert [e["count"] for e in ask(filters=["SMB"])] == [0, 1, 0]
+    assert [e["count"] for e in ask(range_from="2024-05-01T12:20:00Z")] == [1, 0, 0]
+    assert client.post("/api/edges", json={"edges": "all"}, headers=WRITE).status_code == 400
+
+
+def test_a_query_without_a_time_starts_from_the_evidence(client):
+    # Not from today, which would find nothing in an old case (D46).
+    def asked(**query):
+        r = client.get("/api/neighbors", query_string=dict(ip=A, window="1h", **query)).get_json()
+        return r["anchor"], r["start"], r["end"], {p["peer"] for p in r["peers"]}
+    first, last = client.get("/api/config").get_json()["case"]["start"], client.get("/api/config").get_json()["case"]["end"]
+    assert asked(direction="in")[0] == asked(direction="out", time="before")[0] == last
+    assert asked(direction="out")[0] == asked(direction="in", time="after")[0] == first
+    assert asked(direction="out")[3] == {X, Y} and asked(direction="in")[1] < last
+    assert asked(direction="out", range_from="2024-05-01T12:20:00Z")[0] == "2024-05-01T12:20:00.000Z"
+    assert asked(direction="in", range_to="2024-05-01T12:20:00Z")[0] == "2024-05-01T12:20:00.000Z"
 
 
 def test_filters_apply_to_threat_lines_and_paths(client):

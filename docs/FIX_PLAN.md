@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 3 are done; 32 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 3 are done, and items 32 and 37 to 40 of batch 4; 33 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -313,7 +313,7 @@ start of the data is rounded past it: 12 of 40 captures.
 
 A working prototype of 32 to 36 exists outside the repository (about 190 lines, without tests).
 
-**32. One click can ruin the map (high, medium).** `static/app.js:1220`. A click on one connection took the map from
+**32. One click can ruin the map (high, medium) — done, 2026-12-25.** `static/app.js:1220`. A click on one connection took the map from
 29 hosts to 317 and labels from 13 px to 0.5 px. Escape, Ctrl+Z, the background and *Tidy* don't undo it.
 - *Test:* a click on any connection changes neither the hosts nor their places.
 - *Fix:* answer 9: highlight the threat line among hosts drawn, count the rest, offer to add them.
@@ -341,18 +341,18 @@ actions and memory; with the prototype's strip, 10 (*reported*).
 **36. Groups for ordinary clients (medium, large).** 200 peers become 18 shapes with 13 px labels. Saved maps, marks
 and the report must understand groups. Answer 11; last in this batch.
 
-**37. Expanding a host can shrink a connection (high, small).** `static/app.js:606`, `:1827`. A connection drawn with 10
+**37. Expanding a host can shrink a connection (high, small) — done, 2026-12-25.** `static/app.js:606`, `:1827`. A connection drawn with 10
 flows dropped to 1, and a mark then hid the attack.
 - *Fix:* merge counts and times; never replace a wider answer with a narrower one.
 
-**38. A filter change can destroy the map (high, medium).** `static/app.js:633`, `:686`. The map is emptied before the
+**38. A filter change can destroy the map (high, medium) — done, 2026-12-25.** `static/app.js:633`, `:686`. The map is emptied before the
 answers arrive, so Cancel or a server error leaves it empty. A failure is reported as "found nothing".
 - *Fix:* build the new map aside and swap it in when every answer is there.
 
-**39. Late answers land in a newer map (high, medium).** `static/app.js:633`, `:681`, `:1332`.
+**39. Late answers land in a newer map (high, medium) — done, 2026-12-25.** `static/app.js:633`, `:681`, `:1332`.
 - *Fix:* number each map state; drop answers to an older one.
 
-**40. Hosts added from the beacon list expand around today (high, small).** `static/app.js:584`, `:674`. They have no time,
+**40. Hosts added from the beacon list expand around today (high, small) — done, 2026-12-25.** `static/app.js:584`, `:674`. They have no time,
 so a 2024 case is searched in December 2026 and finds nothing.
 
 **41. The report can be wrong, and buries its conclusion (high, medium).** `static/app.js:1961`, `:2088`.

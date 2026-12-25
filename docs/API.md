@@ -39,6 +39,8 @@ what a schema can't say.
   `seconds`, how long; `go_on=true` searches anyway. `truncated` now only ever means that there are more paths than listed.
 - **Beacons and long connections (D44).** `/api/flagged` lists those to outside addresses first. Each entry has `outside`,
   and the answer `beacons_total` and `long_total`, how many there are. `limits.flagged` is 10,000.
+- **Several connections at once (D46).** `POST /api/edges`, an addition. `/api/neighbors` without `ts` starts
+  from the end or the start of the evidence, as `/api/resolve` does, no longer from now.
 - **Connections between marked hosts (D45).** `POST /api/joining`, an addition.
 - **Clocks (D42).** `case` in `GET /api/config` has `clocks`: each source of the evidence, whether its
   clock was the reference, how far it was behind (or ahead, less than 0), from how many shared connections, and whether its
@@ -162,6 +164,7 @@ Mapping connections:
 | `/api/contacts` | GET, POST | The inside hosts that talked to an address, a network or a domain name (case backend) |
 | `/api/flows` | GET, POST | One page of a connection's flows, oldest first |
 | `/api/edge` | GET, POST | One connection, as it would be drawn |
+| `/api/edges` | POST | Several connections, each over its own time |
 | `/api/protocols` | GET, POST | How many flows carry each protocol in a time range |
 | `/api/filter` | GET | Check one filter expression |
 | `/api/pivot` | GET | A Security Onion Dashboards query and link |

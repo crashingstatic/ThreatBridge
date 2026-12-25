@@ -136,11 +136,23 @@ try {
   assert.ok(far > 0 && Math.abs(far - near / 4) < near * 0.1, `label height ${near} -> ${far}`);
   await cyEval((z) => window.threatbridge.cy.zoom(z), zoomed);
 
-  // Left-click the 10.0.0.5 -> 10.0.0.9 edge: the threat line runs back to the external
-  // host and forward to 10.0.0.20, which was not on the map yet.
+  // Click the 10.0.0.5 -> 10.0.0.9 edge: the threat line runs back to the external host and
+  // forward to 10.0.0.20, which are not on the map yet. The click adds neither, nor moves a host
+  // (D46): it lights up what is there, and a button adds the rest.
   let p = await at("edge#10\\.0\\.0\\.5-\\>10\\.0\\.0\\.9", "edge");
+  const asPlaced = () => cyEval(() => window.threatbridge.cy.nodes().map((n) => [n.id(), n.renderedPosition()]));
+  const placed = await asPlaced();
   await page.mouse.click(p.x, p.y);
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Threat line"));
+  assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
+    "1 later host(s) (teal), 2 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. " +
+    "Click the background to clear.");
+  assert.deepEqual(await asPlaced(), placed);
+  assert.ok((await classes("10.0.0.5->10.0.0.9")).includes("line-selected"));
+  assert.ok((await classes("10.0.0.77")).includes("faded"));
+  assert.equal(await page.textContent("#line-timeline button.add-line"), "Add 2 hosts and 2 connections to the map");
+  await page.click("#line-timeline button.add-line");
+  assert.equal(await page.locator("#line-timeline button.add-line").count(), 0);
   assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
     "1 later host(s) (teal); ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
   assert.ok((await classes("203.0.113.66")).includes("up"));
@@ -411,6 +423,9 @@ try {
   await waitStatus(/^Added 10\.8\.0\.5 → 198\.51\.100\.9$/);
   await page.locator("#long-list li button").click();
   await waitStatus(/^Added 10\.8\.0\.6 → 198\.51\.100\.10$/);
+  // They have the connection's times, so expanding one looks around those, not around today.
+  assert.deepEqual(await cyEval(() => ["10.8.0.5", "198.51.100.10"].map((i) =>
+    window.threatbridge.cy.getElementById(i).data("anchor")?.slice(0, 10))), ["2024-05-01", "2024-05-01"]);
   const marker = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).style("mid-target-arrow-shape"), id);
   assert.equal(await marker("10.8.0.5->198.51.100.9"), "diamond");
   assert.equal(await marker("10.8.0.6->198.51.100.10"), "square");

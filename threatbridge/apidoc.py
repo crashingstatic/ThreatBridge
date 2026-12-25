@@ -79,7 +79,7 @@ class Limits(Shape):
         "Security Onion: how far into a connection's flows a page can reach (offset + limit); null: no bound"))
     filter_length: int = Field(description="characters in a filter expression")
     filter_depth: int = Field(description="nested parentheses or NOTs in a filter expression")
-    edges: int = Field(description="drawn connections sent to /api/suspect, /api/joining or /api/export")
+    edges: int = Field(description="drawn connections sent to /api/edges, /api/suspect, /api/joining or /api/export")
     within: int = Field(description="intervals in a flow list's within")
     export_flows: int = Field(description="flows in an export")
     marks: int = Field(description="hosts, and flows, in a list of marks")
@@ -401,6 +401,15 @@ class Edge(Shape):
     open_to: Optional[Time] = Field(None, description=OPEN_TO)
     ports: Ports
     protocols: Protocols
+
+
+class EdgeOver(Edge):
+    from_: Time = Field(alias="from", description="the time asked about")
+    to: Time
+
+
+class EdgesOver(Shape):
+    edges: list[EdgeOver] = Field(description="one per connection sent, in that order")
 
 
 class ContactHost(Shape):
@@ -829,6 +838,8 @@ class MapNode(Shape):
 
 class MapEdge(Shape):
     """A connection, as drawn."""
+    partial: bool = Field(None, description=(
+        "whether it counts only the flows of a path or a threat line, not every one open from open_from to open_to"))
     source: str
     target: str
     direction: Direction = None
@@ -935,7 +946,8 @@ class NeighborsQuery(BaseModel):
     direction: Direction = Field(None, description="in (the default): who connected to it; out: who it connected to")
     time: TimeSide = Field(None, description=(
         "before or after the anchor; blank: before for in, after for out"))
-    ts: str = Field(None, description="the anchor, the first time the host was reached; blank: now")
+    ts: str = Field(None, description="the anchor, the first time the host was reached; blank: the end "
+                                      "of what can be shown (before) or its start (after), as /api/resolve says")
     ts_last: str = Field(None, description="the last time it was reached, if there were several: the window before "
                                            "ends then, the window after runs on from it")
     window: Window = None
@@ -1053,6 +1065,15 @@ class MarkedQuery(Shape):
     marks: Marks = None
 
 
+class EdgesQuery(Shape):
+    """Connections, each with the time to ask about."""
+    edges: list[DrawnEdge] = Field(description="up to limits.edges")
+    range_from: Value = None
+    range_to: Value = None
+    filters: Filters = None
+    marks: Marks = None
+
+
 # ---- the endpoints ---------------------------------------------------------------------------
 
 PCAP = "application/vnd.tcpdump.pcap"
@@ -1134,6 +1155,8 @@ ENDPOINTS = {
         "One connection, as it would be drawn", Edge, EdgeQuery, errors=(400, 500, 502), description=(
             "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and "
             "pass the filters. With none, count is 0 and the times null.")),
+    "api_edges": Endpoint(
+        "Several connections, each over its own time", EdgesOver, body=EdgesQuery, errors=(400, 500, 502)),
     "api_filter": Endpoint(
         "Check one filter expression", CheckedFilter, FilterQuery, errors=(400,), description=(
             "Its canonical form, or a 400 saying what is wrong and where, e.g. \"at character 1: protocol "

@@ -60,6 +60,7 @@ try {
   let p = await at(edge(A, X), "edge");
   await page.mouse.click(p.x, p.y);
   await waitStatus(/^Threat line through 10\.9\.0\.2 → 10\.9\.0\.3/);
+  await page.click("#line-timeline button.add-line");
   const box = await page.locator("#cy").boundingBox();
   await page.mouse.click(box.x + 5, box.y + 5);
   await page.fill("#route-src", R1);
@@ -190,7 +191,7 @@ try {
   assert.ok(await page.$eval("#apply-protocol", (b) => b.disabled));
   await page.selectOption("#protocol", "ssl");
   await page.click("#apply-protocol");
-  await waitStatus(/^Re-ran 2 of 3 queries with 1 filter\(s\): 2 host\(s\), 0 connection\(s\); 1 found nothing that passes them$/);
+  await waitStatus(/^Re-ran 2 of 3 queries with 1 filter\(s\): 2 host\(s\), 0 connection\(s\)\. Left out: no flows from 10\.9\.0\.2 to 10\.9\.0\.3 in that time range$/);
   await settled();
   assert.deepEqual(await listed("#filter-list li"), [["TLS", "×"]]);
   assert.equal(await page.inputValue("#protocol"), "");

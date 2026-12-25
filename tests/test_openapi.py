@@ -190,6 +190,9 @@ def test_every_operation_answers_as_documented(tmp_path):
     assert case.get(f"/api/edge?src={A}&dst={X}&from={t0}&to={t1}").status_code == 200
     assert case.post("/api/edge", json={"src": A, "dst": X, "from": t0, "to": t1, "filters": ["SMB"]},
                      headers=WRITE).status_code == 200
+    assert case.post("/api/edges", json={"edges": [{"source": A, "target": X, "from": t0, "to": t1},
+                                                   {"source": X, "target": A, "from": t0}], "filters": ["SMB"]},
+                     headers=WRITE).status_code == 200
     assert case.get("/api/filter?filter=SMB").status_code == 200
     assert case.get(f"/api/pivot?a={A}&b={X}&until={t1}").status_code == 200
     assert case.get(f"/api/threatline?a={A}&b={X}&from=2024-05-01T12:01:00Z&window=1h&hops=3").status_code == 200

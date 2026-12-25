@@ -135,11 +135,19 @@ try {
   await page.waitForSelector("#exclude-list li", { state: "detached" });
   await page.fill("#exclude-input", "");
 
-  // 3. Left-click a host: it expands in the selected direction.
+  // 3. A click on a host selects it, and changes nothing on the map; a double click expands it in
+  //    the selected direction (D46).
   await map("10.0.0.9", "in");
   assert.deepEqual(await ids(), ["10.0.0.5", "10.0.0.77", "10.0.0.9"]);
   const p5 = await at(node("10.0.0.5"));
+  const asPlaced = () => cyEval(() => window.threatbridge.cy.nodes().map((n) => [n.id(), n.renderedPosition()]));
+  const placed = await asPlaced();
   await page.mouse.click(p5.x, p5.y);
+  await page.waitForFunction(() => document.querySelector("#detail-body dd")?.textContent === "10.0.0.5");
+  await sleep(400);
+  assert.deepEqual(await asPlaced(), placed);
+  assert.deepEqual(await cyEval(() => window.threatbridge.cy.$(":selected").map((n) => n.id())), ["10.0.0.5"]);
+  await page.mouse.dblclick(p5.x, p5.y);
   await page.waitForFunction(() => window.threatbridge.cy.getElementById("203.0.113.66").nonempty());
   assert.equal(await page.textContent("#detail-body dd"), "10.0.0.5");
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.5").data("expandedIn")));
@@ -392,6 +400,7 @@ try {
   //    other, and it can be marked at either.
   const [FIRST, LAST] = ["2024-05-01T12:50:00.000Z", "2024-05-01T13:09:50.001Z"];
   await map("10.0.1.2", "in");
+  assert.equal(await page.textContent("#route-summary") + await page.textContent("#route-list"), "", "the old map's paths");
   assert.deepEqual(await contacts("10.0.1.1"), [FIRST, LAST]);
   await openMenu("10.0.1.1");
   assert.deepEqual((await menuItems()).filter((x) => x.includes("Z")),
@@ -453,18 +462,18 @@ try {
   // 8c. Hops are time-chained. Going forward, 10.0.0.9's DNS query at 11:40 came before it
   //     was reached at 12:10; going back, 10.0.0.77's connection at 12:30 came after 10.0.0.9
   //     left at 12:20. Neither is shown.
-  const expandByClick = async (ip, re) => {
+  const expandByDoubleClick = async (ip, re) => {
     const n = await at(node(ip));
-    await page.mouse.click(n.x, n.y);
+    await page.mouse.dblclick(n.x, n.y);
     await waitStatus(re);
   };
   await map("203.0.113.66", "out");
-  await expandByClick("10.0.0.5", /^10\.0\.0\.5: showing top 2 of 2 distinct peer/);
-  await expandByClick("10.0.0.9", /^10\.0\.0\.9: showing/);
+  await expandByDoubleClick("10.0.0.5", /^10\.0\.0\.5: showing top 2 of 2 distinct peer/);
+  await expandByDoubleClick("10.0.0.9", /^10\.0\.0\.9: showing/);
   assert.equal(await status(), "10.0.0.9: showing top 1 of 1 distinct peer(s), 2024-05-01T12:10:00.000Z → 2024-05-02T12:10:00.001Z");
   assert.ok(!(await ids()).includes("10.0.0.53"));
   await map("10.0.0.20", "in");
-  await expandByClick("10.0.0.9", /^10\.0\.0\.9: showing/);
+  await expandByDoubleClick("10.0.0.9", /^10\.0\.0\.9: showing/);
   assert.equal(await status(), "10.0.0.9: showing top 1 of 1 distinct peer(s), 2024-04-30T12:20:00.000Z → 2024-05-01T12:20:00.001Z");
   assert.ok(!(await ids()).includes("10.0.0.77"));
   // A window outside the time range says so. The map's settings go into its URL.
@@ -621,6 +630,110 @@ try {
   }
   await settled();
 
+  // 11c. A connection drawn never shrinks (D46). 10.0.1.1 -> 10.0.1.2 made 120 flows from 12:50 to
+  //      13:09:50, one every 10 s. Asked for again in a narrower time, it stays as it was; in a time
+  //      that overlaps, it is asked for over both.
+  const flowsDrawn = () => cyEval(() => {
+    const e = window.threatbridge.cy.getElementById("10.0.1.1->10.0.1.2");
+    return [e.data("count"), e.data("first_seen"), e.data("last_seen")];
+  });
+  const ALL_120 = [120, "2024-05-01T12:50:00.000Z", "2024-05-01T13:09:50.000Z"];
+  await map("10.0.1.2", "in");
+  assert.deepEqual(await flowsDrawn(), ALL_120);
+  await page.fill("#range-from", "2024-05-01T13:05:00Z");
+  await menu(node("10.0.1.1"), "Expand outbound: who it connected to (past)");
+  await waitStatus(/^10\.0\.1\.1: showing top 1 of 1 distinct peer/);
+  await settled();
+  assert.deepEqual(await flowsDrawn(), ALL_120);
+  await page.fill("#range-from", "");
+  await page.fill("#range-to", "2024-05-01T12:59:59Z");
+  await map("10.0.1.2", "in");
+  assert.deepEqual(await flowsDrawn(), [60, "2024-05-01T12:50:00.000Z", "2024-05-01T12:59:50.000Z"]);
+  await page.fill("#range-to", "");
+  await page.fill("#range-from", "2024-05-01T12:55:00Z");
+  await menu(node("10.0.1.1"), "Expand outbound: who it connected to (future)");
+  await page.waitForFunction(() => window.threatbridge.cy.getElementById("10.0.1.1->10.0.1.2").data("count") === 120);
+  assert.deepEqual(await flowsDrawn(), ALL_120);
+  await page.fill("#range-from", "");
+
+  // 11d. A map gives way to another only once every answer for that one is there (D46): an error or
+  //      Cancel leaves the map and the filters as they were.
+  await map("10.0.0.9", "in");
+  const shape = () => cyEval(() => window.threatbridge.cy.elements().map((x) => [x.id(), x.isNode() ? x.position() : x.data("count")]));
+  const listedFilters = () => page.$$eval("#filter-list li span", (l) => l.map((x) => x.textContent));
+  const was = await shape();
+  const heldBack = [];                                            // the answers held back
+  const holdBack = (url, times) => page.route(url, (route) => new Promise((go) => { heldBack.push(go); })
+    .then(() => route.continue()).catch(() => {}), { times });
+  for (const [name, change] of [["a filter", async () => { await page.fill("#filter", "SMB"); await page.press("#filter", "Enter"); }],
+                                ["a new map", async () => { await page.fill("#ip", "10.0.1.2"); await clickMap(page); }]]) {
+    await page.route("**/api/neighbors?*", (route) => route.fulfill({ status: 502, json: { error: "out of memory" } }), { times: 1 });
+    await change();
+    await waitStatus(/^out of memory$/);
+    assert.ok(await statusIs("error"), name);
+    assert.deepEqual(await shape(), was, name);
+    assert.deepEqual(await listedFilters(), [], name);
+    await holdBack("**/api/neighbors?*", 1);
+    await change();
+    await page.waitForSelector("#cancel", { state: "visible" });
+    assert.deepEqual(await shape(), was, name);
+    await page.click("#cancel");
+    await waitStatus(/^Cancelled$/);
+    heldBack.splice(0).forEach((go) => go());
+    assert.deepEqual(await shape(), was, name);
+    assert.deepEqual(await listedFilters(), [], name);
+  }
+  assert.equal(await page.inputValue("#filter"), "SMB");      // still there to try again
+  // An expansion that failed isn't one of the map's queries.
+  await page.route("**/api/neighbors?*", (route) => route.fulfill({ status: 502, json: { error: "out of memory" } }), { times: 1 });
+  await menu(node("10.0.0.5"), "Expand inbound: who connected to it (past)");
+  await waitStatus(/^out of memory$/);
+  await page.press("#filter", "Enter");
+  await waitStatus(/^Re-ran 1 of 1 query with 1 filter\(s\)/);
+  await page.click("#filter-list li button");
+  await waitStatus(/^Re-ran 1 of 1 query with 0 filter\(s\)/);
+  await page.fill("#filter", "SMB");
+
+  // 11e. An answer that comes once another map is shown isn't drawn on it, and doesn't say so.
+  await holdBack("**/api/neighbors?*", 1);
+  await menu(node("10.0.0.5"), "Expand inbound: who connected to it (past)");
+  while (!heldBack.length) await sleep(20);
+  const givenUp = page.waitForEvent("requestfailed", { predicate: (r) => r.url().includes("ip=10.0.0.5"), timeout: 5000 });
+  await map("10.0.1.2", "in");
+  await givenUp;                                  // so the server stops working on it, too
+  heldBack.splice(0).forEach((go) => go());
+  await sleep(300);
+  assert.deepEqual(await ids(), ["10.0.1.1", "10.0.1.2"]);
+  assert.match(await status(), /^10\.0\.1\.2: showing/);
+  // One asked for while the map is made again with a filter is on the map that comes.
+  await map("10.0.0.9", "in");
+  await holdBack("**/api/neighbors?*", 1);
+  await page.press("#filter", "Enter");
+  while (!heldBack.length) await sleep(20);
+  await cyEval(() => { window.threatbridge.cy.getElementById("10.0.0.5").emit("dbltap"); });
+  await waitStatus(/^10\.0\.0\.5: showing/);
+  // So are two filters added one right after the other.
+  await page.fill("#filter", "sport 50001");
+  await page.press("#filter", "Enter");
+  await waitStatus(/^Re-ran 2 of 2 queries with 2 filter\(s\): 2 host\(s\), 1 connection\(s\)$/);
+  heldBack.splice(0).forEach((go) => go());
+  assert.deepEqual(await listedFilters(), ["SMB", "sport == 50001"]);
+  assert.equal(await page.inputValue("#filter"), "");
+  assert.deepEqual(await ids(), ["10.0.0.5", "10.0.0.9"]);
+  // A new map asked for before a filter is through has both.
+  await holdBack("**/api/resolve?*", 1);
+  await page.fill("#ip", "10.0.0.5");
+  await page.selectOption("#direction", "out");
+  await clickMap(page);
+  while (!heldBack.length) await sleep(20);
+  await page.click("#filter-list li:has-text('sport ==') button");
+  await waitStatus(/^10\.0\.0\.5: showing top 1 of 1 distinct peer/);
+  heldBack.splice(0).forEach((go) => go());
+  assert.deepEqual(await listedFilters(), ["SMB"]);
+  assert.deepEqual(await cyEval(() => window.threatbridge.cy.nodes("[?root]").map((n) => n.id())), ["10.0.0.5"]);
+  await page.click("#filter-list li button");
+  await waitStatus(/^Re-ran 1 of 1 query with 0 filter\(s\)/);
+
   // 11b. A threat line follows the Window and the time range, and says when it was cut short.
   await map("10.0.0.9", "in");
   const lineSays = async (text) => {
@@ -633,8 +746,8 @@ try {
                  "≤ 6 hops, ≤ 5m at a host nobody marked. Click the background to clear.");
   await page.fill("#window", "24h");
   await page.fill("#range-from", "2024-05-01T12:05:00Z");
-  await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 0 earlier host(s) (violet), 1 later host(s) (teal); " +
-                 "≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
+  await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 0 earlier host(s) (violet), 1 later host(s) (teal), " +
+                 "1 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
   await page.fill("#range-from", "");
   const T5 = "2024-05-01T12:10:00.000Z";
   await page.route("**/api/threatline?*", (route) => route.fulfill({ json: { a: "10.0.0.5", b: "10.0.0.9", truncated: true,
@@ -644,10 +757,16 @@ try {
               protocols: ["ssh"] },
             { source: "10.0.0.9", target: "192.0.2.50", role: "down", count: 1, first_seen: T5, last_seen: T5, ports: [22],
               protocols: ["ssh"] }] } }));
-  await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), 1 later host(s) (teal); " +
-                 "≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear. " +
+  await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), 1 later host(s) (teal), " +
+                 "1 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear. " +
                  "WARNING: stopped at the host limit; the line is incomplete.");
   assert.ok(await statusIs("warn"));
+  assert.equal(await page.textContent("#line-timeline button.add-line"), "Add 1 host and 2 connections to the map");
+  await map("10.0.0.9", "in");                     // offered only while the map it was drawn on is shown
+  assert.equal(await page.locator("button.add-line").count(), 0);
+  p = await at(edge("10.0.0.5", "10.0.0.9"), "edge");
+  await page.mouse.click(p.x, p.y);
+  await page.click("#line-timeline button.add-line");
   assert.deepEqual((await cyEval(() => window.threatbridge.cy.getElementById("192.0.2.50").classes())).sort(), ["down", "up"]);
   await page.unroute("**/api/threatline?*");
 
@@ -657,6 +776,8 @@ try {
   p = await at(edge("10.0.0.5", "10.0.0.9"), "edge");
   await page.mouse.click(p.x, p.y);
   await waitStatus(/^Threat line/);
+  await page.click("#line-timeline button.add-line");
+  await settled();
   const elements = () => cyEval(() => window.threatbridge.cy.elements().map((e) => [
     e.id(), e.isNode() ? e.position() : [e.data("count"), e.data("ports"), e.data("first_seen"), e.data("protocols")],
     e.data("anchor") ?? null, e.data("root") ?? null, e.classes().sort()]).sort());
@@ -719,6 +840,9 @@ try {
   assert.equal(doc.version, 2);
   assert.deepEqual([doc.filters, doc.marks], [[], { hosts: [], flows: [] }]);
   assert.deepEqual(doc.queries.map((q) => q.op), ["root", "threatline"]);
+  // Connections a threat line added may have had more flows in that time than the line's (D46).
+  assert.deepEqual(doc.edges.filter((e) => e.partial).map((e) => [e.source, e.target]).sort(),
+                   [["10.0.0.9", "10.0.0.20"], ["203.0.113.66", "10.0.0.5"]]);
   await openFile(page, "incident.json", doc);
   await waitStatus(/^Opened incident\.json: /);
   await settled();
@@ -1037,7 +1161,7 @@ try {
   assert.ok(await menuHidden());
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.5").data("expandedOut")));
   await page.focus("#cy");
-  await page.keyboard.press("Enter");                                           // a left click: expand inbound
+  await page.keyboard.press("Enter");                                           // a double click: expand inbound
   await page.waitForFunction(() => window.threatbridge.cy.getElementById("10.0.0.5").data("expandedIn"));
   // Nothing selected, the context-menu key on the map opens the map's own menu; Fit brings
   // every host into view (D29: the map moves only when asked).

@@ -5,6 +5,7 @@ import os
 import secrets
 import sqlite3
 import sys
+from datetime import datetime, timezone
 
 from flask import Flask, Response, g, jsonify, request, send_from_directory
 
@@ -21,7 +22,7 @@ from .jsonstore import StoreError
 from .local import MIN_TOKEN, LocalAccess, install as install_local
 from .model import SourceError
 from .progress import ask_to_skip, ask_to_wait
-from .query import (DIRECTIONS, ORDERS, ValidationError, clip, fmt_time, is_domain, parse_direction,
+from .query import (DIRECTIONS, ORDERS, ValidationError, clip, default_time, fmt_time, is_domain, parse_direction,
                     parse_es_id, parse_exclude, parse_ip, parse_network, parse_order, parse_time, parse_time_side,
                     parse_window, soc_host_query, soc_pivot_query, soc_url, time_range)
 from .sessions import Conflict, NotFound, SessionStore
@@ -34,6 +35,7 @@ OPENAPI = os.path.join(os.path.dirname(__file__), "openapi.json")   # D21
 MAX_HOPS = 20
 MAX_FLOW_PAGE = 500
 PATHS_PER_PAIR = 10  # attack paths between compromised hosts: a preview per pair
+NO_FLOWS = {"count": 0, "first_seen": None, "last_seen": None, "ports": [], "protocols": []}   # a connection without any
 MAX_EDGES = 20_000   # connections a map may send (suspect connections, exports)
 MAX_WITHIN = 100_000  # intervals a flow list may be limited to (a kept connection's "within")
 MAX_EXPORT = 200_000  # flows in an export
@@ -191,6 +193,15 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             raise ValidationError("range_to is before range_from")
         return lo, hi
 
+    def open_end(side):
+        """Where a query with no time starts looking: "before" the end of what can be shown, or "after"
+        its start. That is the analyst's time range and the evidence's span (files), else now."""
+        lo, hi = range_arg()
+        first, last = getattr(backend, "span", None) or (None, None)
+        if side == "before":
+            return min((t for t in (hi, last) if t), default=None) or parse_time(None)
+        return max((t for t in (lo, first) if t), default=None) or parse_time(None)
+
     def from_to_args(what):
         """The required `from` and optional `to` (default: `from`) of a connection's flows."""
         if not args().get("from"):
@@ -326,20 +337,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     def api_resolve():
         ip = parse_ip(request.args.get("ip"))
         ts = (request.args.get("ts") or "").strip()
-        if ts:
-            anchor = parse_time(ts)
-        else:
-            # Look back from the end of what can be shown (inbound) or forward from its start
-            # (outbound): the analyst's time range and the evidence's span (files), else now.
-            direction = parse_direction(request.args.get("direction", "in"))
-            lo, hi = range_arg()
-            first, last = getattr(backend, "span", None) or (None, None)
-            if direction == "in":
-                anchor = min((t for t in (hi, last) if t), default=None)
-            else:
-                anchor = max((t for t in (lo, first) if t), default=None)
-            anchor = anchor or parse_time(None)
-        return jsonify(ip=ip, anchor=fmt_time(anchor))
+        side = default_time(parse_direction(request.args.get("direction", "in")))
+        return jsonify(ip=ip, anchor=fmt_time(parse_time(ts) if ts else open_end(side)))
 
     @app.route("/api/neighbors", methods=["GET", "POST"])
     def api_neighbors():
@@ -347,7 +346,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         ip = parse_ip(a.get("ip"))
         direction = parse_direction(a.get("direction", "in"))
         side = parse_time_side(a.get("time"), direction)
-        anchor = parse_time(a.get("ts"))
+        ts = (a.get("ts") or "").strip()
+        anchor = parse_time(ts) if ts else open_end(side)
         window = window_arg(a.get("window"))
         limit = max(1, min(int_arg("limit", cfg.default_limit), cfg.max_limit))
         order = parse_order(a.get("order"))
@@ -463,9 +463,19 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         src, dst = parse_ip(a.get("src")), parse_ip(a.get("dst"))
         start, end = clip(*from_to_args("start of the first flow"), range_arg())
         if start > end:
-            return jsonify(source=src, target=dst, count=0, first_seen=None, last_seen=None,
-                           ports=[], protocols=[])
+            return jsonify(source=src, target=dst, **NO_FLOWS)
         return jsonify(**backend.edge(src, dst, start, end, scope_arg()))
+
+    @app.post("/api/edges")
+    def api_edges():
+        """The same of several connections, each over its own time."""
+        found = []
+        for src, dst, first, last in edges_arg():
+            lo, hi = (datetime.fromtimestamp(t, timezone.utc) for t in (first, last))
+            start, end = clip(lo, hi, range_arg())
+            one = backend.edge(src, dst, start, end, scope_arg()) if start <= end else NO_FLOWS
+            found.append({**one, "source": src, "target": dst, "from": fmt_time(lo), "to": fmt_time(hi)})
+        return jsonify(edges=found)
 
     @app.get("/api/filter")
     def api_filter():

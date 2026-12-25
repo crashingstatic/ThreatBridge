@@ -1485,7 +1485,7 @@
      {
       "name": "ts",
       "in": "query",
-      "description": "the anchor, the first time the host was reached; blank: now",
+      "description": "the anchor, the first time the host was reached; blank: the end of what can be shown (before) or its start (after), as /api/resolve says",
       "schema": {
        "type": "string"
       }
@@ -2292,6 +2292,56 @@
      },
      "421": {
       "$ref": "#/components/responses/E421"
+     }
+    }
+   }
+  },
+  "/api/edges": {
+   "post": {
+    "summary": "Several connections, each over its own time",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/write"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EdgesQuery"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EdgesOver"
+        }
+       }
+      }
+     },
+     "400": {
+      "$ref": "#/components/responses/E400"
+     },
+     "401": {
+      "$ref": "#/components/responses/E401"
+     },
+     "403": {
+      "$ref": "#/components/responses/E403"
+     },
+     "421": {
+      "$ref": "#/components/responses/E421"
+     },
+     "500": {
+      "$ref": "#/components/responses/E500"
+     },
+     "502": {
+      "$ref": "#/components/responses/E502"
      }
     }
    }
@@ -3665,6 +3715,104 @@
     ],
     "type": "object"
    },
+   "EdgeOver": {
+    "additionalProperties": false,
+    "properties": {
+     "source": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "count": {
+      "description": "its flows; 0 for none",
+      "type": "integer"
+     },
+     "first_seen": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when the first of them started; null for no flows"
+     },
+     "last_seen": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "when the last of them started"
+     },
+     "open_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the first moment of the time asked for at which one of its flows was open; later than first_seen when that flow was open already"
+     },
+     "open_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "case backend: the last such moment"
+     },
+     "ports": {
+      "description": "the most used destination ports, up to 5",
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     },
+     "protocols": {
+      "description": "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; case files are identified from the payload, then by well-known port",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "from": {
+      "description": "the time asked about",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+      "type": "string"
+     },
+     "to": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "source",
+     "target",
+     "count",
+     "first_seen",
+     "last_seen",
+     "ports",
+     "protocols",
+     "from",
+     "to"
+    ],
+    "type": "object"
+   },
    "EdgeQueryBody": {
     "additionalProperties": false,
     "description": "The query's parameters as a JSON object (text or numbers), plus filters and marks.",
@@ -3740,6 +3888,69 @@
       "$ref": "#/components/schemas/Marks"
      }
     },
+    "type": "object"
+   },
+   "EdgesOver": {
+    "additionalProperties": false,
+    "properties": {
+     "edges": {
+      "description": "one per connection sent, in that order",
+      "items": {
+       "$ref": "#/components/schemas/EdgeOver"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "edges"
+    ],
+    "type": "object"
+   },
+   "EdgesQuery": {
+    "additionalProperties": false,
+    "description": "Connections, each with the time to ask about.",
+    "properties": {
+     "edges": {
+      "description": "up to limits.edges",
+      "items": {
+       "$ref": "#/components/schemas/DrawnEdge"
+      },
+      "type": "array"
+     },
+     "range_from": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     },
+     "range_to": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "number"
+       }
+      ]
+     },
+     "filters": {
+      "description": "filter expressions (D17), combined with AND",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "marks": {
+      "$ref": "#/components/schemas/Marks"
+     }
+    },
+    "required": [
+     "edges"
+    ],
     "type": "object"
    },
    "Error": {
@@ -5426,7 +5637,7 @@
       "type": "integer"
      },
      "edges": {
-      "description": "drawn connections sent to /api/suspect, /api/joining or /api/export",
+      "description": "drawn connections sent to /api/edges, /api/suspect, /api/joining or /api/export",
       "type": "integer"
      },
      "within": {
@@ -5898,6 +6109,10 @@
     "additionalProperties": false,
     "description": "A connection, as drawn.",
     "properties": {
+     "partial": {
+      "description": "whether it counts only the flows of a path or a threat line, not every one open from open_from to open_to",
+      "type": "boolean"
+     },
      "source": {
       "type": "string"
      },

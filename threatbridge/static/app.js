@@ -114,7 +114,8 @@
     statusEl.classList.toggle("warn", !!isWarn && !isError);
   }
 
-  function fail(err) { setStatus(err.message, !err.cancelled); }
+  // Tell what went wrong, but not of an answer nobody waits for any more (askMap).
+  function fail(err) { if (!err.late) setStatus(err.message, !err.cancelled); }
 
   // An element with properties (textContent, className, ...) and children.
   function el(tag, props, ...children) {
@@ -201,14 +202,15 @@
   const getJSON = (url, opts, controller) => request(url, opts, "json", controller);
 
   // A query about the map's data, with the analyst's filters (D17). An opened map's own marks
-  // (D19), and `extra` fields, go in a POST; otherwise a GET says it all.
-  function ask(path, params, extra, controller) {
-    if (localMap || extra) {
-      const body = Object.assign(Object.fromEntries(params.entries()), extra || {}, { filters });
-      if (localMap) body.marks = marks;
+  // (D19), and `extra` fields, go in a POST; otherwise a GET says it all. `as`: the filters and
+  // the marks to ask with, for a map being made.
+  function ask(path, params, extra, controller, as = { filters, marks: localMap && marks }) {
+    if (as.marks || extra) {
+      const body = Object.assign(Object.fromEntries(params.entries()), extra || {}, { filters: as.filters });
+      if (as.marks) body.marks = as.marks;
       return getJSON(path, { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) }, controller);
     }
-    for (const f of filters) params.append("filter", f);
+    for (const f of as.filters) params.append("filter", f);
     return getJSON(`${path}?${params}`, undefined, controller);
   }
 
@@ -222,6 +224,30 @@
   }
 
   $("cancel").addEventListener("click", () => { for (const c of inFlight) c.abort(); });
+
+  // What the map shown waits for (D46). Once another map has taken its place (replaceMap), or a
+  // newer request for the same thing (`what`) was made, an answer isn't drawn: it ends as an error,
+  // `late`, that isn't told.
+  let mapNumber = 0;              // goes up with each map
+  const forMap = new Set();       // the AbortControllers of its requests
+  async function askMap(path, params, what, extra) {
+    const number = mapNumber, controller = new AbortController();
+    if (what) { giveUp(what); latest[what] = controller; }
+    forMap.add(controller);
+    const check = (err) => {
+      const replaced = number !== mapNumber;
+      return replaced || (what && latest[what] !== controller) ? Object.assign(err, { late: true, replaced }) : err;
+    };
+    try {
+      const r = await ask(path, params, extra, controller);
+      if (check({}).late) throw new Error("No longer wanted");
+      return r;
+    } catch (err) {
+      throw check(err);
+    } finally {
+      forMap.delete(controller);
+    }
+  }
 
   // Writes to a shared list go one at a time, in the order made, so each answer includes the
   // writes before it (the server may run two at once and answer them in either order).
@@ -372,6 +398,7 @@
     }
     markFlags();
     refreshMachines().catch(() => {});
+    widen().catch(fail);
   }
 
   // Distance from point p to the segment a-b.
@@ -525,13 +552,15 @@
   // As told to the analyst: the last only when it is a minute or more after the first.
   const contactsShown = (n) => contacts(n).filter((t, i, all) => !i || Date.parse(t) - Date.parse(all[0]) >= 60000);
 
-  // An edge's data: what a query said of it ("full"), and what is shown, the same until the
-  // marks narrow it to its marked and suspect flows (shown()).
+  // An edge's data: what the queries said of it ("full"), and what is shown, the same until the
+  // marks narrow it to its marked and suspect flows (shown()). full.whole: it counts every flow
+  // open from open_from to open_to, not only those of a path or a threat line.
   function edgeData(src, dst, direction, found) {
     const { count, ports, protocols, first_seen, last_seen } = found;
     // When its flows were open; Security Onion goes by when they started.
     const full = { count, ports, protocols, first_seen, last_seen,
-                   open_from: found.open_from || first_seen, open_to: found.open_to || last_seen };
+                   open_from: found.open_from || first_seen, open_to: found.open_to || last_seen,
+                   whole: found.whole !== false };
     return Object.assign({ id: `${src}->${dst}`, source: src, target: dst, direction, full }, shown(full));
   }
 
@@ -541,10 +570,46 @@
              label: `${d.count}${d.ports.length ? " · " + d.ports.join(",") : ""}` };
   }
 
-  // Add an edge unless the map already shows it (keep the data from the expansion).
-  function mergeEdge(src, dst, direction, found) {
-    const e = cy.getElementById(`${src}->${dst}`);
-    return e.nonempty() ? e : cy.add({ group: "edges", data: edgeData(src, dst, direction, found) });
+  // Draw a connection, or add what a query found of it to what is drawn. `range`: the time the
+  // query looked at, if it counted every flow there. The answer that takes in the other stands; if
+  // neither does, the connection is asked for again over both (widen), and shows the most known of
+  // it meanwhile.
+  function mergeEdge(src, dst, direction, found, range) {
+    const data = edgeData(src, dst, direction, Object.assign({}, found, { whole: Boolean(range) }));
+    const e = cy.getElementById(data.id);
+    if (e.empty()) return cy.add({ group: "edges", data });
+    const was = e.data("full"), now = data.full;
+    const inside = (d, from, to) => from <= d.open_from && d.open_to <= to;
+    if (!was.open_from || (range && inside(was, ...range))) {
+      e.removeData("kept");
+      e.data(data);
+      hidingDue();
+    } else if (!was.whole || !inside(now, was.open_from, was.open_to)) {
+      const least = (k) => [was[k], now[k]].sort()[0], most = (k) => [was[k], now[k]].sort()[1];
+      const both = (k) => [...new Set([...was[k], ...now[k]])];
+      const full = { count: Math.max(was.count, now.count), ports: both("ports"), protocols: both("protocols"),
+                     first_seen: least("first_seen"), last_seen: most("last_seen"),
+                     open_from: least("open_from"), open_to: most("open_to"), whole: false };
+      e.removeData("kept");
+      e.data(Object.assign({ full }, shown(full)));
+      toWiden.add(data.id);
+      hidingDue();
+    }
+    return e;
+  }
+
+  const toWiden = new Set();      // connections to ask for again, over all the time they are drawn for
+  async function widen() {
+    const edges = cy.edges().filter((e) => toWiden.has(e.id()));
+    toWiden.clear();
+    if (edges.empty()) return;
+    const r = await askMap("/api/edges", new URLSearchParams(), null, { edges: drawn(edges) });
+    cy.batch(() => {
+      for (const found of r.edges) {
+        const e = cy.getElementById(`${found.source}->${found.target}`);
+        if (found.count && e.nonempty()) mergeEdge(found.source, found.target, e.data("direction"), found, [found.from, found.to]);
+      }
+    });
   }
 
   // ---- protocol filter: edges carrying the chosen protocol glow, the others fade -----------
@@ -609,46 +674,94 @@
     const [anchor, last] = node.nonempty() ? contacts(node) : [$("ts").value.trim()];
     const q = Object.assign({ op: "expand", ip, direction, time: time || defaultTime(direction), anchor, last },
                             settingsNow());
-    queries.push(q);
-    return expandWith(q, true);
+    sayAsking(q);
+    const res = await logged(q);
+    draw(q, res);
+    relayout();
+    setStatus(expansionText(res), false, res.truncated);
   }
 
-  // One expansion: the host's peers as hosts and connections (one already drawn takes the new
-  // counts). With `say`, the map is laid out again and the status bar tells what was found.
-  async function expandWith(q, say) {
-    const time = q.time || defaultTime(q.direction);
-    const params = withRange(new URLSearchParams({ ip: q.ip, direction: q.direction, time, window: q.window,
-                                                   limit: q.limit, order: q.order }));
-    if (q.anchor) params.set("ts", q.anchor);
-    if (q.last) params.set("ts_last", q.last);
-    if (say) {
-      setStatus(`Querying ${q.direction === "in" ? "inbound" : "outbound"} ` +
-                `(${time === "before" ? "past" : "future"}) for ${q.ip}…`);
-    }
-    const res = await ask("/api/neighbors", params);
-    const direction = q.direction;
+  function sayAsking(q) {
+    const past = (q.time || defaultTime(q.direction)) === "before";
+    setStatus(`Querying ${q.direction === "in" ? "inbound" : "outbound"} (${past ? "past" : "future"}) for ${q.ip}…`);
+  }
 
+  // Log a query of the map shown, and get its answer. One that fails leaves the log, unless the
+  // map made since with other filters has it (requery).
+  async function logged(q, what) {
+    const log = queries;
+    log.push(q);
+    try {
+      return await answerTo(q, (path, fields) => askMap(path, params(fields), what));
+    } catch (err) {
+      if (!err.replaced && log.includes(q)) log.splice(log.indexOf(q), 1);
+      throw err;
+    }
+  }
+
+  // A request's parameters, with the time range; those with nothing in them left out.
+  const params = (fields) => withRange(new URLSearchParams(Object.entries(fields).filter(([, v]) => v)));
+
+  // What the server answers to a logged query, asked with get(path, fields); null if it is nothing
+  // to ask.
+  async function answerTo(q, get) {
+    switch (q.op) {
+      case "root": {
+        // The server says what the host's address and time are; its time bounds the SOC pivots.
+        const { ip, anchor } = await get("/api/resolve", { ip: q.ip, direction: q.direction, ts: q.ts });
+        return answerTo(Object.assign({}, q, { op: "expand", ip, anchor }), get);
+      }
+      case "expand":
+        return get("/api/neighbors", { ip: q.ip, direction: q.direction, time: q.time || defaultTime(q.direction),
+                                       window: q.window, limit: q.limit, order: q.order, ts: q.anchor, ts_last: q.last });
+      case "threatline": return get("/api/threatline", { a: q.a, b: q.b, from: q.from, to: q.to, window: q.window });
+      case "routes": return get("/api/paths", { src: q.src, dst: q.dst, window: q.window, src_time: q.src_time,
+                                                dst_time: q.dst_time });
+      case "contacts": return get("/api/contacts", { target: q.target, limit: q.limit });
+      // One connection: added from a list, or of a map saved before filters (version 1), as drawn.
+      case "edge": return get("/api/edge", { src: q.source, dst: q.target, from: q.from, to: q.to });
+      default: return null;
+    }
+  }
+
+  // Put a query's answer on the map.
+  function draw(q, r) {
+    if (q.op === "routes") { showRoutes(r); return; }
+    cy.batch(() => {
+      switch (q.op) {
+        case "root":
+          iocTime = r.anchor;
+          addNode(r.ip, r.anchor, { root: true, depth: 0 });
+          drawExpansion(r);
+          break;
+        case "expand": drawExpansion(r); break;
+        case "threatline": drawLine(r); break;
+        case "contacts": drawContacts(r); break;
+        case "edge":
+          if (!r.count) break;
+          for (const ip of [q.source, q.target]) addNode(ip, r.open_from || r.first_seen, {}, r.open_to || r.last_seen);
+          mergeEdge(q.source, q.target, q.direction, r, [q.from, q.to || q.from]);
+          break;
+        case "node": addNode(q.id, q.data.anchor || null, q.data); break;    // a version 1 map's host
+        case "remove": cy.getElementById(q.ip).not("[?root]").remove(); break;
+        default:
+      }
+    });
+  }
+
+  // A host's peers, as hosts and connections.
+  function drawExpansion(res) {
+    const inbound = res.direction === "in";
     const host = addNode(res.ip, null, { depth: 0 });
     const depth = (host.data("depth") || 0) + 1;
     if (!host.data("anchor")) contact(host, res.anchor, res.anchor);
-    host.data(direction === "in" ? "expandedIn" : "expandedOut", true);
-
-    cy.batch(() => {
-      for (const p of res.peers) {
-        // The next hop follows on from when this one could be made.
-        addNode(p.peer, p.open_from || p.first_seen, { depth }, p.open_to || p.last_seen);
-        const src = direction === "in" ? p.peer : res.ip;
-        const dst = direction === "in" ? res.ip : p.peer;
-        const data = edgeData(src, dst, direction, p);
-        const e = cy.getElementById(data.id);
-        if (e.nonempty()) e.data(data); else cy.add({ group: "edges", data });
-      }
-    });
-    if (!say) return res;
-    relayout();
-    hidingDue();
-    setStatus(expansionText(res), false, res.truncated);
-    return res;
+    host.data(inbound ? "expandedIn" : "expandedOut", true);
+    for (const p of res.peers) {
+      // The next hop follows on from when this one could be made.
+      addNode(p.peer, p.open_from || p.first_seen, { depth }, p.open_to || p.last_seen);
+      const [src, dst] = inbound ? [p.peer, res.ip] : [res.ip, p.peer];
+      mergeEdge(src, dst, res.direction, p, [res.start, res.end]);
+    }
   }
 
   function expansionText(res) {
@@ -667,23 +780,83 @@
       window.confirm(`Discard this map (${hosts} host${hosts === 1 ? "" : "s"}) and ${then}?`);
   }
 
+  // The map being made, until it takes the place of the one shown (D46): {queries, filters, again}.
+  // again(filters): start making it over with other filters.
+  let coming = null;
+  // The filters the analyst has asked for, shown yet or not.
+  const filtersAsked = () => (coming || { filters }).filters;
+
+  // The answers to a new map's queries, Map(query -> answer), asked for one after the other, with
+  // those logged meanwhile. A query the server refuses has the error for its answer; anything else
+  // that goes wrong ends it all, as does a newer map.
+  async function prepare(next, marked) {
+    if (coming) coming.controller.abort();
+    coming = next;
+    next.controller = new AbortController();
+    const as = { filters: next.filters, marks: marked };
+    const get = (path, fields) => (path === "/api/resolve"
+      ? getJSON(`${path}?${params(fields)}`, undefined, next.controller)
+      : ask(path, params(fields), null, next.controller, as));
+    const answers = new Map();
+    try {
+      for (let q; (q = next.queries.find((x) => !answers.has(x)));) {
+        answers.set(q, await answerTo(q, get).catch((err) => {
+          if (err.status === 400) return err;
+          throw err;
+        }));
+        if (coming !== next) throw new Error("No longer wanted");
+      }
+      return answers;
+    } catch (err) {
+      throw Object.assign(err, { late: coming !== next });
+    } finally {
+      if (coming === next) coming = null;
+    }
+  }
+
+  // Take the map shown away, for another one. What it was still waiting for is given up.
+  function clearMap() {
+    mapNumber += 1;
+    for (const c of forMap) c.abort();
+    if (coming) coming.controller.abort();
+    coming = null;
+    clearHighlight();
+    cy.elements().remove();
+    document.querySelectorAll("button.add-line").forEach((b) => b.remove());   // a line of the old map
+  }
+
+  // What the side panel tells of a map's own queries, for a map that has none of them.
+  function clearLists() {
+    shownRoutes = null;
+    for (const id of ["route-summary", "route-list", "contact-summary", "contact-list"]) $(id).replaceChildren();
+  }
+
   // Map: a fresh map, with the shared marks again (D19) and the filters still applied.
   async function start() {
     const ip = $("ip").value.trim();
     if (!ip) { setStatus("Enter an IP address", true); return; }
     if (!mayDiscard(`start a new one from ${ip}`)) return;
-    cy.elements().remove();
-    queries = [];
+    const q = Object.assign({ op: "root", ip, ts: $("ts").value.trim(), direction: $("direction").value }, settingsNow());
+    await startWith(q, filtersAsked()).catch(fail);
+  }
+
+  async function startWith(q, wanted) {
+    const next = { queries: [q], filters: wanted, again: (other) => startWith(q, other) };
+    sayAsking(q);
+    const res = (await prepare(next, null)).get(q);
+    if (res instanceof Error) throw res;
+    clearMap();
+    clearLists();
     if (localMap) leaveLocal();
-    const ts = $("ts").value.trim();
-    try {
-      const q = Object.assign({ op: "root", ip, ts, direction: $("direction").value }, settingsNow());
-      queries.push(q);
-      const res = await rootWith(q, true);
-      rememberInUrl(res.ip);
-      refreshPaths(true).catch(fail);
-      await loadFlagged();
-    } catch (err) { fail(err); }
+    queries = next.queries;
+    filters = wanted;
+    renderFilters();
+    draw(q, res);
+    relayout();
+    setStatus(expansionText(res), false, res.truncated);
+    rememberInUrl(res.ip);
+    refreshPaths(true).catch(fail);
+    await loadFlagged();
   }
 
   // The map's root and settings in the page's URL, so a reload or a shared link reopens it.
@@ -694,43 +867,25 @@
     keepWorking();                             // the working map is kept with the address it has now
   }
 
-  async function rootWith(q, say) {
-    // Normalise IP/anchor server-side; the root anchor is the IOC time used for pivots.
-    const params = withRange(new URLSearchParams({ ip: q.ip, direction: q.direction }));
-    if (q.ts) params.set("ts", q.ts);
-    const r = await getJSON(`/api/resolve?${params}`);
-    iocTime = r.anchor;
-    addNode(r.ip, r.anchor, { root: true, depth: 0 });
-    return expandWith(Object.assign({}, q, { op: "expand", ip: r.ip, anchor: r.anchor }), say);
-  }
-
-  // A connection of a map saved before filters (version 1), fetched again as it was drawn.
-  async function edgeWith(q) {
-    const r = await ask("/api/edge", withRange(new URLSearchParams({ src: q.source, dst: q.target,
-                                                                      from: q.from, to: q.to })));
-    if (!r.count) return;
-    for (const ip of [q.source, q.target]) addNode(ip, r.open_from || r.first_seen, {}, r.open_to || r.last_seen);
-    mergeEdge(q.source, q.target, q.direction, r);
-  }
-
-  // Re-run every query the map was built from with the filters (D17), then lay it out again.
-  // Marked hosts on the map stay, even with no flow left; with filters, other hosts left with
-  // no connection go.
-  async function requery() {
-    const log = queries.slice();
+  // Make the map again with the filters `wanted` (D17): ask its queries, and once every answer is
+  // there, draw them and lay it out. Until then the map and the filters stay as they are. Marked
+  // hosts on the map stay, even with no flow left; with filters, other hosts left with no
+  // connection go.
+  async function requery(wanted) {
+    if (coming && coming.again) return coming.again(wanted);
+    const plural = (n) => `${n} quer${n === 1 ? "y" : "ies"}`;
+    setStatus(`Re-running ${plural(queries.length)} with ${wanted.length} filter(s)…`);
+    const answers = await prepare({ queries, filters: wanted }, localMap && marks);
     const keep = cy.nodes().filter((n) => compromised.has(n.id())).map((n) => [n.id(), contacts(n)]);
     const places = new Map(cy.nodes().filter(isPlaced).map((n) => [n.id(), Object.assign({}, n.position())]));
     const pinned = new Set(cy.nodes().filter(isPinned).map((n) => n.id()));
-    cy.elements().remove();
-    setStatus(`Re-running ${log.length} quer${log.length === 1 ? "y" : "ies"} with ${filters.length} filter(s)…`);
-    let skipped = 0;
-    for (const q of log) {
-      try {
-        await run(q);
-      } catch (err) {
-        if (err.cancelled) throw err;
-        skipped += 1;
-      }
+    clearMap();
+    filters = wanted;
+    renderFilters();
+    const refused = [];
+    for (const q of queries) {
+      const r = answers.get(q);
+      if (r instanceof Error) refused.push(r.message); else draw(q, r);
     }
     for (const [ip, [first, last]] of keep) if (cy.getElementById(ip).empty()) addNode(ip, first || null, {}, last);
     if (filters.length) {
@@ -747,28 +902,10 @@
     refreshPaths(true).catch(fail);
     await loadFlagged();
     await refreshHiding();
-    setStatus(`Re-ran ${log.length - skipped} of ${log.length} quer${log.length === 1 ? "y" : "ies"} with ` +
+    setStatus(`Re-ran ${queries.length - refused.length} of ${plural(queries.length)} with ` +
               `${filters.length} filter(s): ${cy.nodes().length} host(s), ${cy.edges().length} connection(s)` +
-              (skipped ? `; ${skipped} found nothing that passes them` : ""));
-  }
-
-  // One logged query, run again (requery).
-  function run(q) {
-    switch (q.op) {
-      case "root": return rootWith(q, false);
-      case "expand": return expandWith(q, false);
-      case "threatline": return threatLineWith(q, false);
-      case "routes": return routesWith(q, false);
-      case "contacts": return contactsWith(q, false);
-      case "node": addNode(q.id, q.data.anchor || null, q.data); return null;   // a version 1 map's host
-      case "edge": return edgeWith(q);
-      case "remove": {
-        const n = cy.getElementById(q.ip);
-        if (n.nonempty() && !n.data("root")) n.remove();
-        return null;
-      }
-      default: return null;
-    }
+              (refused.length ? `. Left out: ${refused[0]}${refused.length > 1 ? `, and ${refused.length - 1} more` : ""}` : ""));
+    return null;
   }
 
   function showDetails(rows) {
@@ -1046,7 +1183,8 @@
   }
 
   // ---- the keyboard (D33): the selected host or connection's menu with the context-menu key or
-  // Shift+F10, and Enter on the map acts as a left click on it. Find host selects a host.
+  // Shift+F10. Enter on the map expands the selected host, as a double click does, and traces the
+  // selected connection. Find host selects a host.
   const typing = (t) => t && (t.closest("input, textarea, select") || t.isContentEditable);
   document.addEventListener("keydown", (e) => {
     if (!(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) || typing(e.target) || !menu.hidden) return;
@@ -1067,7 +1205,7 @@
     const chosen = cy.$(":selected").not(".mark-hidden").first();
     if (chosen.empty()) return;
     e.preventDefault();
-    chosen.emit("tap");
+    chosen.emit(chosen.isNode() ? "dbltap" : "tap");
   });
 
   function findHost() {
@@ -1109,13 +1247,13 @@
     return items;
   }
 
-  cy.on("tap", "node", (evt) => {
-    nodeDetails(evt.target);
-    expand(evt.target.id(), $("direction").value).catch((e) => fail(e));
-  });
+  // A click selects, a double click expands (owner, 2026-12-25). Neither a click on a connection
+  // nor what it lights up adds hosts (D46).
+  cy.on("tap", "node", (evt) => nodeDetails(evt.target));
+  cy.on("dbltap", "node", (evt) => { expand(evt.target.id(), $("direction").value).catch(fail); });
   cy.on("tap", "edge", (evt) => {
     edgeDetails(evt.target);
-    if (cfg.analysis) showThreatLine(evt.target).catch((e) => fail(e));
+    if (cfg.analysis) showThreatLine(evt.target).catch(fail);
   });
   cy.on("tap", (evt) => { if (evt.target === cy) { hideMenu(); clearHighlight(); } });
   // The map's own menu (right-click its background): lay it out again, or bring it back into
@@ -1151,8 +1289,8 @@
 
   function renderFilters() {
     keepWorking();
-    $("filter-list").replaceChildren(...filters.map((f, i) => el("li", {}, el("span", { textContent: f }),
-      button("×", () => removeFilter(i), { title: `Remove the filter ${f}` }))));
+    $("filter-list").replaceChildren(...filters.map((f) => el("li", {}, el("span", { textContent: f }),
+      button("×", () => removeFilter(f), { title: `Remove the filter ${f}` }))));
   }
 
   async function addFilter(text) {
@@ -1160,26 +1298,21 @@
       filterInput.classList.add("invalid");
       throw err;
     });
-    if (!filters.includes(r.filter)) {
-      if (filters.length >= maxFilters()) throw new Error(`At most ${maxFilters()} filters at once`);
-      filters.push(r.filter);
-      renderFilters();
-      await requery();
-    }
-    return r.filter;
+    const now = filtersAsked();
+    if (now.includes(r.filter)) return;
+    if (now.length >= maxFilters()) throw new Error(`At most ${maxFilters()} filters at once`);
+    await requery([...now, r.filter]);
   }
 
-  async function removeFilter(i) {
-    filters.splice(i, 1);
-    renderFilters();
-    await requery();
-  }
+  const removeFilter = (f) => requery(filtersAsked().filter((x) => x !== f)).catch(fail);
 
   filterInput.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     const text = filterInput.value;
     if (!text.trim()) return;
-    addFilter(text).then(() => clearForm(["filter"], [text.trim()])).catch(fail);
+    const added = () => clearForm(["filter"], [text.trim()]);
+    // Late: a map asked for since has it too.
+    addFilter(text).then(added).catch((err) => { if (err.late) added(); else fail(err); });
   });
   filterInput.addEventListener("input", () => filterInput.classList.remove("invalid"));
 
@@ -1187,9 +1320,11 @@
   $("apply-protocol").addEventListener("click", () => {
     const want = protocolSelect.value;
     if (!want) return;
-    protocolSelect.value = "";
-    refreshProtocols();
-    addFilter(protocolName(want)).catch(fail);
+    addFilter(protocolName(want)).then(() => {
+      if (protocolSelect.value !== want) return;
+      protocolSelect.value = "";
+      refreshProtocols();
+    }).catch(fail);
   });
 
   // ---- shared exclude list --------------------------------------------------
@@ -1249,53 +1384,54 @@
   });
 
   // ---- threat line through a clicked edge (PCAP/NetFlow cases) --------------
-  // Earlier hosts that could have led to the edge's source, and later hosts its target
-  // could have reached, following time order with at most `window` between hops.
+  // Earlier hosts that could have led to the edge's source, and later hosts its target could have
+  // reached, following time order with at most `window` between hops. A click lights up those on
+  // the map; the rest are counted, and added only when asked for (D46).
   async function showThreatLine(e) {
     const q = { op: "threatline", a: e.data("source"), b: e.data("target"), from: e.data("open_from"),
                 to: e.data("open_to"), window: $("window").value.trim() };
-    queries.push(q);
     const conn = flowsFor;                     // the connection's details, open since the click
-    const r = await threatLineWith(q, true);
-    if (r) {
-      shownLine = r;
-      showLineTimeline(r, conn);
-    }
-    return r;
+    setStatus(`Tracing the threat line through ${q.a} → ${q.b}…`);
+    const r = await answerTo(q, (path, fields) => askMap(path, params(fields), "threatline"));
+    if (!r.edges.length) { setStatus(`${q.a} → ${q.b} never got through: no threat line`); return; }
+    lightLine(q, r);
+    showLineTimeline(r, conn, q);
   }
 
-  async function threatLineWith(q, say) {
-    const { a, b } = q;
-    const params = withRange(new URLSearchParams({ a, b, from: q.from, to: q.to, window: q.window }));
-    if (say) setStatus(`Tracing the threat line through ${a} → ${b}…`);
-    const r = await ask("/api/threatline", params);
-    let line = cy.collection();
-    cy.batch(() => {
-      for (const n of r.nodes) line = line.union(addNode(n.id, n.time, {}));
-      for (const ed of r.edges) {
-        line = line.union(mergeEdge(ed.source, ed.target, ed.role === "up" ? "in" : "out", ed));
-      }
-    });
-    if (!say) return;
-    if (!r.edges.length) { setStatus(`${a} → ${b} never got through: no threat line`); return; }
+  // The hosts and connections of a threat line that aren't on the map.
+  function lineOffMap(r) {
+    const off = (id) => cy.getElementById(id).empty();
+    return { hosts: r.nodes.filter((n) => off(n.id)).length,
+             connections: r.edges.filter((ed) => off(`${ed.source}->${ed.target}`)).length };
+  }
+
+  function lightLine(q, r) {
+    const ROLES = { up: "up", down: "down", both: "up down", selected: "line-selected" };
+    const parts = [...r.nodes.map((n) => [n.id, n.role]),
+                   ...r.edges.map((ed) => [`${ed.source}->${ed.target}`, ed.role])]
+      .map(([id, role]) => [cy.getElementById(id), role]).filter(([x]) => x.nonempty());
+    focus(parts.reduce((all, [x]) => all.union(x), cy.collection()));
+    cy.batch(() => { for (const [x, role] of parts) if (ROLES[role]) x.addClass(ROLES[role]); });
+    shownLine = r;
+    const count = (role) => r.nodes.filter((n) => n.role === role || n.role === "both").length;
+    const off = lineOffMap(r).hosts;
+    setStatus(`Threat line through ${q.a} → ${q.b}: ${count("up")} earlier host(s) (violet), ` +
+              `${count("down")} later host(s) (teal)${off ? `, ${off} of them not on the map` : ""}; ` +
+              `≤ ${cfg.threat_hops} hops, ≤ ${q.window} at a host nobody marked. Click the background to clear.` +
+              (r.truncated ? " WARNING: stopped at the host limit; the line is incomplete." : ""), false, r.truncated);
+  }
+
+  function drawLine(r) {
+    for (const n of r.nodes) addNode(n.id, n.time, {});
+    for (const ed of r.edges) if (ed.count) mergeEdge(ed.source, ed.target, ed.role === "up" ? "in" : "out", ed);
+  }
+
+  // The rest of a threat line onto the map.
+  function addLine(q, r) {
+    queries.push(q);
+    draw(q, r);
     relayout();
-    focus(line);
-    const ROLES = { up: "up", down: "down", both: "up down" };
-    cy.batch(() => {
-      for (const n of r.nodes) if (ROLES[n.role]) cy.getElementById(n.id).addClass(ROLES[n.role]);
-      for (const ed of r.edges) {
-        cy.getElementById(`${ed.source}->${ed.target}`)
-          .addClass(ed.role === "selected" ? "line-selected" : ed.role);
-      }
-    });
-    const up = r.nodes.filter((n) => n.role === "up" || n.role === "both").length;
-    const down = r.nodes.filter((n) => n.role === "down" || n.role === "both").length;
-    let msg = `Threat line through ${a} → ${b}: ${up} earlier host(s) (violet), ` +
-              `${down} later host(s) (teal); ≤ ${cfg.threat_hops} hops, ≤ ${q.window} ` +
-              "at a host nobody marked. Click the background to clear.";
-    if (r.truncated) msg += " WARNING: stopped at the host limit; the line is incomplete.";
-    setStatus(msg, false, r.truncated);
-    return r;
+    lightLine(q, r);
   }
 
   // ---- marks (D15): hosts and flows marked compromised, shared or an opened map's own -----
@@ -1511,7 +1647,7 @@
   }
 
   // Whether the hiding is still being worked out (the map may yet be laid out again).
-  window.threatbridge.settling = () => hidingWaiting || hidingBusy > 0 || pathsBusy !== null;
+  window.threatbridge.settling = () => hidingWaiting || hidingBusy > 0 || pathsBusy !== null || coming !== null;
 
   cy.on("add remove", "edge", () => { if (cfg.suspects) hidingDue(); });
   cy.on("add", "edge", (evt) => { evt.target.toggleClass("marked", markedPairs.has(evt.target.id())); });
@@ -1634,7 +1770,6 @@
       }
       markEdges();
     });
-    if (paths.length) relayout();
   }
 
   // The accounts of each hop of a path (D28), "CORP\\alice → CORP\\admin", a hop whose account
@@ -1730,12 +1865,20 @@
   }
 
   // A threat line's timeline under its connection's details, folded.
-  function showLineTimeline(r, conn) {
+  function showLineTimeline(r, conn, q) {
     const section = $("line-timeline");
     if (!section || flowsFor !== conn) return;          // another element was clicked meanwhile
     const t = lineTimeline(r);
     section.replaceChildren(el("details", {}, el("summary", { textContent: `Threat line timeline (${t.rows.length})` }),
                                 ...timelineList(t)));
+    const off = lineOffMap(r), few = (n, what) => (n ? [`${n} ${what}${n === 1 ? "" : "s"}`] : []);
+    const rest = [...few(off.hosts, "host"), ...few(off.connections, "connection")].join(" and ");
+    if (!rest) return;
+    const add = button(`Add ${rest} to the map`, () => {
+      add.remove();
+      addLine(q, r);
+    }, { className: "add-line" });
+    section.prepend(add);
   }
 
   // "a → b → c", and below it the first and last hop's times; click to focus on the path.
@@ -1809,6 +1952,7 @@
     pathsMissing = null;
     const paths = r.pairs.flatMap((pair) => pair.paths);
     drawPaths(paths, "attack");
+    if (paths.length) relayout();
     const ul = $("path-list");
     ul.replaceChildren(...r.pairs.flatMap((pair) => {
       const head = el("li", { className: "pair" }, el("span", { textContent: `${pair.from} → ${pair.to}: ` +
@@ -1856,50 +2000,38 @@
     if (!src || !dst) { setStatus("Enter both hosts to find the paths between them", true); return; }
     const q = { op: "routes", src, dst, src_time: $("route-src-time").value.trim(),
                 dst_time: $("route-dst-time").value.trim(), window: $("window").value.trim() };
-    queries.push(q);
-    await routesWith(q, true);
-  }
-
-  let routesAsked = 0;
-  // Every path between two hosts, drawn and listed. With `say`, the paths are focused on and
-  // the status bar tells how many.
-  async function routesWith(q, say) {
-    const { src, dst } = q;
-    const params = withRange(new URLSearchParams({ src, dst, window: q.window }));
-    if (q.src_time) params.set("src_time", q.src_time);
-    if (q.dst_time) params.set("dst_time", q.dst_time);
-    if (say) setStatus(`Finding every path from ${src} to ${dst}…`);
-    const ul = $("route-list");
+    setStatus(`Finding every path from ${src} to ${dst}…`);
     shownRoutes = null;
     drawPaths([], "route");
-    ul.replaceChildren();
+    $("route-list").replaceChildren();
     $("route-summary").textContent = "";
-    const asked = ++routesAsked;
     let r;
     try {
-      r = await askLatest("routes", "/api/paths", params);
+      r = await logged(q, "routes");
     } catch (err) {
-      if (asked !== routesAsked) return;                // a newer search took its place
-      $("route-summary").textContent = `${src} to ${dst}: the search stopped early.`;
+      if (!err.late) $("route-summary").textContent = `${src} to ${dst}: the search stopped early.`;
       throw err;
     }
-    if (asked !== routesAsked) return;
-    drawPaths(r.paths, "route");
-    shownRoutes = r;
-    ul.replaceChildren(...r.paths.map((p) => pathItem(p, "Path")));
-    if (!r.paths.length) ul.append(hintItem("No time-consistent path."));
-    const summary = r.truncated
-      ? `First ${r.paths.length} paths from ${r.src} to ${r.dst}, shortest first. There are more: ` +
-        "narrow them with the Window, the time range or the exclude list."
-      : `${r.paths.length} path(s) from ${r.src} to ${r.dst}.`;
-    $("route-summary").textContent = summary;
-    if (!say) return;
+    draw(q, r);
+    relayout();
     if (r.paths.length) {
       const edges = cy.edges(".route");
       focus(edges.union(edges.connectedNodes()));
     }
-    setStatus(`${summary} At most ${cfg.threat_hops} hops, ${q.window} at a host nobody marked.` +
+    setStatus(`${$("route-summary").textContent} At most ${cfg.threat_hops} hops, ${q.window} at a host nobody marked.` +
               (r.paths.length ? " Click the background to clear." : ""), false, r.truncated);
+  }
+
+  // Every path between two hosts, drawn and listed.
+  function showRoutes(r) {
+    drawPaths(r.paths, "route");
+    shownRoutes = r;
+    $("route-list").replaceChildren(...r.paths.map((p) => pathItem(p, "Path")));
+    if (!r.paths.length) $("route-list").append(hintItem("No time-consistent path."));
+    $("route-summary").textContent = r.truncated
+      ? `First ${r.paths.length} paths from ${r.src} to ${r.dst}, shortest first. There are more: ` +
+        "narrow them with the Window, the time range or the exclude list."
+      : `${r.paths.length} path(s) from ${r.src} to ${r.dst}.`;
   }
 
   $("route-form").addEventListener("submit", (e) => {
@@ -1943,7 +2075,7 @@
 
   async function loadFlagged() {
     if (!cfg.flagged) return;
-    const r = await ask("/api/flagged", withRange(new URLSearchParams({ limit: cfg.limits.flagged })));
+    const r = await askMap("/api/flagged", params({ limit: cfg.limits.flagged }), "flagged");
     flagged = { beacons: new Map(), long: new Map() };
     for (const b of r.beacons) if (!flagged.beacons.has(`${b.src}->${b.dst}`)) flagged.beacons.set(`${b.src}->${b.dst}`, b);
     for (const p of r.long) flagged.long.set(`${p.src}->${p.dst}`, p);
@@ -1961,10 +2093,8 @@
 
   async function addFlaggedConnection(source, target, from, to) {
     const q = { op: "edge", source, target, direction: "out", from, to };
-    queries.push(q);
-    await edgeWith(q);
+    draw(q, await logged(q));
     relayout();
-    hidingDue();
     setStatus(`Added ${source} → ${target}`);
   }
 
@@ -1972,36 +2102,26 @@
   // network or a domain name. The first N (the toolbar's) go on the map; the rest are listed.
   async function findContacts(target) {
     const q = { op: "contacts", target, limit: settingsNow().limit };
-    queries.push(q);
-    return contactsWith(q, true);
-  }
-
-  async function contactsWith(q, say) {
-    if (say) setStatus(`Looking for inside hosts that talked to ${q.target}…`);
-    const params = withRange(new URLSearchParams({ target: q.target }));
-    if (q.limit) params.set("limit", q.limit);
-    const r = await ask("/api/contacts", params);
-    const hosts = new Map(r.hosts.map((h) => [h.ip, h]));
-    const drawn = new Set();
-    cy.batch(() => {
-      for (const e of r.connections) {
-        if (!e.count) continue;
-        const inside = hosts.has(e.source) ? e.source : e.target;
-        const outside = inside === e.source ? e.target : e.source;
-        for (const ip of [outside, inside]) addNode(ip, e.open_from || e.first_seen, {}, e.open_to || e.last_seen);
-        drawn.add(inside);
-        const data = edgeData(e.source, e.target, inside === e.source ? "out" : "in", e);
-        const shown = cy.getElementById(data.id);
-        if (shown.nonempty()) shown.data(data); else cy.add({ group: "edges", data });
-      }
-    });
-    if (!say) return r;
-    const rest = r.hosts.filter((h) => !drawn.has(h.ip));
+    setStatus(`Looking for inside hosts that talked to ${target}…`);
+    const r = await logged(q);
+    draw(q, r);
+    const onMap = new Set(r.connections.filter((e) => e.count).flatMap((e) => [e.source, e.target]));
+    const rest = r.hosts.filter((h) => !onMap.has(h.ip));
     renderContacts(r, rest);
     relayout();
-    hidingDue();
-    setStatus(contactsText(r, drawn.size, rest.length), false, r.truncated);
-    return r;
+    setStatus(contactsText(r, r.hosts.length - rest.length, rest.length), false, r.truncated);
+  }
+
+  function drawContacts(r) {
+    const hosts = new Set(r.hosts.map((h) => h.ip));
+    for (const e of r.connections) {
+      if (!e.count) continue;
+      const inside = hosts.has(e.source) ? e.source : e.target;
+      for (const ip of [inside === e.source ? e.target : e.source, inside]) {
+        addNode(ip, e.open_from || e.first_seen, {}, e.open_to || e.last_seen);
+      }
+      mergeEdge(e.source, e.target, inside === e.source ? "out" : "in", e, [r.start || "", r.end || "\uffff"]);
+    }
   }
 
   function contactsText(r, drawn, rest) {
@@ -2028,12 +2148,10 @@
     for (const peer of h.peers) {
       for (const [source, target, direction] of [[h.ip, peer, "out"], [peer, h.ip, "in"]]) {
         const q = { op: "edge", source, target, direction, from: h.first_seen, to: h.last_seen };
-        queries.push(q);
-        await edgeWith(q);
+        draw(q, await logged(q));
       }
     }
     relayout();
-    hidingDue();
     for (const li of $("contact-list").children) {
       if (li.firstChild.firstChild.textContent === h.ip) li.remove();
     }
@@ -2325,7 +2443,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
                                                    direction: e.data("direction"), count: e.data("full").count,
                                                    ports: e.data("full").ports, protocols: e.data("full").protocols,
                                                    classes: kept(e) },
-                                                 pick(e.data("full"), EDGE_FIELDS))),
+                                                 pick(e.data("full"), EDGE_FIELDS), e.data("full").whole ? {} : { partial: true })),
       view: { zoom: cy.zoom(), pan: cy.pan() },
       filters: filters.slice(),
       marks: { hosts: marks.hosts, flows: marks.flows },
@@ -2346,7 +2464,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   // marks, shown until shared (D19).
   async function openMap(doc, what, restoring) {
     if (!isMap(doc)) throw new Error(`${what} is not a ThreatBridge map`);
-    cy.elements().remove();
+    clearMap();
+    clearLists();
     const settings = doc.settings || {};
     for (const id of SETTINGS) if (isText(settings[id])) $(id).value = settings[id];
     iocTime = isText(doc.iocTime) ? doc.iocTime : null;
@@ -2421,7 +2540,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       ? [...new Set(e.protocols.filter((p) => isText(p) && p.length > 0 && p.length <= 40)
         .map((p) => PROTOCOL_ALIASES[p] || p))] : [];
     return mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out",
-                     Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols }));
+                     Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols }),
+                     e.partial === true ? null : ["", "\uffff"]);
   }
 
   // A saved view, if well formed; else the whole map.
