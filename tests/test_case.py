@@ -331,6 +331,27 @@ def test_neighbor_ties_are_ordered_by_address():
         assert [p["peer"] for p in res["peers"]] == sorted(p["peer"] for p in res["peers"])
 
 
+def test_which_clients_are_ordinary(tmp_path):
+    """D53: told of a host's clients with the most connections, by every port each used, not only those shown."""
+    def client(i, ports=(445,), n=8, size=1000, at=0):
+        return [replace(flow(f"10.0.1.{i}", H, ports[k % len(ports)], T + at + 10 * k), bytes=size) for k in range(n)]
+    usual = (53, 88, 135, 389, 445)
+    flows = [f for i in range(1, 31) for f in client(i, usual, 10)]
+    flows += client(41, (*usual, 3389), 12) + client(42, usual, 2) + client(43, usual, 10, 50_000) + client(44, (22,))
+    flows += [*client(45, usual, 10), *client(45, (3389,), 1, at=7200)]           # that one is not in the time searched
+    be = CaseBackend(Config(backend="case"), flows=flows)
+    ask = lambda way="in", order="top", n=100, **k: {p["peer"]: p for p in be.neighbors(H, way, utc(T), utc(T + 3600), n, order, [], **k)["peers"]}   # noqa: E731,E501
+    found = ask()
+    assert {ip for ip, p in found.items() if p["ordinary"] is not True} == {f"10.0.1.{i}" for i in (41, 42, 43, 44)}
+    assert found["10.0.1.41"]["ports"] == [53, 88, 135, 389, 445] and found["10.0.1.41"]["ordinary"] is False
+    # Asked for by another order, or the other way: nobody is.
+    assert {p["ordinary"] for o in ("bottom", "bytes") for p in ask(order=o).values()} == {None}
+    out = be.neighbors("10.0.1.1", "out", utc(T), utc(T + 3600), 5, "top", [])["peers"]
+    assert [p["ordinary"] for p in out] == [None]
+    r = case_client(tmp_path, flows).get("/api/neighbors", query_string={"ip": H, "ts": iso(T + 3000), "limit": 100}).json
+    assert {p["peer"]: p["ordinary"] for p in r["peers"]} == {ip: p["ordinary"] for ip, p in found.items()}
+
+
 def test_neighbors_by_volume(tmp_path):
     """D52: the one that read the most is first, however few its connections; those whose bytes the evidence
     doesn't give come last, and are counted."""
@@ -1016,6 +1037,9 @@ def test_inside_is_a_setting(tmp_path):
     c = contacts_client(tmp_path, internal_nets=["10.0.0.6/32", "8.8.8.0/24"])
     assert c.get("/api/config").get_json()["internal_nets"] == ["10.0.0.6", "8.8.8.0/24"]
     assert [h["ip"] for h in c.get(f"/api/contacts?target={OUT1}").get_json()["hosts"]] == ["8.8.8.8", "10.0.0.6"]
+    outside = {(way, p["peer"]): p["outside"] for way in ("in", "out")
+               for p in c.get(f"/api/neighbors?ip={OUT1}&direction={way}&time=before&window=30d").get_json()["peers"]}
+    assert outside == {("out", "10.0.0.5"): True, ("out", OUT2): True, ("in", "10.0.0.6"): False, ("in", "8.8.8.8"): False}
     with pytest.raises(ValidationError, match="TB_INTERNAL_NETS: not an IP network: 'lan'"):
         contacts_client(tmp_path, internal_nets=["lan"])
 

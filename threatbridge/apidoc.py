@@ -269,6 +269,11 @@ class Peer(Shape):
     bytes: Optional[int] = Field(description=BYTES)
     ports: Ports
     protocols: Protocols
+    ordinary: Optional[bool] = Field(description=(
+        "with direction in and order top, whether this client does what the host's other clients here do (D53), so that a map may "
+        "draw them as one: not if it has under a quarter of the usual (median) connections, over ten times the usual bytes, a port "
+        "or a protocol that fewer than a tenth of them used, or a flow with a known account; else null"))
+    outside: bool = Field(description="whether it is outside internal_nets")
 
 
 class Beacon(Shape):
@@ -343,7 +348,8 @@ class Neighbors(Shape):
         "start": "2024-04-30T13:00:00.000Z", "end": "2024-05-01T13:00:00.000Z",
         "peers": [{"peer": "10.0.0.5", "count": 1, "first_seen": "2024-05-01T12:10:00.000Z",
                    "last_seen": "2024-05-01T12:10:00.000Z", "open_from": "2024-05-01T12:10:00.000Z",
-                   "open_to": "2024-05-01T12:10:00.001Z", "bytes": 120, "ports": [445], "protocols": ["smb"]}],
+                   "open_to": "2024-05-01T12:10:00.001Z", "bytes": 120, "ports": [445], "protocols": ["smb"],
+                   "ordinary": True, "outside": False}],
         "distinct_peers": 2, "truncated": False, "unknown_bytes": None, "nothing": None})
     ip: str
     direction: Direction
@@ -903,6 +909,17 @@ class MapNode(Shape):
     depth: float = None
     expandedIn: bool = None
     expandedOut: bool = None
+    outside: bool = Field(None, description="whether it is outside internal_nets, as known when the map was saved")
+
+
+class MapGroup(Shape):
+    """A host's ordinary clients drawn as one (D53): those of the map's edges with client that lead to it, and that nothing
+    else is known of. The hosts and edges themselves are in nodes and edges, the hosts without a position."""
+    host: str = Field(description="the host they are clients of")
+    outside: bool = Field(description="whether these are the outside addresses, or the inside ones")
+    look: Literal["", "suspect", "suspect called-back"] = Field(description="how marks make their connections look")
+    position: Position = None
+    pinned: bool = Field(None, description="dragged by the analyst")
 
 
 class MapEdge(Shape):
@@ -921,6 +938,7 @@ class MapEdge(Shape):
     last_seen: str = None
     open_from: str = None
     open_to: str = None
+    client: bool = Field(None, description="whether the source is an ordinary client of the target (peers.ordinary)")
 
 
 class MapView(Shape):
@@ -935,6 +953,7 @@ class NodeData(Shape):
     depth: float = None
     expandedIn: bool = None
     expandedOut: bool = None
+    outside: bool = None
 
 
 class MapQuery(Shape):
@@ -977,6 +996,7 @@ class MapDocument(Shape):
     settings: dict[Setting, str] = Field(None, description="the toolbar and the paths form: each field's text, by its element id")
     nodes: list[MapNode]
     edges: list[MapEdge]
+    groups: list[MapGroup] = None
     view: MapView = None
     filters: list[str] = None
     marks: Marks = None

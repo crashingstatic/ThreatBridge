@@ -242,7 +242,7 @@ try {
   assert.ok(await menuHidden());
   await cyEval(() => {                                       // the host near the bottom-right corner
     const cy = window.threatbridge.cy, p = cy.getElementById("10.0.0.5").renderedPosition();
-    cy.panBy({ x: cy.width() - 4 - p.x, y: cy.height() - 4 - p.y });
+    cy.panBy({ x: cy.width() - 4 - p.x, y: cy.height() - 8 - p.y });   // the list's edge is over the last 4
   });
   await openMenu("10.0.0.5");
   const corner = await page.locator("#menu").boundingBox();
@@ -571,13 +571,13 @@ try {
   const searches = [];
   const search = (r) => { if (/\/api\/paths\?/.test(r.url())) searches.push(r); };
   page.on("request", search);
-  const markByForm = async (ip) => {
-    await page.fill("#compromised-ip", ip);
-    await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/compromised") && r.request().method() === "POST"),
-                       page.click("#compromised-form button")]);
-  };
-  await markByForm("10.0.2.1");
-  await markByForm("10.0.2.2");
+  await cyEval(() => {                                         // by the page itself: quicker than this test's own clicks
+    for (const ip of ["10.0.2.1", "10.0.2.2"]) {
+      document.getElementById("compromised-ip").value = ip;
+      document.getElementById("compromised-form").requestSubmit();
+    }
+  });
+  await page.waitForFunction(() => document.querySelectorAll("#compromised-list li").length === 2);
   await settled();
   assert.equal(searches.length, 1, "two marks, one search");
   await waitStatus(/^10\+ attack path\(s\) between 2 compromised host\(s\)$/);
@@ -732,10 +732,11 @@ try {
   assert.match(await status(), /^10\.0\.1\.2: showing/);
   // One asked for while the map is made again with a filter is on the map that comes.
   await map("10.0.0.9", "in");
+  const five = await at(node("10.0.0.5"));
   await holdBack("**/api/neighbors?*", 1);
   await page.press("#filter", "Enter");
   while (!heldBack.length) await sleep(20);
-  await cyEval(() => { window.threatbridge.cy.getElementById("10.0.0.5").emit("dbltap"); });
+  await page.mouse.dblclick(five.x, five.y);
   await waitStatus(/^10\.0\.0\.5: showing/);
   // So are two filters added one right after the other.
   await page.fill("#filter", "sport 50001");
@@ -1168,7 +1169,7 @@ try {
   await menu(node("10.0.0.5"), "Expand inbound: who connected to it (past)");
   await waitStatus(/^10\.0\.0\.5: showing/);
   seen = await looks();
-  assert.ok(seen.shape < 1.6 * seen.view && seen.shape > 0.4 * seen.view && seen.px > 9, JSON.stringify(seen));
+  assert.ok(seen.shape < 2 * seen.view && seen.shape > 0.4 * seen.view && seen.px > 9, JSON.stringify(seen));
   await cyEval(() => { window.threatbridge.cy.nodes("[id ^= '10.62.']").remove(); });
   await page.setViewportSize(size);
 

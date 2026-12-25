@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from evidence import ACK, SYN, tcp, write_pcap
-from threatbridge import sources
-from threatbridge.backends import CaseBackend
+from threatbridge import filters, sources
+from threatbridge.backends import CaseBackend, Scope
 from threatbridge.config import Config
 from threatbridge.model import Flow, SourceError
 from threatbridge.sources import logons
@@ -407,6 +407,34 @@ def test_a_logon_over_a_session_open_for_hours(tmp_path):
     page = backend.flows(WS, FS, datetime.fromtimestamp(T, timezone.utc), datetime.fromtimestamp(T + 9000, timezone.utc), 0, 10)
     assert [(f["sport"], [a["account"] for a in f["accounts"]]) for f in page["flows"]] == [
         (50000, ["CORP\\alice"]), (50001, [])]
+
+
+def test_a_client_with_an_account_is_not_ordinary(tmp_path):
+    """D53: one whose flows carry an account, in the time searched and passing the filters, stands on its own."""
+    flows = [Flow(f"10.0.1.{i}", FS, 50000 + i, 445, "tcp", T + i, T + i + 5, 2, 100, "x.pcap", "smb") for i in range(1, 25)]
+    flows += [Flow("10.0.1.3", FS, 60000, 445, "tcp", T + 9000, T + 9005, 2, 100, "x.pcap", "smb"),
+              Flow("10.0.1.4", FS, 60001, 445, "tcp", T + 30, T + 35, 2, 900, "x.pcap", "smb"),
+              Flow("10.0.1.5", DC, 60002, 445, "tcp", T + 30, T + 35, 2, 100, "x.pcap", "smb")]
+    d = tmp_path / "case"
+    d.mkdir()
+    write_flows = [json.dumps({"ts": f.start, "uid": f"C{i}", "id.orig_h": f.src, "id.orig_p": f.sport, "id.resp_h": f.dst,
+                               "id.resp_p": f.dport, "proto": "tcp", "service": "smb", "duration": 5, "orig_bytes": f.bytes, "resp_bytes": 0,
+                               "orig_pkts": 1, "resp_pkts": 1, "orig_ip_bytes": f.bytes, "resp_ip_bytes": 0, "conn_state": "SF"})
+                   for i, f in enumerate(flows)]
+    (d / "conn.log").write_text("\n".join(write_flows))
+    (d / "sec.jsonl").write_text("\n".join(json.dumps(e) for e in (
+        logon("FS01", T + 3, "alice", "10.0.1.2", port="50002"), logon("FS01", T + 9001, "bob", "10.0.1.3", port="60000"),
+        logon("FS01", T + 31, "carol", "10.0.1.4", port="60001"), logon("DC01", T + 31, "dave", "10.0.1.5", port="60002"))))
+    (tmp_path / "hosts").write_text(f"{FS} fs01\n{DC} dc01\n")
+    be = CaseBackend(Config(backend="case", case_paths=[str(d)], case_db=str(tmp_path / "case.db"), hosts_file=str(tmp_path / "hosts")))
+    assert be.summary()["logons"] == 4
+
+    def apart(until, **k):
+        r = be.neighbors(FS, "in", datetime.fromtimestamp(T, timezone.utc), datetime.fromtimestamp(T + until, timezone.utc), 50, "top", [], **k)
+        assert len(r["peers"]) == 24
+        return {p["peer"] for p in r["peers"] if not p["ordinary"]}
+    assert apart(3600) == {"10.0.1.2", "10.0.1.4"} and apart(10000) == {"10.0.1.2", "10.0.1.3", "10.0.1.4"}
+    assert apart(3600, scope=Scope(filters.parse("bytes < 500"))) == {"10.0.1.2"}
 
 
 def test_accounts_need_the_case_backend(tmp_path):

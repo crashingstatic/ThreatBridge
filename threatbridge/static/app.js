@@ -45,6 +45,8 @@
                                         "border-width": 2, "border-color": "#fff" } },
     { selector: "node[?expandedIn], node[?expandedOut]", style: { "border-width": 2, "border-color": COLORS.mark } },
     { selector: "node[?expandedIn][?expandedOut]", style: { "border-width": 3, "border-color": "#fff" } },
+    // A host's ordinary clients, drawn as one (D53).
+    { selector: "node[?clients]", style: { width: 34, height: 34, "border-width": 7, "border-style": "double", "border-color": COLORS.mark } },
     // A connection is as wide as its bytes are many, from 100 to 10 GB (D47).
     { selector: "edge", style: {
         width: "mapData(logBytes, 2, 10, 1, 8)", "curve-style": "bezier",
@@ -91,11 +93,14 @@
     // the border, which says whether the host was expanded.
     { selector: "node[?shared]", style: { "outline-width": 2, "outline-style": "dashed", "outline-color": COLORS.mark,
                                           "outline-offset": 2 } },
-    // Beacons and long connections (ATK-12): a marker halfway along.
+    // Beacons and long connections (ATK-12): a marker halfway along, the label level below it, clear of it
+    // whichever way the connection runs, and of names, which are below their hosts.
+    { selector: "edge[?long], edge[?beacon]", style: {
+        "text-rotation": "none", "text-margin-y": "mapData(logBytes, 2, 10, 10, 19)" } },
     { selector: "edge[?long]", style: { "mid-target-arrow-shape": "square", "mid-target-arrow-color": COLORS.mark } },
     { selector: "edge[?beacon]", style: { "mid-target-arrow-shape": "diamond", "mid-target-arrow-color": COLORS.mark } },
     // Hidden by the marks: restored when they change (D16). Hiding comes before any dimming.
-    { selector: ".mark-hidden", style: { display: "none" } },
+    { selector: ".mark-hidden, .grouped", style: { display: "none" } },
     { selector: ":selected", style: { "overlay-color": "#fff", "overlay-opacity": 0.15 } },
     // The connection of the row pointed at in the list under the map, and its hosts (D47).
     { selector: ".pointed", style: { opacity: 1, "overlay-color": "#fff", "overlay-opacity": 0.3, "z-index": 30 } },
@@ -103,6 +108,11 @@
   const cy = cytoscape({ container: $("cy"), wheelSensitivity: 0.3, maxZoom: 1.6, style: STYLE });
 
   window.threatbridge = { cy }; // handle for debugging / UI tests
+  // The map's hosts and connections, those in a group too (D53), but not the groups drawn for them.
+  const hosts = (more = "") => cy.nodes(`[!clients]${more}`), links = (more = "") => cy.edges(`[!clients]${more}`);
+  const linksOf = (n) => n.connectedEdges("[!clients]");
+  const isGroup = (x) => Boolean(x.data("clients"));
+  const OFF = ".mark-hidden, .grouped";          // not drawn
 
   // Protocols as the server names them (Zeek's service names), as the map shows them (D14).
   const PROTOCOL_ALIASES = { "ftp-data": "ftp", krb_tcp: "krb" };
@@ -328,7 +338,7 @@
   cy.on("dragfree", "node", (e) => { e.target.scratch("_pinned", true); });
   // Fit: the whole map in view, at the map's size now (Cytoscape notices a resized window only
   // a little later).
-  const fitView = () => { cy.resize(); measureLabels(); cy.fit(cy.elements().not(".mark-hidden"), 20); };
+  const fitView = () => { cy.resize(); measureLabels(); cy.fit(cy.elements().not(OFF), 20); };
   // Cytoscape measures a changed label when it next draws it. Asked before that how big the map is, it
   // goes by the old label, and then cuts the new one to that size: so measure those first.
   const relabelled = cy.collection();
@@ -343,7 +353,7 @@
   }
   const allInView = () => {
     measureLabels();
-    const box = cy.elements().not(".mark-hidden").boundingBox(), view = cy.extent();
+    const box = cy.elements().not(OFF).boundingBox(), view = cy.extent();
     return box.x1 >= view.x1 && box.x2 <= view.x2 && box.y1 >= view.y1 && box.y2 <= view.y2;
   };
   // Hosts that came to the map out of sight (D51): how many still are, with a button that brings them into view.
@@ -354,10 +364,11 @@
     const inView = (p) => p.x >= 0 && p.y >= 0 && p.x <= cy.width() && p.y <= cy.height();
     unseen = new Set([...unseen].filter((id) => {
       const n = cy.getElementById(id);
-      return n.nonempty() && !n.hasClass("mark-hidden") && !inView(n.renderedPosition());
+      return n.nonempty() && !n.is(OFF) && !inView(n.renderedPosition());
     }));
     $("unseen").hidden = !unseen.size;
-    $("unseen-count").textContent = `${unseen.size} host(s) outside the view`;
+    const many = [...unseen].reduce((sum, id) => sum + (cy.getElementById(id).data("clients") || [id]).length, 0);
+    $("unseen-count").textContent = `${many} host(s) outside the view`;
   }
   cy.on("viewport", () => tellUnseen());
   $("unseen-fit").addEventListener("click", () => { fitView(); $("cy").focus(); });      // the button goes
@@ -436,16 +447,16 @@
   // first contact, and those with most connections of their own are in the outermost, where they
   // have room. What the marks hide is left out (and keeps its place).
   function layoutRings() {
-    const shown = cy.elements().not(".mark-hidden"), nodes = shown.nodes();
+    const shown = cy.elements().not(OFF), nodes = shown.nodes();
     if (nodes.empty()) return;
     nodes.forEach((n) => { n.scratch("_placed", false); n.scratch("_pinned", false); });
-    const links = new Map(nodes.map((n) => [n.id(), n.neighborhood("node").and(nodes).length]));
-    const root = nodes.filter("[?root]").nonempty() ? nodes.filter("[?root]")[0] : nodes.max((n) => links.get(n.id())).ele;
+    const near = new Map(nodes.map((n) => [n.id(), n.neighborhood("node").and(nodes).length]));
+    const root = nodes.filter("[?root]").nonempty() ? nodes.filter("[?root]")[0] : nodes.max((n) => near.get(n.id())).ele;
     const place = (n, pos) => { n.position(pos); n.scratch("_placed", true); };
     place(root, { x: 0, y: 0 });
     const first = (n) => n.data("anchor") || "\uffff";
     const peers = root.neighborhood("node").and(nodes).filter((n) => n.id() !== root.id())
-      .sort((a, b) => links.get(a.id()) - links.get(b.id()) || first(a).localeCompare(first(b)) || a.id().localeCompare(b.id())).toArray();
+      .sort((a, b) => near.get(a.id()) - near.get(b.id()) || first(a).localeCompare(first(b)) || a.id().localeCompare(b.id())).toArray();
     // SPACING apart in a ring, or a little less where that saves a ring.
     const holds = (r, gap) => Math.max(1, Math.floor(ringLength(r) / gap));
     const rings = (gap) => { let n = 0; for (let left = peers.length; left > 0; n++) left -= holds(SPACING + n * RING_STEP, gap); return n; };
@@ -469,16 +480,16 @@
   // many connections the size of the rings they need. Hosts the analyst dragged stay put; the
   // others make room around them.
   function settle(rounds = 80) {
-    const nodes = cy.nodes().not(".mark-hidden");
+    const nodes = cy.nodes().not(OFF);
     if (nodes.length < 2) return;
     const at = new Map(nodes.map((n, i) => [n.id(), i]));
     const x = nodes.map((n) => n.position("x")), y = nodes.map((n) => n.position("y"));
     const fixed = nodes.map(isPinned);
-    const links = cy.edges().not(".mark-hidden").map((e) => [at.get(e.source().id()), at.get(e.target().id())])
+    const joined = cy.edges().not(OFF).map((e) => [at.get(e.source().id()), at.get(e.target().id())])
       .filter(([a, b]) => a !== undefined && b !== undefined && a !== b);
     const [sx, sy] = stretch(), linked = new Float64Array(x.length);
-    for (const [i, j] of links) { linked[i] += 1; linked[j] += 1; }
-    const reach = links.map(([i, j]) => SPACING * 1.5 * Math.max(1, Math.sqrt(Math.max(linked[i], linked[j]) / (Math.PI * sx * sy))));
+    for (const [i, j] of joined) { linked[i] += 1; linked[j] += 1; }
+    const reach = joined.map(([i, j]) => SPACING * 1.5 * Math.max(1, Math.sqrt(Math.max(linked[i], linked[j]) / (Math.PI * sx * sy))));
     const share = (i, j) => (fixed[i] ? 0 : fixed[j] ? 1 : 0.5);   // how much of a push i takes
     for (let r = 0; r < rounds; r++) {
       const dx = new Float64Array(x.length), dy = new Float64Array(x.length);
@@ -505,7 +516,7 @@
           }
         }
       });
-      for (const [k, [i, j]] of links.entries()) {
+      for (const [k, [i, j]] of joined.entries()) {
         const ux = x[j] - x[i], uy = y[j] - y[i], d = Math.hypot(ux / sx, uy / sy);
         if (d <= reach[k]) continue;
         const pull = (d - reach[k]) * 0.2 / d;
@@ -528,9 +539,11 @@
   // analyst's change did it (`theirs`, D51), nothing on the map moves, nor does the view.
   function relayout(theirs) {
     showStrip();
-    const fresh = cy.nodes().filter((n) => !isPlaced(n));
+    markFlags();
+    regroup();
+    const drawn = cy.nodes().not(OFF), fresh = drawn.filter((n) => !isPlaced(n));
     if (fresh.nonempty()) {
-      if (fresh.length === cy.nodes().length) {
+      if (fresh.length === drawn.length) {
         layoutRings();
       } else {
         placeNew(fresh);
@@ -538,9 +551,212 @@
         else { settle(); fitView(); }
       }
     }
-    markFlags();
     refreshMachines(theirs).catch(() => {});
     widen().catch(fail);
+  }
+
+  // ---- a host's ordinary clients drawn as one (D53): GROUP_LEAST or more that the server says do what the
+  // others do, on the map only for their connection to it, and nothing else about them known: not marked,
+  // on a path, a beacon, a long connection or expanded. Only hosts not on the map yet are grouped: one
+  // that is drawn stays, until the analyst asks for the group. The hosts and their connections are still
+  // there, not drawn (class "grouped"); a group is one more host and connection, with "clients" for data.
+  const GROUP_LEAST = 20;
+  const seats = new Map();       // group -> its place, {position, pinned}: for one that comes back
+  const groupId = (g) => ["group", g.host, g.outside ? "outside" : "", g.look].join("|");
+  const seatOf = (n) => (isPlaced(n) ? { position: Object.assign({}, n.position()), pinned: isPinned(n) } : null);
+  const groupText = (n) => n.data("label");
+
+  // The groups drawn and their places; one of them by its id; a saved map's, if well formed.
+  const groupSeats = () => new Map(cy.nodes("[?clients]").map((n) => [n.id(), seatOf(n)]));
+  const groupNamed = (id) => { const [, host, outside, look] = id.split("|"); return { host, outside: Boolean(outside), look }; };
+  function savedSeat(g) {
+    if (!g || !isText(g.host) || !["", "suspect", "suspect called-back"].includes(g.look)) return;
+    const { x, y } = g.position || {};
+    seats.set(groupId(g), Number.isFinite(x) && Number.isFinite(y) ? { position: { x, y }, pinned: g.pinned === true } : null);
+  }
+
+  // The group a connection's source belongs to, null if to none.
+  function groupOf(e) {
+    const n = e.source(), d = n.data();
+    if (!e.data("client") || e.data("beacon") || e.data("long") || e.is(".mark-hidden, .marked, .joining, .attack, .route") ||
+        isPlaced(n) || n.scratch("_apart") || d.root || d.compromised || d.expandedIn || d.expandedOut ||
+        linksOf(n).not(".mark-hidden").length !== 1) return null;
+    const look = ["suspect", "called-back"].filter((c) => e.hasClass(c)).join(" ");
+    return { host: e.target().id(), outside: Boolean(d.outside), look };
+  }
+
+  // Draw the groups there are now. Whether that adds something to what is drawn, or takes something away.
+  function regroup() {
+    const found = new Map(), inside = new Set();
+    for (const e of links("[?client]")) {
+      const g = groupOf(e), id = g && groupId(g);
+      if (!g) continue;
+      if (!found.has(id)) found.set(id, Object.assign(g, { edges: [] }));
+      found.get(id).edges.push(e);
+    }
+    for (const [id, g] of found) {
+      if (g.edges.length < (seats.has(id) || cy.getElementById(id).nonempty() ? 2 : GROUP_LEAST)) found.delete(id);
+      else for (const e of g.edges) inside.add(e.source().id());
+    }
+    let changed = false;
+    cy.batch(() => {
+      for (const n of hosts()) {
+        if (inside.has(n.id()) === n.hasClass("grouped")) continue;
+        n.union(linksOf(n)).toggleClass("grouped", inside.has(n.id()));
+        changed = true;
+      }
+      const gone = cy.nodes("[?clients]").filter((n) => !found.has(n.id()));
+      for (const n of gone) seats.set(n.id(), seatOf(n));
+      for (const [id, g] of found) {
+        const [node, edge] = groupData(id, g), old = cy.getElementById(id);
+        if (old.nonempty()) {
+          for (const [x, d] of [[old, node], [cy.getElementById(edge.id), edge]]) {
+            if (Object.keys(d).some((k) => JSON.stringify(d[k]) !== JSON.stringify(x.data(k)))) x.data(d);
+          }
+          continue;
+        }
+        // It comes where it was, or where these clients were when their connections looked otherwise.
+        const same = groupId(Object.assign({}, g, { look: "" }));
+        const before = seats.has(id) ? id : [...seats.keys()].reverse().find((x) => x.startsWith(same) && seats.get(x));
+        const n = cy.add({ group: "nodes", data: node }), seat = seats.get(before);
+        cy.add({ group: "edges", data: edge, classes: g.look });
+        if (seat) { n.position(seat.position); setPlaced(n); n.scratch("_pinned", seat.pinned); }
+        seats.delete(before);
+        changed = true;
+      }
+      gone.remove();
+    });
+    lightGroups();
+    return changed;
+  }
+
+  // What a group and its connection show: of all its hosts together.
+  function groupData(id, g) {
+    const each = g.edges.map((e) => e.data()), times = (k) => each.map((d) => d[k]).filter((t) => t).sort();
+    const volumes = each.map((d) => d.bytes).filter((v) => v != null), used = new Map();
+    for (const d of each) for (const port of d.ports) used.set(port, (used.get(port) || 0) + 1);
+    const all = { count: each.reduce((sum, d) => sum + d.count, 0), bytes: volumes.length ? volumes.reduce((a, b) => a + b) : null,
+                  ports: [...used].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 5).map(([port]) => port),
+                  protocols: [...new Set(each.flatMap((d) => d.protocols))].sort(),
+                  first_seen: times("first_seen")[0], last_seen: times("last_seen").pop(),
+                  open_from: times("open_from")[0], open_to: times("open_to").pop() };
+    const clients = g.edges.map((e) => e.source().id()).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+    const node = { id, clients, host: g.host, outside: g.outside, look: g.look, anchor: all.open_from || all.first_seen || null,
+                   label: `${clients.length} ${g.outside ? "outside " : ""}clients`,
+                   depth: Math.min(...g.edges.map((e) => e.source().data("depth") ?? 1e9)) };
+    return [node, Object.assign({ id: `${id}->${g.host}`, source: id, target: g.host, direction: "in", clients }, shown(all))];
+  }
+
+  // A group is lit up when one of its hosts is, and faded when they all are.
+  function lightGroups() {
+    for (const n of cy.nodes("[?clients]")) {
+      const members = cy.collection(n.data("clients").map((ip) => cy.getElementById(ip)[0]).filter((m) => m));
+      for (const [x, of] of [[n, members], [n.connectedEdges(), members.connectedEdges("[!clients]")]]) {
+        for (const c of ["up", "down", "line-selected"]) x.toggleClass(c, of.is(`.${c}`));
+        x.toggleClass("faded", of.not(".faded").empty());
+      }
+    }
+  }
+
+  // Whatever changed a host or a connection may take it out of its group: at once, moving nothing else.
+  let groupsWaiting = false;
+  cy.on("add remove data class", "node[!clients], edge[!clients]", () => {
+    if (groupsWaiting) return;
+    groupsWaiting = true;
+    queueMicrotask(() => { groupsWaiting = false; if (regroup()) relayout(true); });
+  });
+
+  // What stands for a host or a connection on the map: its group's, if it is in one.
+  const groupWith = (ip) => cy.nodes("[?clients]").filter((n) => n.data("clients").includes(ip));
+  const faceOf = (x) => (!x.hasClass("grouped") ? x : x.isNode() ? groupWith(x.id()) : groupWith(x.source().id()).connectedEdges());
+
+  // A host out of its group, chosen. The others stay where they are, and the whole map in view if it was.
+  function takeOut(ip) {
+    const n = cy.getElementById(ip);
+    if (n.empty()) return;
+    if (n.hasClass("grouped")) {
+      const whole = allInView();
+      n.scratch("_apart", true);
+      relayout(true);
+      if (whole && !allInView()) fitView();
+    }
+    chooseHost(n);
+  }
+
+  // Every host of a group on its own; and back again, those that would be in one.
+  function openGroup(n) {
+    const what = `${groupText(n)} of ${n.data("host")}`;
+    for (const ip of n.data("clients")) cy.getElementById(ip).scratch("_apart", true);
+    relayout();
+    seats.delete(n.id());
+    setStatus(`Showing each of the ${what}`);
+  }
+
+  // A host's clients that are drawn each on its own and could be in a group, by group; those the analyst dragged stay.
+  function groupable(host) {
+    const found = new Map();
+    for (const e of links("[?client]").filter((x) => x.target().id() === host && !isPinned(x.source()))) {
+      const n = e.source(), was = [n.scratch("_placed"), n.scratch("_apart")];
+      n.scratch("_placed", false); n.scratch("_apart", false);
+      const g = groupOf(e), id = g && groupId(g);
+      n.scratch("_placed", was[0]); n.scratch("_apart", was[1]);
+      if (g) found.set(id, [...(found.get(id) || []), n]);
+    }
+    for (const [id, all] of found) {
+      const apart = all.filter((n) => !n.hasClass("grouped"));
+      if (all.length < GROUP_LEAST || !apart.length) found.delete(id); else found.set(id, apart);
+    }
+    return [...found.values()].flat();
+  }
+
+  function gather(host) {
+    const apart = groupable(host);
+    for (const n of apart) { n.scratch("_placed", false); n.scratch("_apart", false); }
+    relayout();
+    settle();
+    fitView();
+    setStatus(`Grouped ${apart.length} clients of ${host}`);
+  }
+
+  // How many of a host's clients are drawn as one, for the status line; "" if none are.
+  function groupedText(ip) {
+    const many = cy.nodes("[?clients]").filter((n) => n.data("host") === ip).map((n) => n.data("clients").length);
+    return many.length ? `; ${many.reduce((a, b) => a + b)} ordinary clients drawn as ${many.length === 1 ? "one" : many.length}` : "";
+  }
+
+  function groupDetails(n) {
+    detailsFor = n.id();
+    const d = n.connectedEdges().data(), host = n.data("host");
+    showDetails([
+      ["Clients of", host], ["Hosts", n.data("clients").length], ...(n.data("outside") ? [["Outside addresses", "yes"]] : []),
+      ["First contact", d.open_from || d.first_seen], ["Last contact", d.open_to || d.last_seen], ["Connections", d.count],
+      ["Bytes", bytesText(d.bytes)], ["Top dst ports", d.ports.join(", ")], ["Protocols", d.protocols.map(protocolName).join(", ")]]);
+    $("detail-body").append(el("ul", { className: "entries clients" }, ...n.data("clients").map((ip) => {
+      const m = cy.getElementById(ip), e = cy.getElementById(`${ip}->${host}`), name = shortName(m);
+      return listEntry(ip, [name, `${e.data("count")} flow(s)`, volume(e.data("bytes"))].filter((t) => t).join(" · "), "Show", () => takeOut(ip));
+    })));
+  }
+
+  function groupMenu(n, x, y, fromKeyboard) {
+    groupDetails(n);
+    showMenu(x, y, [
+      { title: `${groupText(n)} of ${n.data("host")}` },
+      { label: "Show each host", action: () => openGroup(n) },
+      { label: "Remove from map", action: () => removeGroup(n) },
+    ], fromKeyboard);
+  }
+
+  function removeGroup(n) {
+    const clients = n.data("clients");
+    if (!window.confirm(`Remove these ${groupText(n)} of ${n.data("host")} from the map?`)) return;
+    for (const ip of clients) {
+      queries.push({ op: "remove", ip });
+      cy.getElementById(ip).remove();
+    }
+    regroup();
+    seats.delete(n.id());
+    settle();
+    fitView();
   }
 
   // Distance from point p to the segment a-b.
@@ -555,7 +771,7 @@
   // host's own connections; hosts connected to none, or to one with no free place around it, go
   // around the map. A place is free if no host is near it, and neither its connection to the
   // parent nor the parent's other connections pass near a host. Fit (settle, fitView) follows.
-  function placeNew(fresh, among = cy.nodes()) {
+  function placeNew(fresh, among = cy.nodes().not(OFF)) {
     if (fresh.empty()) return;
     const cell = (v) => Math.floor(v / PLACE_GAP);
     const grid = new Map();
@@ -680,7 +896,7 @@
 
   async function refreshMachines(theirs) {
     const asked = ++machinesAsked;
-    const found = await machinesOf(cy.nodes().map((n) => ({ ip: n.id(), time: n.data("anchor") || null })));
+    const found = await machinesOf(hosts().map((n) => ({ ip: n.id(), time: n.data("anchor") || null })));
     if (asked !== machinesAsked) return;          // the map changed meanwhile: a newer answer comes
     const whole = allInView();
     cy.batch(() => {
@@ -818,12 +1034,14 @@
 
   function clearHighlight() {
     cy.elements().removeClass("up down line-selected faded");
+    lightGroups();
     shownLine = null;
   }
 
   function focus(elements) {
     clearHighlight();
     cy.elements().not(elements).addClass("faded");
+    lightGroups();
   }
 
   // ---- the queries the map is built from: each is logged, to re-run with the filters -------
@@ -858,7 +1076,7 @@
       found.push(r);
     }
     relayout();
-    setStatus(expansionText(found), false, found.some((r) => r.truncated));
+    setStatus(expansionText(found) + groupedText(ip), false, found.some((r) => r.truncated));
   }
 
   function sayAsking(asked) {
@@ -924,7 +1142,7 @@
         case "edge":
           if (!r.count) break;
           for (const ip of [q.source, q.target]) addNode(ip, r.open_from || r.first_seen, {}, r.open_to || r.last_seen);
-          mergeEdge(q.source, q.target, q.direction, r, [q.from, q.to || q.from]);
+          mergeEdge(q.source, q.target, q.direction, r, [q.from, q.to || q.from]).data("client", false);   // asked for by itself
           break;
         case "node": addNode(q.id, q.data.anchor || null, q.data); break;    // a version 1 map's host
         case "remove": cy.getElementById(q.ip).not("[?root]").remove(); break;
@@ -942,9 +1160,11 @@
     host.data(inbound ? "expandedIn" : "expandedOut", true);
     for (const p of res.peers) {
       // The next hop follows on from when this one could be made.
-      addNode(p.peer, p.open_from || p.first_seen, { depth }, p.open_to || p.last_seen);
+      addNode(p.peer, p.open_from || p.first_seen, { depth, outside: p.outside }, p.open_to || p.last_seen);
       const [src, dst] = inbound ? [p.peer, res.ip] : [res.ip, p.peer];
-      mergeEdge(src, dst, res.direction, p, [res.start, res.end]);
+      const e = mergeEdge(src, dst, res.direction, p, [res.start, res.end]);
+      // An ordinary client (D53), unless something else was found of it before.
+      if (inbound && e.data("client") !== false) e.data("client", p.ordinary === true);
     }
   }
 
@@ -984,9 +1204,9 @@
   // Whether the map on screen may go: yes unless it was worked on beyond its first expansion
   // (or opened from a file or the saved maps) and the analyst says no (D32).
   function mayDiscard(then) {
-    const hosts = cy.nodes().length;
-    return !(hosts && (queries.some((q) => q.op !== "root") || localMap)) ||
-      window.confirm(`Discard this map (${hosts} host${hosts === 1 ? "" : "s"}) and ${then}?`);
+    const count = hosts().length;
+    return !(count && (queries.some((q) => q.op !== "root") || localMap)) ||
+      window.confirm(`Discard this map (${count} host${count === 1 ? "" : "s"}) and ${then}?`);
   }
 
   // The map being made, until it takes the place of the one shown (D46): {queries, filters, again}.
@@ -1036,6 +1256,7 @@
     coming = null;
     clearHighlight();
     cy.elements().remove();
+    seats.clear();
     detailsFor = flowsFor = lastFlows = null;
     $("detail-body").replaceChildren();            // of the old map
     madeFrom = cfg.evidence;
@@ -1074,7 +1295,7 @@
     renderFilters();
     asked.forEach((q, i) => draw(q, found[i]));
     relayout();
-    setStatus(expansionText(found), false, found.some((r) => r.truncated));
+    setStatus(expansionText(found) + groupedText(found[0].ip), false, found.some((r) => r.truncated));
     rememberInUrl(found[0].ip);
     refreshPaths(true).catch(fail);
     await loadFlagged();
@@ -1095,13 +1316,14 @@
   // connection go.
   async function requery(wanted) {
     if (coming && coming.again) return coming.again(wanted);
-    const plural = (n) => `${n} quer${n === 1 ? "y" : "ies"}`;
-    setStatus(`Re-running ${plural(queries.length)} with ${wanted.length} filter(s)…`);
+    const plural = (n) => `${n} quer${n === 1 ? "y" : "ies"}`, asked = queries.filter((q) => q.op !== "remove").length;
+    setStatus(`Re-running ${plural(asked)} with ${wanted.length} filter(s)…`);
     const answers = await prepare({ queries, filters: wanted }, localMap && marks);
-    const keep = cy.nodes().filter((n) => compromised.has(n.id())).map((n) => [n.id(), contacts(n)]);
-    const places = new Map(cy.nodes().filter(isPlaced).map((n) => [n.id(), Object.assign({}, n.position())]));
-    const pinned = new Set(cy.nodes().filter(isPinned).map((n) => n.id()));
+    const keep = hosts().filter((n) => compromised.has(n.id())).map((n) => [n.id(), contacts(n)]);
+    const places = new Map(hosts().filter(isPlaced).map((n) => [n.id(), Object.assign({}, n.position())]));
+    const pinned = new Set(hosts().filter(isPinned).map((n) => n.id())), groups = groupSeats();
     clearMap();
+    for (const [id, seat] of groups) seats.set(id, seat);
     filters = wanted;
     renderFilters();
     const refused = [];
@@ -1111,7 +1333,7 @@
     }
     for (const [ip, [first, last]] of keep) if (cy.getElementById(ip).empty()) addNode(ip, first || null, {}, last);
     if (filters.length) {
-      cy.nodes().filter((n) => n.degree() === 0 && !compromised.has(n.id()) && !n.data("root")).remove();
+      hosts().filter((n) => n.degree() === 0 && !compromised.has(n.id()) && !n.data("root")).remove();
     }
     for (const [ip, pos] of places) {                 // the hosts still on the map keep their places
       const n = cy.getElementById(ip);
@@ -1124,8 +1346,8 @@
     refreshPaths(true).catch(fail);
     await loadFlagged();
     await refreshHiding();
-    setStatus(`Re-ran ${queries.length - refused.length} of ${plural(queries.length)} with ` +
-              `${filters.length} filter(s): ${cy.nodes().length} host(s), ${cy.edges().length} connection(s)` +
+    setStatus(`Re-ran ${asked - refused.length} of ${plural(asked)} with ` +
+              `${filters.length} filter(s): ${hosts().length} host(s), ${links().length} connection(s)` +
               (refused.length ? `. Left out: ${refused[0]}${refused.length > 1 ? `, and ${refused.length - 1} more` : ""}` : ""));
     return null;
   }
@@ -1152,6 +1374,7 @@
   }
 
   function nodeDetails(n) {
+    if (isGroup(n)) { groupDetails(n); return; }
     detailsFor = n.id();
     const names = (n.data("names") || []).map((x) => `${x.name} (${x.source})`);
     const rows = [
@@ -1162,7 +1385,7 @@
       ["Hops from IOC", n.data("depth")],
       ["Inbound expanded", n.data("expandedIn") ? "yes" : "no"],
       ["Outbound expanded", n.data("expandedOut") ? "yes" : "no"],
-      ["Degree", n.degree()],
+      ["Degree", linksOf(n).length],
     ];
     if (hasLeases()) rows.push(["Machine", machineText(n.data("machine"))]);
     if (readAsUtc(n.data("machine"))) rows.push(["Lease times", "the DHCP server's local time, read as UTC"]);
@@ -1192,6 +1415,7 @@
     : bytes.toLocaleString("en-US") + (bytes < 1000 ? "" : ` (${volume(bytes)})`));
 
   function edgeDetails(e) {
+    if (isGroup(e)) { groupDetails(e.source()); return; }
     detailsFor = null;
     const rows = [
       ["Source", e.data("source")], ["Destination", e.data("target")],
@@ -1380,6 +1604,7 @@
   cy.on("cxttap", "edge", (evt) => connectionMenu(evt.target, evt.originalEvent.clientX, evt.originalEvent.clientY));
 
   function connectionMenu(e, x, y, fromKeyboard) {
+    if (isGroup(e)) { groupMenu(e.source(), x, y, fromKeyboard); return; }
     const [a, b, until] = [e.data("source"), e.data("target"), iocTime];
     edgeDetails(e);
     const items = [];
@@ -1409,6 +1634,7 @@
   cy.on("cxttap", "node", (evt) => hostMenu(evt.target, evt.originalEvent.clientX, evt.originalEvent.clientY));
 
   function hostMenu(n, x, y, fromKeyboard) {
+    if (isGroup(n)) { groupMenu(n, x, y, fromKeyboard); return; }
     nodeDetails(n);
     showMenu(x, y, [
       { title: `${n.id()} @ ${contactsShown(n).join(" → ") || "now"}` },
@@ -1424,6 +1650,7 @@
       ...(cfg.analysis ? [
         { label: "Find paths from this host…", action: () => routeEnd(n.id(), "src") },
         { label: "Find paths to this host…", action: () => routeEnd(n.id(), "dst") }] : []),
+      ...(groupable(n.id()).length ? [{ label: "Group its ordinary clients", action: () => gather(n.id()) }] : []),
       { label: "Remove from map", action: () => removeHost(n) },
       { label: "Add to shared exclude list", action: () => addExclude(n.id()) },
     ], fromKeyboard);
@@ -1443,7 +1670,7 @@
       connectionMenu(cy.getElementById(row.dataset.edge), at.left + 20, at.bottom, true);
       return;
     }
-    const chosen = cy.$(":selected").not(".mark-hidden").first();
+    const chosen = cy.$(":selected").not(OFF).first();
     const box = $("cy").getBoundingClientRect();
     if (chosen.empty()) {                      // nothing selected: the map's own menu, if it has the focus
       if (document.activeElement !== $("cy")) return;
@@ -1459,10 +1686,10 @@
   // The host nearest to what is selected, that way: at most as far to the side as along. With nothing
   // selected, the IOC host.
   function hostTowards([x, y]) {
-    const hosts = cy.nodes().not(".mark-hidden"), from = cy.$(":selected").not(".mark-hidden").first();
-    if (from.empty()) return hosts.filter("[?root]").nonempty() ? hosts.filter("[?root]").first() : hosts.first();
+    const drawn = cy.nodes().not(OFF), from = cy.$(":selected").not(OFF).first();
+    if (from.empty()) return drawn.filter("[?root]").nonempty() ? drawn.filter("[?root]").first() : drawn.first();
     const at = from.isNode() ? from.position() : from.midpoint(), off = (n) => [n.position("x") - at.x, n.position("y") - at.y];
-    const there = hosts.not(from).filter((n) => {
+    const there = drawn.not(from).filter((n) => {
       const [dx, dy] = off(n), along = dx * x + dy * y;
       return along > 0 && Math.abs(dx * y - dy * x) <= along;
     });
@@ -1496,23 +1723,23 @@
     }
     if (e.key === "Escape") { cy.$(":selected").unselect(); clearHighlight(); return; }
     if (e.key !== "Enter") return;
-    const chosen = cy.$(":selected").not(".mark-hidden").first();
+    const chosen = cy.$(":selected").not(OFF).first();
     if (chosen.empty()) return;
     e.preventDefault();
-    chosen.emit(chosen.isNode() ? "dbltap" : "tap");
+    if (chosen.isNode()) openUp(chosen); else chosen.emit("tap");
   });
 
   function findHost() {
     const text = $("find-host").value.trim();
     if (!text) return;
-    const shown = cy.nodes().not(".mark-hidden");
+    const shown = hosts().not(".mark-hidden");
     const want = text.toLowerCase(), named = (m) => (m.data("names") || []).map((x) => x.name.toLowerCase());
     const n = [(m) => m.id() === want, (m) => named(m).includes(want), (m) => m.id().startsWith(want),
                (m) => named(m).some((name) => name.startsWith(want))]
       .map((fits) => shown.filter(fits).first()).find((found) => found.nonempty()) || cy.collection();
     if (n.empty()) { setStatus(`${text} is not on the map`); return; }
+    takeOut(n.id());
     cy.center(n);
-    chooseHost(n);
     $("cy").focus();
     setStatus(`Selected ${n.id()}`);
   }
@@ -1522,8 +1749,8 @@
   // maps, the shared lists and saved maps keep the host.
   function removeHost(n) {
     if (n.data("root")) return;
-    const links = n.connectedEdges().length;
-    if (!window.confirm(`Remove ${n.id()}${links ? ` and its ${links} connection${links === 1 ? "" : "s"}` : ""} ` +
+    const count = linksOf(n).length;
+    if (!window.confirm(`Remove ${n.id()}${count ? ` and its ${count} connection${count === 1 ? "" : "s"}` : ""} ` +
                         "from the map?")) return;
     queries.push({ op: "remove", ip: n.id() });
     n.remove();
@@ -1545,10 +1772,22 @@
   // nor what it lights up adds hosts (D46).
   cy.on("tap", "node, edge", () => { $("panel").scrollTop = 0; });       // where the details are
   cy.on("tap", "node", (evt) => nodeDetails(evt.target));
-  cy.on("dbltap", "node", (evt) => { expand(evt.target.id(), $("direction").value).catch(fail); });
+  // A double click is two clicks on one host within DOUBLE_CLICK ms. Cytoscape's own pairs any two quick
+  // clicks, right ones too, wherever they were.
+  const DOUBLE_CLICK = 400;
+  let clicked = { on: null, at: 0 };
+  cy.on("tap cxttap", (evt) => {
+    if (!evt.originalEvent) return;
+    const at = evt.originalEvent.timeStamp, twice = evt.type === "tap" && evt.target === clicked.on && at - clicked.at <= DOUBLE_CLICK;
+    clicked = { on: twice || evt.type !== "tap" ? null : evt.target, at };
+    if (twice && evt.target !== cy && evt.target.isNode()) openUp(evt.target);
+  });
+  function openUp(n) {
+    if (isGroup(n)) openGroup(n); else expand(n.id(), $("direction").value).catch(fail);
+  }
   cy.on("tap", "edge", (evt) => {
     edgeDetails(evt.target);
-    if (cfg.analysis) showThreatLine(evt.target).catch(fail);
+    if (cfg.analysis && !isGroup(evt.target)) showThreatLine(evt.target).catch(fail);
   });
   cy.on("tap", (evt) => { if (evt.target === cy) { hideMenu(); clearHighlight(); } });
   // The map's own menu (right-click its background): lay it out again, or bring it back into
@@ -1601,7 +1840,7 @@
                   attack: "attack path", marked: "marked", joining: "suspect, on a path between compromised hosts" };
 
   function listRows() {
-    const rows = cy.edges().not(".mark-hidden").map((e) => {
+    const rows = links().not(".mark-hidden").map((e) => {
       const d = e.data(), ends = [e.source(), e.target()].map((n) => ({ ip: n.id(), name: shortName(n), outside: Boolean(n.data("outside")) }));
       return { id: e.id(), first: d.first_seen || d.open_from || "", ends, pair: ends.map((x) => x.name || x.ip).join(" "),
                port: [d.protocols.map(protocolName).join("/"), d.ports.join(",")].filter((t) => t).join(" "),
@@ -1621,12 +1860,12 @@
   function drawList() {
     clearTimeout(listTimer);
     listTimer = null;
-    const every = listRows(), host = list.host && cy.getElementById(list.host);
-    const mine = host ? every.filter((r) => r.ends.some((x) => x.ip === list.host)) : every;
+    const every = listRows(), host = list.host && cy.getElementById(list.host), group = host && host.data("clients");
+    const wanted = new Set(group || [list.host]), mine = host ? every.filter((r) => r.ends.some((x) => wanted.has(x.ip))) : every;
     const rows = list.all ? mine : mine.slice(0, LIST_SHOWN);
     const n = (v) => v.toLocaleString("en-US");
     tellSize(every.length);
-    $("strip-note").textContent = host ? `${shortName(host) || list.host}: ${n(mine.length)} of ${n(every.length)}` : n(every.length);
+    $("strip-note").textContent = host ? `${group ? groupText(host) : shortName(host) || list.host}: ${n(mine.length)} of ${n(every.length)}` : n(every.length);
     $("strip-every").hidden = !host;
     $("strip-more").hidden = rows.length === mine.length;
     $("strip-more").textContent = `Show all ${n(mine.length)}`;
@@ -1757,9 +1996,10 @@
     followTimer = true;
     queueMicrotask(() => {
       followTimer = false;
-      const node = cy.$("node:selected"), edge = cy.$("edge:selected"), was = list.host;
+      const edge = cy.$("edge:selected"), was = list.host;
+      const node = cy.$("node:selected").union(edge.filter(isGroup).sources()), group = cy.getElementById(list.host || "").data("clients") || [];
       if (node.nonempty()) list.host = node.length === 1 ? node.id() : null;
-      else if (edge.empty() || !edge.connectedNodes().some((n) => n.id() === list.host)) list.host = null;
+      else if (edge.empty() || !edge.connectedNodes().some((n) => n.id() === list.host || group.includes(n.id()))) list.host = null;
       if (list.host !== was) { list.all = false; drawList(); }
       showChosen(true);
       tellChosen();
@@ -1768,15 +2008,20 @@
 
   // What a screen reader is told (D33): the size of the map, and the host or connection selected.
   function tellSize(connections) {
-    const hosts = cy.nodes().not(".mark-hidden").length;
-    $("map-size").textContent = hosts ? `${hosts} host(s), ${connections} connection(s)` : "empty";
+    const count = hosts().not(".mark-hidden").length, grouped = hosts(".grouped").length;
+    $("map-size").textContent = count ? `${count} host(s), ${connections} connection(s)` +
+      (grouped ? `, ${grouped} of the hosts in ${cy.nodes("[?clients]").length} group(s)` : "") : "empty";
   }
   function tellChosen() {
     const chosen = cy.$(":selected").not(".mark-hidden"), d = chosen.length === 1 && chosen.data();
     let said = [];
-    if (d && chosen.isNode()) {
+    if (d && d.clients) {
+      const all = (chosen.isNode() ? chosen.connectedEdges() : chosen).data();
+      said = [`${groupText(chosen.isNode() ? chosen : chosen.source())} of ${all.target}`, all.ports.length && `port ${all.ports.join(", ")}`,
+              `${all.count} flow(s)`, volume(all.bytes)];
+    } else if (d && chosen.isNode()) {
       said = [d.id, ...(d.names || []).slice(0, 1).map((x) => x.name), d.root && "IOC host", d.outside && "outside address",
-              compromised.has(d.id) && "compromised", `${chosen.connectedEdges().not(".mark-hidden").length} connection(s)`];
+              compromised.has(d.id) && "compromised", `${linksOf(chosen).not(".mark-hidden").length} connection(s)`];
     } else if (d) {
       const look = Object.keys(LOOKS).find((c) => chosen.hasClass(c));
       said = [`${d.source} to ${d.target}`, d.protocols.map(protocolName).join(" and "), d.ports.length && `port ${d.ports.join(", ")}`,
@@ -1806,7 +2051,7 @@
 
   // A row pointed at, or with the focus, shows where its connection is.
   function pointAt(tr) {
-    const e = tr ? cy.getElementById(tr.dataset.edge) : cy.collection();
+    const e = tr ? faceOf(cy.getElementById(tr.dataset.edge)) : cy.collection();
     cy.batch(() => {
       cy.elements(".pointed").not(e.union(e.connectedNodes())).removeClass("pointed");
       e.union(e.connectedNodes()).addClass("pointed");
@@ -1819,8 +2064,8 @@
     if (e.empty()) return;
     cy.$(":selected").unselect();
     e.select();
-    const box = e.boundingBox({ includeLabels: false }), view = cy.extent();
-    if (box.x2 < view.x1 || box.x1 > view.x2 || box.y2 < view.y1 || box.y1 > view.y2) cy.center(e);
+    const face = faceOf(e), box = face.boundingBox({ includeLabels: false }), view = cy.extent();
+    if (box.x2 < view.x1 || box.x1 > view.x2 || box.y2 < view.y1 || box.y1 > view.y2) cy.center(face);
     e.emit("tap");
   }
 
@@ -2047,6 +2292,7 @@
       .map(([id, role]) => [cy.getElementById(id), role]).filter(([x]) => x.nonempty());
     focus(parts.reduce((all, [x]) => all.union(x), cy.collection()));
     cy.batch(() => { for (const [x, role] of parts) if (ROLES[role]) x.addClass(ROLES[role]); });
+    lightGroups();
     shownLine = r;
     const count = (role) => r.nodes.filter((n) => n.role === role || n.role === "both").length;
     const off = lineOffMap(r).hosts;
@@ -2101,7 +2347,7 @@
   }
 
   function markEdges() {
-    cy.edges().forEach((e) => { e.toggleClass("marked", markedPairs.has(e.id())); });
+    links().forEach((e) => { e.toggleClass("marked", markedPairs.has(e.id())); });
   }
 
   function setMarks(hosts, flows) {
@@ -2112,7 +2358,7 @@
     markedFlows = new Map(marks.flows.map((f) => [flowKey(f), f]));
     markedPairs = new Set(marks.flows.map((f) => `${f.src}->${f.dst}`));
     cy.batch(() => {
-      cy.nodes().forEach((n) => { n.data("compromised", compromised.has(n.id())); });
+      cy.nodes("[!clients]").forEach((n) => { n.data("compromised", compromised.has(n.id())); });
       markEdges();
     });
     renderCompromised(rows);
@@ -2125,7 +2371,7 @@
     if (detailsFor) refreshDetails(detailsFor);
     if (flowsFor && lastFlows) renderFlows(flowsFor, lastFlows);
     if (filters.length) {          // shown only for its mark, a host with no flow left goes (C2)
-      cy.nodes().filter((n) => before.has(n.id()) && !compromised.has(n.id()) && n.degree() === 0 &&
+      cy.nodes("[!clients]").filter((n) => before.has(n.id()) && !compromised.has(n.id()) && n.degree() === 0 &&
                                !n.data("root")).remove();
     }
     refreshPaths(quiet, false, theirs).catch(fail);   // in the background: the map stays usable meanwhile
@@ -2296,7 +2542,7 @@
   // Whether the hiding is still being worked out (the map may yet be laid out again).
   window.threatbridge.settling = () => hidingWaiting || hidingBusy > 0 || pathsBusy !== null || coming !== null;
 
-  cy.on("add remove", "edge", () => { if (cfg.suspects) hidingDue(); });
+  cy.on("add remove", "edge[!clients]", () => { if (cfg.suspects) hidingDue(); });
   cy.on("add", "edge", (evt) => { evt.target.toggleClass("marked", markedPairs.has(evt.target.id())); });
 
   let hiddenWith = null;         // the settings that what is hidden was worked out with
@@ -2304,9 +2550,9 @@
     if (!cfg.suspects) return;
     if (!theirs) hidingOurs = true;
     const asked = ++hidingAsked;
-    const edges = cy.edges();
+    const edges = links();
     giveUp("suspect"); giveUp("joining");
-    const marked = cy.nodes().filter((n) => compromised.has(n.id())).length;
+    const marked = hosts().filter((n) => compromised.has(n.id())).length;
     if (edges.empty() || !marked) { applyHiding(null); hiddenWith = null; applyJoining([]); return; }
     hidingBusy += 1;
     try {
@@ -2347,7 +2593,7 @@
 
   function applyJoining(connections) {
     const joining = new Set(connections.map((c) => `${c.source}->${c.target}`));
-    cy.batch(() => { for (const e of cy.edges()) e.toggleClass("joining", joining.has(e.id())); });
+    cy.batch(() => { for (const e of links()) e.toggleClass("joining", joining.has(e.id())); });
   }
 
   // The toolbar's Window and time range, as a query sends them.
@@ -2362,17 +2608,17 @@
   // left with no connection in a part of the map the marks affect goes too, unless marked.
   function applyHiding(entries) {
     const hiddenNow = () => cy.elements(".mark-hidden").map((x) => x.id()).sort().join(" ");
-    const before = hiddenNow(), hosts = cy.nodes(".mark-hidden"), follow = hidingOurs && allInView();
+    const before = hiddenNow(), were = cy.nodes(".mark-hidden"), follow = hidingOurs && allInView();
     cy.batch(() => {
-      cy.elements().removeClass("mark-hidden suspect called-back");
-      for (const e of cy.edges()) if (e.data("kept")) { e.removeData("kept"); e.data(shown(e.data("full"))); }
+      cy.elements("[!clients]").removeClass("mark-hidden suspect called-back");
+      for (const e of links()) if (e.data("kept")) { e.removeData("kept"); e.data(shown(e.data("full"))); }
       if (entries) hideStranded(hideEdges(entries));
     });
     const hidden = cy.edges(".mark-hidden").length;
     $("hidden-note").textContent = hidden ? `${hidden} connection(s) hidden by marks` : "";
     if (hiddenNow() !== before) {
       relayout(!hidingOurs);
-      if (follow) fitView(); else tellUnseen(hosts.not(".mark-hidden"));
+      if (follow) fitView(); else tellUnseen(were.not(OFF));
     }
     hidingOurs = false;
     refreshProtocols();
@@ -2393,7 +2639,7 @@
   }
 
   function hideStranded(affected) {
-    for (const n of cy.nodes()) {
+    for (const n of hosts()) {
       if (affected.has(n.id()) && !compromised.has(n.id()) && !n.data("root") &&
           n.connectedEdges().not(".mark-hidden").empty()) n.addClass("mark-hidden");
     }
@@ -2767,7 +3013,7 @@
   }
 
   function markFlags() {
-    cy.batch(() => cy.edges().forEach((e) => {
+    cy.batch(() => links().forEach((e) => {
       e.data("beacon", flagged.beacons.has(e.id()));
       e.data("long", flagged.long.has(e.id()));
     }));
@@ -2865,7 +3111,7 @@
     .replace(/[^\w.-]+/g, "_");
 
   async function exportCsv() {
-    const r = await ask("/api/export", windowParams(), { edges: drawn(cy.edges()) });
+    const r = await ask("/api/export", windowParams(), { edges: drawn(links()) });
     const name = fileStem();
     saveFile(new Blob([csv(["ip", "time", "since", "note", "marked", "count"], r.hosts)], { type: "text/csv" }),
              `threatbridge-${name}-hosts.csv`);
@@ -2926,7 +3172,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   // for it, a host's or a connection's [data, classes]. A path's or a threat line's colour covers the marks'.
   const COVERED = ".attack, .route, .up, .down, .line-selected";
   const LEGEND = {
-    root: ["node[?root]", "node", { root: true }], outside: ["node[?outside][!root][!compromised]", "node", { outside: true }],
+    root: ["node[?root]", "node", { root: true }], clients: ["node[?clients]", "node", { clients: [""] }], outside: ["node[?outside][!root][!compromised]", "node", { outside: true }],
     compromised: ["node[?compromised]", "node", { compromised: true }], shared: ["node[?shared]", "node", { shared: true }],
     wider: ["edge", "edge", { logBytes: 9 }], "marked-line": ["edge.marked", "edge", {}, "marked"],
     "joining-line": ["edge.joining", "edge", {}, "joining suspect"], "suspect-line": ["edge.suspect", "edge", {}, "suspect"],
@@ -2936,7 +3182,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   };
 
   // What on the map an entry explains.
-  const explained = (kind) => cy.elements(LEGEND[kind][0]).not(".mark-hidden").not(kind.endsWith("-line") ? COVERED : null);
+  const explained = (kind) => cy.elements(LEGEND[kind][0]).not(OFF).not(kind.endsWith("-line") ? COVERED : null);
 
   // The page's legend has what is on the map, once it stops changing.
   let legendTimer = null;
@@ -2973,6 +3219,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     document.body.append(container);
     const key = cytoscape({ container, elements, layout: { name: "preset" }, style: [...STYLE,
       { selector: "node[?root]", style: { width: 22, height: 22 } },
+      { selector: "node[?clients]", style: { width: 20, height: 20, "border-width": 5 } },
       { selector: ".end, .text", style: { "background-opacity": 0, width: 1, height: 1 } },
       { selector: ".text", style: { "text-halign": "right", "text-valign": "center", "text-margin-y": 0 } }] });
     const picture = key.png({ full: true, scale: 2, output: "blob" });
@@ -3058,13 +3305,15 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
         ...(shownLine.truncated ? [{ text: "Stopped at the host limit: the line is incomplete." }] : []), ...made(shownLine.made_with)] });
     }
 
-    const shown = cy.elements().not(".mark-hidden"), hidden = cy.edges(".mark-hidden").length, drawnCut = queries.flatMap((q) => {
+    const shown = hosts().union(links()).not(".mark-hidden"), hidden = cy.edges(".mark-hidden").length, drawnCut = queries.flatMap((q) => {
       const r = answered.get(q);
       return r && r.peers && r.distinct_peers > r.peers.length ? [`${queryRow(q)[0]}: ${queryRow(q)[3]}.`] : [];
     });
     const root = cy.nodes("[?root]").map((n) => n.id())[0];
     sections.push({ title: "Map", parts: [{ image },
       { text: `${shown.nodes().length} host(s), ${shown.edges().length} connection(s).${root ? ` IOC host ${host(root)}${iocTime ? `, ${iocTime}` : ""}.` : ""}` },
+      ...cy.nodes("[?clients]").map((n) => ({ text: `Drawn as one: ${groupText(n)} of ${host(n.data("host"))}` +
+        `, which did what most of its clients did.` })),
       ...(ofOther() ? [{ text: "This map was made from other evidence than this report's." }] : []),
       ...(hidden ? [{ text: `${hidden} connection(s) hidden: on no line in time to or from a marked host. ${withText(hiddenWith, excludes)}` }] : []),
       ...drawnCut.map((text) => ({ text }))] });
@@ -3097,12 +3346,19 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       : none];
     if (exported.truncated) flowParts.push({ text: `The first ${exported.flows.length} only.` });
     appendix.push({ title: "Marked and suspect flows", parts: [...flowParts, ...made(exported.made_with)] });
+    const grouped = cy.nodes("[?clients]").nonempty();
     appendix.push({ title: "Hosts on the map", parts: shown.nodes().empty() ? [none] : [table(
-      ["Host", "Names", "Outside", "First contact", ...(hasLeases() ? ["Machine"] : [])],
+      ["Host", "Names", "Outside", "First contact", ...(hasLeases() ? ["Machine"] : []), ...(grouped ? ["Drawn as one with"] : [])],
       shown.nodes().sort((a, b) => a.id().localeCompare(b.id(), "en", { numeric: true })).map((n) => [
         n.id(), dash((n.data("names") || []).map((x) => `${x.name} (${x.source})`).join(", ")), n.data("outside") ? "yes" : "no",
-        dash(n.data("anchor")), ...(hasLeases() ? [machineText(n.data("machine"))] : [])]))] });
-    const asked = queries.map(queryRow).filter((row) => row);
+        dash(n.data("anchor")), ...(hasLeases() ? [machineText(n.data("machine"))] : []),
+        ...(grouped ? [n.hasClass("grouped") ? `clients of ${groupWith(n.id()).data("host")}` : "—"] : [])]))] });
+    const asked = [];
+    for (const [i, q] of queries.entries()) {
+      const row = queryRow(q);
+      if (row && q.op === "remove" && i && queries[i - 1].op === "remove") asked[asked.length - 1][0] = asked[asked.length - 1][0].replace(" removed", `, ${q.ip} removed`);
+      else if (row) asked.push(row);
+    }
     appendix.push({ title: "Queries the map was built from", parts: asked.length
       ? [table(["Query", "Window", "Time searched", "Found"], asked.map((row) => row.map(dash)))] : [none] });
     if (evidence) {
@@ -3212,9 +3468,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       // The flows of what is shown: with the settings that was worked out with, if the toolbar's changed since.
       const as = new URLSearchParams(hiddenWith ? Object.entries(hiddenWith).filter(([k, v]) => v && ["window", "range_from", "range_to"].includes(k))
         : windowParams());
-      const exported = await ask("/api/export", as, { edges: drawn(cy.edges()) });
+      const exported = await ask("/api/export", as, { edges: drawn(links()) });
       const { entries: excludes } = await getJSON("/api/excludes");
-      const names = new Map(cy.nodes().map((n) => [n.id(), shortName(n)]));
+      const names = new Map(hosts().map((n) => [n.id(), shortName(n)]));
       const elsewhere = exported.hosts.filter((h) => !names.has(h.ip)).map((h) => ({ ip: h.ip, time: h.time }));     // marked, not on the map
       if (elsewhere.length) for (const h of await machinesOf(elsewhere)) names.set(h.ip, shorten(h));
       const stem = fileStem();
@@ -3242,7 +3498,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   // highlights, the view and the toolbar, and the filters, the marks and the queries the map
   // was built from (D19). Opening one takes only the fields below from it; version 1 too.
   const MAP_VERSION = 2;
-  const NODE_FIELDS = ["anchor", "last", "root", "depth", "expandedIn", "expandedOut"];
+  const NODE_FIELDS = ["anchor", "last", "root", "depth", "expandedIn", "expandedOut", "outside"];
   const EDGE_FIELDS = ["first_seen", "last_seen", "open_from", "open_to", "bytes"];
   const HIGHLIGHTS = ["up", "down", "line-selected", "faded", "attack", "attack-back", "route", "route-back"];
   const SETTINGS = ["ip", "ts", "direction", "window", "range-from", "range-to", "order", "limit",
@@ -3259,19 +3515,22 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     return out;
   }
 
-  const kept = (x) => x.classes().filter((c) => c !== "pointed");
+  const kept = (x) => x.classes().filter((c) => c !== "pointed" && c !== "grouped");
 
   function mapDocument() {
     return {
       version: MAP_VERSION, iocTime,
       settings: Object.fromEntries(SETTINGS.map((id) => [id, $(id).value])),
-      nodes: cy.nodes().map((n) => Object.assign({ id: n.id(), position: n.position(), classes: kept(n) },
-                                                 pick(n.data(), NODE_FIELDS), isPinned(n) ? { pinned: true } : {})),
-      edges: cy.edges().map((e) => Object.assign({ source: e.data("source"), target: e.data("target"),
+      // A host in a group has no place of its own.
+      nodes: hosts().map((n) => Object.assign({ id: n.id(), classes: kept(n) }, isPlaced(n) ? { position: n.position() } : {},
+                                              pick(n.data(), NODE_FIELDS), isPinned(n) ? { pinned: true } : {})),
+      groups: [...groupSeats()].map(([id, seat]) => Object.assign(groupNamed(id), seat)),
+      edges: links().map((e) => Object.assign({ source: e.data("source"), target: e.data("target"),
                                                    direction: e.data("direction"), count: e.data("full").count,
                                                    ports: e.data("full").ports, protocols: e.data("full").protocols,
                                                    classes: kept(e) },
-                                                 pick(e.data("full"), EDGE_FIELDS), e.data("full").whole ? {} : { partial: true })),
+                                                 pick(e.data("full"), EDGE_FIELDS), pick(e.data(), ["client"]),
+                                                 e.data("full").whole ? {} : { partial: true })),
       view: { zoom: cy.zoom(), pan: cy.pan() },
       filters: filters.slice(),
       marks: { hosts: marks.hosts, flows: marks.flows },
@@ -3308,7 +3567,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       showLocal();
       setMarks(...savedMarks(doc));
     }
-    placeNew(cy.nodes().filter((n) => !isPlaced(n)));   // hosts saved without a place
+    for (const g of Array.isArray(doc.groups) ? doc.groups : []) savedSeat(g);
+    regroup();
+    placeNew(cy.nodes().not(OFF).filter((n) => !isPlaced(n)));   // hosts saved without a place
     showStrip();
     restoreView(doc.view || {});
     refreshMachines().catch(() => {});
@@ -3317,8 +3578,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     refreshPaths(true).catch(fail);
     await refreshHiding();
     await loadFlagged();
-    setStatus(`${restoring ? "Restored the map" : `Opened ${what}`}: ${cy.nodes().length} host(s), ` +
-              `${cy.edges().length} connection(s)${ofOther() ? ", from other evidence" : ""}`);
+    setStatus(`${restoring ? "Restored the map" : `Opened ${what}`}: ${hosts().length} host(s), ` +
+              `${links().length} connection(s)${ofOther() ? ", from other evidence" : ""}`);
   }
 
   // Whether the map was made from other evidence than the server has now (D50); not known of a map
@@ -3388,9 +3649,11 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const protocols = Array.isArray(e.protocols)
       ? [...new Set(e.protocols.filter((p) => isText(p) && p.length > 0 && p.length <= 40)
         .map((p) => PROTOCOL_ALIASES[p] || p))] : [];
-    return mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out",
-                     Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols }),
-                     e.partial === true ? null : ["", "\uffff"]);
+    const edge = mergeEdge(e.source, e.target, e.direction === "in" ? "in" : "out",
+                           Object.assign(pick(e, EDGE_FIELDS), { count: Number.isFinite(e.count) ? e.count : 0, ports, protocols }),
+                           e.partial === true ? null : ["", "\uffff"]);
+    if (typeof e.client === "boolean") edge.data("client", e.client);
+    return edge;
   }
 
   // A saved view, if well formed; else the whole map.
@@ -3409,8 +3672,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       return doc.queries.filter((q) => q && typeof q === "object" && isText(q.op) && (q.op !== "node" || isText(q.id)))
         .map((q) => Object.assign(pick(q, QUERY_FIELDS), q.op === "node" ? { data: pick(q.data || {}, NODE_FIELDS) } : {}));
     }
-    return [...cy.nodes().map((n) => ({ op: "node", id: n.id(), data: pick(n.data(), NODE_FIELDS) })),
-            ...cy.edges().map((e) => ({ op: "edge", source: e.data("source"), target: e.data("target"),
+    return [...hosts().map((n) => ({ op: "node", id: n.id(), data: pick(n.data(), NODE_FIELDS) })),
+            ...links().map((e) => ({ op: "edge", source: e.data("source"), target: e.data("target"),
                                         direction: e.data("direction"), from: e.data("open_from"), to: e.data("open_to") }))
               .filter((q) => q.from)];
   }

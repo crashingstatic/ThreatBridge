@@ -45,8 +45,8 @@ from .graph import build_graph, count_open, first_open, last_open
 from .model import STATES, Stopped
 from .progress import Progress, _duration, counted
 from .names import HostNames
-from .query import (ACTIVITY_PAIRS, Clause, ValidationError, by_volume, bytes_each_way, es_activity_body, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
-                    es_nothing_body, es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
+from .query import (ACTIVITY_PAIRS, PORTS_SHOWN, Clause, ValidationError, by_volume, bytes_each_way, es_activity_body, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
+                    es_nothing_body, es_scan_body, es_top_body, fmt_time, ordinary, parse_time, parse_window, soc_pcap_url)
 from .sources import clocks, dhcp, logons, netflow
 from .sources.unread import named
 from .store import FlowStore, NotAStore
@@ -203,8 +203,10 @@ class ElasticBackend:
         clause = es_scope(self.cfg, scope)
         if order == "top":
             aggs = self._search(es_top_body(self.cfg, ip, direction, start, end, limit, exclude, clause))
-            peers = [self._bucket(b) for b in aggs.get("peers", {}).get("buckets", [])]
-            return {"peers": peers, "distinct_peers": aggs.get("distinct", {}).get("value"),
+            buckets = aggs.get("peers", {}).get("buckets", [])
+            peers = [self._bucket(b) for b in buckets]
+            used = {p["peer"]: [*self._ports(b), *p["protocols"]] for p, b in zip(peers, buckets)}
+            return {"peers": _judged(peers, used, direction, order), "distinct_peers": aggs.get("distinct", {}).get("value"),
                     "truncated": False}
         return self._scanned(ip, direction, start, end, limit, order, exclude, clause)
 
@@ -233,7 +235,7 @@ class ElasticBackend:
             aggs = self._search(es_details_body(self.cfg, ip, direction, start, end, chosen, exclude, clause))
             peers = [self._bucket(b) for b in aggs.get("peers", {}).get("buckets", [])]
             peers.sort(key=lambda p: place(p["peer"], p["count"], p["bytes"]))
-        return {"peers": peers, "distinct_peers": len(counts), "truncated": truncated,
+        return {"peers": _judged(peers, {}, direction, order), "distinct_peers": len(counts), "truncated": truncated,
                 **({"unknown_bytes": sum(c[2] is None for c in counts)} if volumes else {})}
 
     def nothing(self, ip, direction, start, end, exclude, scope=None):
@@ -262,6 +264,10 @@ class ElasticBackend:
         """The sum of the byte fields; None when no record has any (a sum of nothing is 0)."""
         return int(sum(b.get(f"bytes{i}", {}).get("value") or 0 for i in range(len(self.cfg.f_bytes)))) or None
 
+    @staticmethod
+    def _ports(b):
+        return [p["key"] for p in b.get("ports", {}).get("buckets", [])]
+
     def _bucket(self, b):
         return {
             "peer": b["key"],
@@ -269,7 +275,7 @@ class ElasticBackend:
             "first_seen": self._agg_time(b.get("first_seen", {})),
             "last_seen": self._agg_time(b.get("last_seen", {})),
             "bytes": self._agg_bytes(b),
-            "ports": [p["key"] for p in b.get("ports", {}).get("buckets", [])],
+            "ports": self._ports(b)[:PORTS_SHOWN],
             "protocols": (_es_protocols(b["protocols"]["buckets"]) if "protocols" in b
                           else [protocols.UNKNOWN]),           # TB_FIELD_SERVICE= (empty)
         }
@@ -434,7 +440,8 @@ class DemoBackend:
             peers.sort(key=lambda p: by_volume(p["peer"], p["count"], p["bytes"]))
         else:
             peers.sort(key=lambda p: (-p["count"] if order == "top" else p["count"], p["peer"]))
-        return {"peers": peers[:limit], "distinct_peers": len(peers), "truncated": False,
+        used = {p["peer"]: [*p["ports"], *p["protocols"]] for p in peers[:limit]}
+        return {"peers": _judged(peers[:limit], used, direction, order), "distinct_peers": len(peers), "truncated": False,
                 **({"unknown_bytes": 0} if order == "bytes" else {})}
 
     def nothing(self, ip, direction, start, end, exclude, scope=None):
@@ -876,15 +883,17 @@ class CaseBackend:
             sign = -1 if order == "top" else 1
             ranked = sorted(peers.items(), key=lambda kv: (sign * kv[1], kv[0]))[:limit]
         details = self.store.details(ip, direction, [peer for peer, _ in ranked], lo, hi, where)
-        shown = []
+        shown, used = [], {}
         for peer, n in ranked:
             first, last, volume, ports, found = details[peer]
+            used[peer] = [*ports, *found]
             _, open_from, open_to = _between(g, *((peer, ip) if direction == "in" else (ip, peer)), lo, hi)
             shown.append({"peer": peer, "count": n, "first_seen": fmt_time(_utc(first)), "last_seen": fmt_time(_utc(last)),
                           "open_from": fmt_time(_utc(open_from)), "open_to": fmt_time(_utc(open_to)),
                           "bytes": volume, "ports": _top_ports(ports), "protocols": found})
+        accounts = self.store.with_accounts(ip, used, lo, hi, where) if direction == "in" and order == "top" else ()
         return {
-            "peers": shown,
+            "peers": _judged(shown, used, direction, order, accounts),
             "distinct_peers": len(peers),
             "truncated": False,
             **({"unknown_bytes": sum(v is None for v in volumes.values())} if order == "bytes" else {}),
@@ -1325,7 +1334,17 @@ def _epochs(bounds):
             hi.timestamp() + TIME_SLACK if hi else analysis.INF)
 
 
-def _top_ports(counts, n=5):
+def _judged(peers, used, direction, order, accounts=()):
+    """The peers (as neighbors() reports them), each with "ordinary" (D53): of a host's clients with most
+    connections, whether it does what the others do (query.ordinary) and none of `accounts`, the peers whose
+    connections carry an account; else None. `used`: {peer: its connections' ports and protocols}."""
+    if (direction, order) != ("in", "top"):
+        return [dict(p, ordinary=None) for p in peers]
+    alike = ordinary({p["peer"]: (p["count"], p["bytes"], used[p["peer"]]) for p in peers}) - set(accounts)
+    return [dict(p, ordinary=p["peer"] in alike) for p in peers]
+
+
+def _top_ports(counts, n=PORTS_SHOWN):
     """The n most used ports from {port: count}."""
     return [port for port, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
 

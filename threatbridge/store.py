@@ -60,6 +60,12 @@ _DETAILS = ("SELECT f.{peer}, min(f.start_ts), max(f.start_ts), {volume}, f.dpor
             "AND ({where}) "
             "GROUP BY f.{peer}, f.dport, f.proto, f.service")
 
+# Which of a host's clients made a flow to it, open at some time in a span, that carries an account.
+_WITH_ACCOUNTS = ("SELECT value FROM json_each(?) AS j WHERE EXISTS (SELECT 1 FROM logon AS l CROSS JOIN flow AS f "
+                  "ON f.src = l.src AND f.dst = l.dst AND f.start_ts = l.start_ts AND f.sport IS l.sport "
+                  "AND f.dport IS l.dport AND f.proto = l.proto WHERE l.src = j.value AND l.dst = ? "
+                  "AND f.start_ts <= ? AND f.end_ts >= ? AND ({}))")
+
 # Only their bytes.
 _VOLUMES = ("SELECT f.{peer}, {volume} FROM flow AS f WHERE f.{host} = ? AND f.{peer} IN (SELECT value FROM json_each(?)) "
             "AND f.start_ts <= ? AND f.end_ts >= ? AND ({where}) GROUP BY f.{peer}")
@@ -388,6 +394,11 @@ class FlowStore:
         host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
         query = _VOLUMES.format(host=host_col, peer=peer_col, volume=_VOLUME, where=sql)
         return dict(self._db().execute(query, (host, json.dumps(list(peers)), hi, lo, *params)))
+
+    def with_accounts(self, host, clients, lo, hi, where=None):
+        """Those of `clients` with a flow to `host`, open in [lo, hi], that carries an account (D28)."""
+        sql, params = _where(where)
+        return {ip for (ip,) in self._db().execute(_WITH_ACCOUNTS.format(sql), (json.dumps(list(clients)), host, hi, lo, *params))}
 
     def edge(self, src, dst, intervals, where=None):
         """(count, first start, last start, last end, bytes (None: not known), {dport: count} of

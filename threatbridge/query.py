@@ -1,7 +1,9 @@
 """Input validation, time-window math and query builders (Elasticsearch + SOC OQL)."""
 import ipaddress
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import NamedTuple
 from urllib.parse import quote, urlencode
 
@@ -114,6 +116,23 @@ def by_volume(peer, count, volume):
     return volume is None, -(volume or 0), -count, peer
 
 
+PORTS_SHOWN = 5         # of each peer
+PORTS_JUDGED = 50      # a client that used as many ports as this, or more, isn't an ordinary one
+
+
+def ordinary(clients):
+    """Those of a host's clients that do what the others do (D53), which a map may draw as one. `clients`:
+    {address: (connections, bytes (None: not known), its connections' ports and protocols)}. Not one with
+    under a quarter of the usual (median) connections, or over ten times the usual bytes, or that used a
+    port or a protocol fewer than a tenth of them did."""
+    users = Counter(x for _, _, used in clients.values() for x in set(used))
+    known = [volume for _, volume, _ in clients.values() if volume is not None]
+    count, volume = (median(v) if v else 0 for v in ([n for n, _, _ in clients.values()], known))
+    return {ip for ip, (n, size, used) in clients.items()
+            if n * 4 >= count and (size or 0) <= volume * 10 and len(set(used)) < PORTS_JUDGED
+            and all(users[x] * 10 >= len(clients) for x in used)}
+
+
 def parse_order(value):
     value = (value or "top").strip().lower()
     if value not in ORDERS:
@@ -214,11 +233,11 @@ def _aggs_only(query, aggs):
     return {"size": 0, "track_total_hits": False, "query": query, "aggs": aggs}
 
 
-def _detail_aggs(cfg):
+def _detail_aggs(cfg, ports=PORTS_SHOWN):
     aggs = {
         "first_seen": {"min": {"field": cfg.f_ts}},
         "last_seen": {"max": {"field": cfg.f_ts}},
-        "ports": {"terms": {"field": cfg.f_dport, "size": 5}},
+        "ports": {"terms": {"field": cfg.f_dport, "size": ports}},
         **_byte_sums(cfg),
     }
     if cfg.f_service:
@@ -245,11 +264,12 @@ def es_protocols_body(cfg, start, end, scope=None):
 
 
 def es_top_body(cfg, ip, direction, start, end, limit, exclude, scope=None):
-    """Most frequent peers, with details, plus approximate distinct-peer count."""
+    """Most frequent peers, with details, plus approximate distinct-peer count. Of a host's clients, more
+    ports than are shown: ordinary() goes by them."""
     _, peer_field = peer_fields(cfg, direction)
     return _aggs_only(es_filter(cfg, ip, direction, start, end, exclude, scope=scope), {
         "peers": {"terms": {"field": peer_field, "size": limit, "order": {"_count": "desc"}},
-                  "aggs": _detail_aggs(cfg)},
+                  "aggs": _detail_aggs(cfg, PORTS_JUDGED if direction == "in" else PORTS_SHOWN)},
         "distinct": {"cardinality": {"field": peer_field}}})
 
 

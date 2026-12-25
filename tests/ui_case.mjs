@@ -430,6 +430,13 @@ try {
   assert.equal(await marker("10.8.0.5->198.51.100.9"), "diamond");
   assert.equal(await marker("10.8.0.6->198.51.100.10"), "square");
   assert.equal(await marker("10.0.0.20->10.0.0.30"), "none");
+  // The label doesn't cover the marker: it is level, and below it.
+  const beside = (id) => cyEval((i) => { const e = window.threatbridge.cy.getElementById(i); return [e.style("text-rotation"), e.numericStyle("text-margin-y")]; }, id);
+  for (const id of ["10.8.0.5->198.51.100.9", "10.8.0.6->198.51.100.10"]) {
+    const [turn, down] = await beside(id);
+    assert.ok(turn === "none" && down >= 10, `${id}: ${turn} ${down}`);
+  }
+  assert.deepEqual(await beside("10.0.0.20->10.0.0.30"), ["autorotate", 0]);
   const b = await at("edge#10\\.8\\.0\\.5-\\>198\\.51\\.100\\.9", "edge");
   await page.mouse.click(b.x, b.y);
   await page.waitForFunction(() => [...document.querySelectorAll("#detail-body dt")].some((d) => d.textContent === "Beacon"));

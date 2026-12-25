@@ -338,8 +338,14 @@ actions and memory; with the prototype's strip, 10 (*reported*).
   under 10 is hard to tell on a line). Compromised red has 2.8:1 contrast; 3:1 is the minimum.
 - *Test:* compute contrast and colour-blind difference for every pair that carries meaning.
 
-**36. Groups for ordinary clients (medium, large).** 200 peers become 18 shapes with 13 px labels. Saved maps, marks
+**36. Groups for ordinary clients (medium, large) — done, 2026-12-25.** 200 peers become 18 shapes with 13 px labels. Saved maps, marks
 and the report must understand groups. Answer 11; last in this batch.
+- *Done:* D53. The 200 clients of the made-up intrusion's app02 are part of a map of 14 shapes with labels of 13.5 px (200 ungrouped: 5 px); the attacker's
+  workstation is one of the 7 that stand on their own.
+- *Not grouped:* dc01's 200 clients. Each calls it so regularly that it counts as a beacon, and the owner's rule leaves beacons on their own.
+- *Found on the way, and fixed:* two quick clicks on two hosts counted as a double click on the second, and
+  a click elsewhere just before a double click could undo it; a second line of status text
+  pushed the map's lowest hosts out of view; a connection's label covered its beacon or long-connection marker.
 
 **37. Expanding a host can shrink a connection (high, small) — done, 2026-12-25.** `static/app.js:606`, `:1827`. A connection drawn with 10
 flows dropped to 1, and a mark then hid the attack.

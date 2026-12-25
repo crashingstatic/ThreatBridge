@@ -168,6 +168,18 @@ jobs:
       - run: TB_URL=http://127.0.0.1:5056 node tests/ui_list.mjs "$RUNNER_TEMP/shots"
         env:
           JS_COVERAGE: ${{ runner.temp }}/js-coverage
+      - name: Start a server on a busy server's clients
+        run: |
+          python tests/make_case.py "$RUNNER_TEMP/office" office
+          TB_LIVE_DNS=false TB_EXCLUDE_FILE="$RUNNER_TEMP/office-exclude.json" \
+          TB_COMPROMISED_FILE="$RUNNER_TEMP/office-compromised.json" TB_SESSIONS_DIR="$RUNNER_TEMP/office-sessions" \
+            nohup python -m threatbridge --port 5057 --case "$RUNNER_TEMP/office" > "$RUNNER_TEMP/office-server.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -sf -H "Authorization: Bearer $TB_TOKEN" http://127.0.0.1:5057/healthz && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/office-server.log"; exit 1
+      - run: TB_URL=http://127.0.0.1:5057 node tests/ui_groups.mjs "$RUNNER_TEMP/shots"
+        env:
+          JS_COVERAGE: ${{ runner.temp }}/js-coverage
+          TB_SAVED_MAPS: ${{ runner.temp }}/saved-maps
       - name: The maps the browser tests saved match the map document format (D22)
         run: TB_SAVED_MAPS="$RUNNER_TEMP/saved-maps" python -m pytest -q tests/test_openapi.py -k browser_tests_saved
       - name: JavaScript coverage (what the browser tests ran of app.js)

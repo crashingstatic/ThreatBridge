@@ -6515,6 +6515,12 @@
       },
       "type": "array"
      },
+     "groups": {
+      "items": {
+       "$ref": "#/components/schemas/MapGroup"
+      },
+      "type": "array"
+     },
      "view": {
       "$ref": "#/components/schemas/MapView"
      },
@@ -6602,11 +6608,51 @@
      },
      "open_to": {
       "type": "string"
+     },
+     "client": {
+      "description": "whether the source is an ordinary client of the target (peers.ordinary)",
+      "type": "boolean"
      }
     },
     "required": [
      "source",
      "target"
+    ],
+    "type": "object"
+   },
+   "MapGroup": {
+    "additionalProperties": false,
+    "description": "A host's ordinary clients drawn as one (D53): those of the map's edges with client that lead to it, and that nothing\nelse is known of. The hosts and edges themselves are in nodes and edges, the hosts without a position.",
+    "properties": {
+     "host": {
+      "description": "the host they are clients of",
+      "type": "string"
+     },
+     "outside": {
+      "description": "whether these are the outside addresses, or the inside ones",
+      "type": "boolean"
+     },
+     "look": {
+      "description": "how marks make their connections look",
+      "enum": [
+       "",
+       "suspect",
+       "suspect called-back"
+      ],
+      "type": "string"
+     },
+     "position": {
+      "$ref": "#/components/schemas/Position"
+     },
+     "pinned": {
+      "description": "dragged by the analyst",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "host",
+     "outside",
+     "look"
     ],
     "type": "object"
    },
@@ -6662,6 +6708,10 @@
       "type": "boolean"
      },
      "expandedOut": {
+      "type": "boolean"
+     },
+     "outside": {
+      "description": "whether it is outside internal_nets, as known when the map was saved",
       "type": "boolean"
      }
     },
@@ -7040,6 +7090,8 @@
         "last_seen": "2024-05-01T12:10:00.000Z",
         "open_from": "2024-05-01T12:10:00.000Z",
         "open_to": "2024-05-01T12:10:00.001Z",
+        "ordinary": true,
+        "outside": false,
         "peer": "10.0.0.5",
         "ports": [
          445
@@ -7293,6 +7345,9 @@
       "type": "boolean"
      },
      "expandedOut": {
+      "type": "boolean"
+     },
+     "outside": {
       "type": "boolean"
      }
     },
@@ -7699,6 +7754,21 @@
        "type": "string"
       },
       "type": "array"
+     },
+     "ordinary": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "with direction in and order top, whether this client does what the host's other clients here do (D53), so that a map may draw them as one: not if it has under a quarter of the usual (median) connections, over ten times the usual bytes, a port or a protocol that fewer than a tenth of them used, or a flow with a known account; else null"
+     },
+     "outside": {
+      "description": "whether it is outside internal_nets",
+      "type": "boolean"
      }
     },
     "required": [
@@ -7708,7 +7778,9 @@
      "last_seen",
      "bytes",
      "ports",
-     "protocols"
+     "protocols",
+     "ordinary",
+     "outside"
     ],
     "type": "object"
    },

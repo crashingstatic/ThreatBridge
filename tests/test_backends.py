@@ -143,9 +143,9 @@ def test_elastic_top_peers():
     assert res == {"peers": [
         {"peer": "10.0.0.7", "count": 9, "first_seen": "2024-05-01T12:00:00.000Z",
          "last_seen": "2024-05-01T12:30:00.000Z", "bytes": 1234, "ports": [443, 80],
-         "protocols": ["gssapi", "icmp", "krb", "ntlm", "smb", "unknown"]},
+         "protocols": ["gssapi", "icmp", "krb", "ntlm", "smb", "unknown"], "ordinary": True},
         {"peer": "10.0.0.8", "count": 1, "first_seen": None, "last_seen": None, "bytes": None, "ports": [],
-         "protocols": ["icmp"]}],
+         "protocols": ["icmp"], "ordinary": False}],
         "distinct_peers": 42, "truncated": False}
     [call] = es.calls
     assert call["url"] == "https://es.example:9200/logs-zeek-*/_search"
@@ -180,6 +180,24 @@ def test_rarest_truncates_at_cap():
     counts = {f"10.0.{i // 250}.{i % 250}": 5 for i in range(2500)}
     res = _elastic(counts, cap=1500).neighbors("10.9.9.9", "in", T0, T0, 5, "bottom", [])
     assert res["truncated"] is True and res["distinct_peers"] == 1500
+
+
+def test_elastic_judges_clients_by_more_ports_than_it_shows():
+    """D53: of a host's clients only, and by up to PORTS_JUDGED ports of each."""
+    ports = lambda *found: {"buckets": [{"key": p, "doc_count": 1} for p in found]}                             # noqa: E731
+    usual = (53, 88, 135, 389, 445)
+    bucket = lambda i, *found: {"key": f"10.0.1.{i}", "doc_count": 9, "bytes0": {"value": 10.0}, "ports": ports(*found),   # noqa: E731
+                                "protocols": {"buckets": [{"key": "smb"}]}}
+    buckets = [*(bucket(i, *usual) for i in range(20)), bucket(30, *usual, 3389), bucket(31, *range(1, q.PORTS_JUDGED + 1))]
+    es = RecordingES({"aggregations": {"peers": {"buckets": buckets}, "distinct": {"value": 22}}})
+    be = ElasticBackend(Config())
+    be.session = es
+    r = be.neighbors("10.9.9.9", "in", T0, T1, 50, "top", [])
+    assert [p["peer"] for p in r["peers"] if not p["ordinary"]] == ["10.0.1.30", "10.0.1.31"]
+    assert r["peers"][20]["ports"] == [53, 88, 135, 389, 445]
+    size = lambda way: q.es_top_body(be.cfg, "10.9.9.9", way, T0, T1, 50, [])["aggs"]["peers"]["aggs"]["ports"]["terms"]["size"]   # noqa: E731,E501
+    assert (size("in"), size("out")) == (50, 5)
+    assert {p["ordinary"] for p in be.neighbors("10.9.9.9", "out", T0, T1, 50, "top", [])["peers"]} == {None}
 
 
 def test_elastic_by_volume_sums_every_peer():

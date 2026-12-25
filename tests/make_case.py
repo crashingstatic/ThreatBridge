@@ -27,6 +27,10 @@ Not read: 100 bytes of junk at the end of the capture, and notes.txt.
 And on hosts of their own: a beacon, 10.8.0.5 -> 198.51.100.9 (443) about every minute (10%
 jitter, 30 times, from 13:23:20), and a long connection, 10.8.0.6 -> 198.51.100.10 (22), kept
 alive for two hours from 13:40.
+
+    python tests/make_case.py OUTDIR office
+
+A busy server's clients (ui_groups.mjs), as Zeek's logs: see office().
 """
 import json
 import random
@@ -140,5 +144,46 @@ def main(outdir):
         fh.write("".join(e + "\n" for e in EVENTS))
 
 
+def office(outdir):
+    """srv, 10.4.0.9, and who connected to it from 12:00 on: 30 workstations that do the same, 10.4.1.1 to 30 (ws-01 to
+    ws-30), and 25 outside addresses, 192.0.2.1 to 25, eight times each over TLS. Not like them: 10.4.1.31, over RDP too; .32, a
+    beacon; .33, a long connection; .34, as CORP\\alice; .35, once; .36, with a thousand times the bytes. Then srv goes on to
+    10.4.0.20 over RDP. 10.4.0.10 has 19 clients that do the same, 10.4.2.1 to 19."""
+    os.makedirs(outdir, exist_ok=True)
+    rng, rows = random.Random(4), []
+
+    def conn(src, dst, port, t, size=2000, duration=2.0):
+        rows.append({"ts": t, "uid": f"C{len(rows)}", "id.orig_h": src, "id.orig_p": 40000 + len(rows), "id.resp_h": dst, "id.resp_p": port,
+                     "proto": "tcp", "service": {443: "ssl", 3389: "rdp"}[port], "duration": duration, "orig_bytes": size // 2,
+                     "resp_bytes": size // 2, "orig_pkts": 5, "resp_pkts": 5, "orig_ip_bytes": size // 2, "resp_ip_bytes": size // 2,
+                     "conn_state": "SF"})
+        return rows[-1]
+    server, inside = "10.4.0.9", [f"10.4.1.{i}" for i in range(1, 37)]
+    for ip in inside[:31] + inside[32:34] + inside[35:] + [f"192.0.2.{i}" for i in range(1, 26)]:
+        for _ in range(8):
+            conn(ip, server, 443, T + rng.uniform(0, 3000), 2_000_000 if ip == "10.4.1.36" else 2000)
+    conn("10.4.1.31", server, 3389, T + 1500)
+    for k in range(40):
+        conn("10.4.1.32", server, 443, T + 70 * k)
+    conn("10.4.1.33", server, 443, T + 10, duration=7200.0)
+    alice = conn("10.4.1.34", server, 443, T + 1700)
+    conn("10.4.1.35", server, 443, T + 900)
+    conn(server, "10.4.0.20", 3389, T + 3300)
+    for i in range(1, 20):
+        for _ in range(8):
+            conn(f"10.4.2.{i}", "10.4.0.10", 443, T + rng.uniform(0, 3000))
+    names = {"srv": server, **{f"ws-{i:02}": f"10.4.1.{i}" for i in range(1, 31)}}
+    asked = [{"ts": T - 600 + i, "uid": f"D{i}", "id.orig_h": "10.4.0.53", "id.orig_p": 40000 + i, "id.resp_h": "10.4.0.54", "id.resp_p": 53,
+              "proto": "udp", "query": f"{name}.corp.example", "qtype_name": "A", "rcode_name": "NOERROR", "answers": [ip], "TTLs": [60.0]}
+             for i, (name, ip) in enumerate(names.items())]
+    when = datetime.fromtimestamp(T + 1701, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f0Z")
+    logged_on = {"Event": {"System": {"EventID": 4624, "TimeCreated": {"#attributes": {"SystemTime": when}}, "Computer": "srv.corp.example"},
+                           "EventData": {"TargetUserName": "alice", "TargetDomainName": "CORP", "LogonType": 3, "IpAddress": "10.4.1.34",
+                                         "IpPort": str(alice["id.orig_p"])}}}
+    for file, lines in (("conn.log", sorted(rows, key=lambda r: r["ts"])), ("dns.log", asked), ("Security.jsonl", [logged_on])):
+        with open(os.path.join(outdir, file), "w") as fh:
+            fh.write("".join(json.dumps(line) + "\n" for line in lines))
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    (office if sys.argv[2:] == ["office"] else main)(sys.argv[1])

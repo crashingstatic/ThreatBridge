@@ -14,6 +14,9 @@ what a schema can't say.
 
 ## Changes
 
+- **Ordinary clients (D53).** The peers in `/api/neighbors` have `ordinary`, whether a client does what the host's other clients
+  do (null with another direction or order), and `outside`. The map document may have `groups`, a host's `outside` and a
+  connection's `client`. Additions, so `api_version` stays 2.
 - **Peers by volume (D52).** `/api/neighbors` takes `order=bytes`, the peers with the most bytes, and answers with `unknown_bytes`:
   with that order, how many peers have no byte counts in the evidence, else null. Additions, so `api_version` stays 2.
 - **Which evidence a map is from (D50).** `/api/config` has `evidence`, a tag that is another for any other evidence, and the map

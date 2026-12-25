@@ -13,7 +13,7 @@
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 body { display: flex; flex-direction: column; }
-#toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px;
+#toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; padding: 10px 14px 6px;
   background: var(--panel); border-bottom: 1px solid var(--line); }
 #toolbar label { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 11px; }
 #toolbar input, #toolbar select { background: var(--bg); color: var(--text); border: 1px solid var(--line);
@@ -25,7 +25,9 @@ button:hover, label.button:hover { background: #36496b; }
 label.button input { display: none; }
 #go { background: #2f6fde; border-color: #2f6fde; color: #fff; }
 .brand { font-size: 15px; margin: 0 6px 0 0; align-self: center; }
-#status-line { flex-basis: 100%; min-height: 1.4em; color: var(--muted); }
+/* Room for two lines, more go over the map: what it says never moves the map (D51). */
+#status-line { flex-basis: 100%; height: 2.8em; color: var(--muted); position: relative; z-index: 3; }
+#status-line > span { background: var(--panel); }
 #hidden-note { color: var(--warn); }
 #filter { width: 34ch; }
 /* An expression that can't be applied (D17). */
@@ -180,6 +182,7 @@ ol.flows .actions button { padding: 0 6px; font-size: 11px; }
 .legend > span[hidden], .legend:not(:has(> span:not([hidden]))) { display: none; }
 .sw { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
 .sw.root { background: var(--root); border-radius: 0; transform: rotate(45deg) scale(.8); box-shadow: 0 0 0 1.5px #fff; }
+.sw.clients { width: 14px; height: 14px; border: 4px double var(--mark); background: var(--node); }
 .sw.outside { background: var(--outside); border-radius: 3px; }
 .sw.wider { width: 20px; height: 9px; border-radius: 0; background: var(--edge); clip-path: polygon(0 42%, 100% 0, 100% 100%, 0 58%); }
 .sw.compromised { background: var(--compromised); box-shadow: 0 0 0 2px var(--outline); }

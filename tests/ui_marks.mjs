@@ -92,7 +92,7 @@ try {
   // Hidden connections leave the protocol drop-down too.
   assert.deepEqual(await page.$$eval("#protocol option", (l) => l.map((o) => o.value)), ["", "rdp", "smb", "ssh", "ssl"]);
   // The legend says what each line is.
-  assert.deepEqual(await page.$$eval(".legend > span", (l) => l.map((x) => x.textContent.trim()).slice(3, 7)),
+  assert.deepEqual(await page.$$eval(".legend > span", (l) => l.map((x) => x.textContent.trim()).slice(4, 8)),
                    ["compromised", "marked connection", "suspect, on a path between compromised hosts", "suspect"]);
   await shot("marked-host");
   // Enter in the Window works it out anew. Each step came 5 minutes after the one before: with 4,
@@ -561,7 +561,7 @@ try {
   await waitStatus(/^10\.9\.0\.3: showing top 1 of 1 distinct peer/);     // X -> C, SMB
   await accepting(page, /^Remove 10\.9\.0\.3 and its \d+ connections? /, () => menu(node(X), "Remove from map"));
   await page.click("#filter-list li button");
-  await waitStatus(/^Re-ran 7 of 7 queries with 0 filter\(s\)/);
+  await waitStatus(/^Re-ran 6 of 6 queries with 0 filter\(s\)/);
   await settled();
   // The expansion brought C back; removing X took its connections, and the attack path between the
   // marked A and X, found again, doesn't draw it (D51).

@@ -23,6 +23,41 @@ DETAILS = {"first_seen": {"min": {"field": "@timestamp"}}, "last_seen": {"max": 
                          "aggs": {"transports": {"terms": {"field": "network.transport", "size": 5}}}}}
 
 
+# ---- a host's ordinary clients (D53) ------------------------------------------------------
+
+def _clients(n=20, count=8, size=1000, used=(445, "smb"), **others):
+    return {**{f"10.0.1.{i}": (count, size, used) for i in range(n)}, **others}
+
+
+@pytest.mark.parametrize("other,alike", [
+    ((8, 1000, (445, "smb")), True),
+    ((2, 1000, (445, "smb")), True), ((1, 1000, (445, "smb")), False),              # under a quarter of the usual connections
+    ((800, 1000, (445, "smb")), True),
+    ((8, 10_000, (445, "smb")), True), ((8, 10_001, (445, "smb")), False),          # over ten times the usual bytes
+    ((8, None, (445, "smb")), True), ((8, 0, (445, "smb")), True),
+    ((8, 1000, (445, 3389, "smb")), False), ((8, 1000, (445, "smb", "rdp")), False),  # a port, a protocol nobody else used
+    ((8, 1000, ()), True),
+    ((8, 1000, (445, 445, "smb", "smb")), True),
+])
+def test_ordinary_clients_do_what_the_others_do(other, alike):
+    found = q.ordinary(_clients(other=other))
+    assert ("other" in found) == alike and len(found - {"other"}) == 20
+
+
+def test_a_port_is_unusual_when_under_a_tenth_used_it():
+    two = {"a": (8, 1000, (445, 135, "smb")), "b": (8, 1000, (445, 135, "smb"))}
+    assert set(two) <= q.ordinary(_clients(18, **two)) and not set(two) & q.ordinary(_clients(19, **two))
+    # A client on so many ports that they aren't all known.
+    many = tuple(range(1000, 1000 + q.PORTS_JUDGED))
+    assert q.ordinary({"a": (1, 1, many)}) == set() and q.ordinary({"a": (1, 1, many[1:])}) == {"a"}
+
+
+def test_ordinary_clients_without_byte_counts():
+    assert len(q.ordinary(_clients(size=None))) == 20 and q.ordinary({}) == set()
+    # Usually none: any bytes are more than that.
+    assert "a" not in q.ordinary(_clients(size=0, a=(8, 1, (445, "smb"))))
+
+
 # ---- validation and times -----------------------------------------------------------------
 
 @pytest.mark.parametrize("raw,expected", [
@@ -121,7 +156,7 @@ def test_es_top_body_exactly():
         "query": {"bool": {"filter": [{"term": {"destination.ip": "10.0.0.5"}}, RANGE, DATASETS],
                            "must_not": [{"term": {"source.ip": "10.9.0.0/16"}}, REJ]}},
         "aggs": {"peers": {"terms": {"field": "source.ip", "size": 7, "order": {"_count": "desc"}},
-                           "aggs": DETAILS},
+                           "aggs": {**DETAILS, "ports": {"terms": {"field": "destination.port", "size": 50}}}},
                  "distinct": {"cardinality": {"field": "source.ip"}}}}
 
 
@@ -205,7 +240,7 @@ def test_field_names_and_datasets_come_from_the_config():
     assert top["aggs"]["distinct"] == {"cardinality": {"field": "src"}}
     assert top["aggs"]["peers"]["aggs"] == {
         "first_seen": {"min": {"field": "ts"}}, "last_seen": {"max": {"field": "ts"}},
-        "ports": {"terms": {"field": "dport", "size": 5}}, "bytes0": {"sum": {"field": "b1"}},
+        "ports": {"terms": {"field": "dport", "size": q.PORTS_JUDGED}}, "bytes0": {"sum": {"field": "b1"}},
         "protocols": {"terms": {"field": "svc", "size": 20, "missing": ""},
                       "aggs": {"transports": {"terms": {"field": "proto", "size": 5}}}}}
     flows = q.es_flows_body(cfg, "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)
