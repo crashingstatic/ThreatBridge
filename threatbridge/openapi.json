@@ -2910,6 +2910,9 @@
       "description": "flows labelled with the account that made them, from Windows Security events (D28)",
       "type": "integer"
      },
+     "clocks": {
+      "$ref": "#/components/schemas/Clocks"
+     },
      "unread": {
       "$ref": "#/components/schemas/Unread"
      }
@@ -2925,6 +2928,7 @@
      "leases",
      "dhcp_read_as_utc",
      "logons",
+     "clocks",
      "unread"
     ],
     "type": "object"
@@ -2944,6 +2948,121 @@
     },
     "required": [
      "filter"
+    ],
+    "type": "object"
+   },
+   "Clock": {
+    "additionalProperties": false,
+    "description": "A source of evidence, which has one clock, and what is known of that clock.",
+    "properties": {
+     "name": {
+      "description": "the source's first file, or the NetFlow exporter",
+      "type": "string"
+     },
+     "files": {
+      "type": "integer"
+     },
+     "group": {
+      "description": "sources whose clocks could be compared have the same number",
+      "type": "integer"
+     },
+     "reference": {
+      "description": "whether the times of its group are this clock's",
+      "type": "boolean"
+     },
+     "behind": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "seconds the clock was behind its group's reference, by the first of the connections they share; less than 0: ahead; null for a reference"
+     },
+     "behind_last": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the same by the last of them: a clock may run fast or slow"
+     },
+     "shared": {
+      "description": "connections shared with the sources compared before it",
+      "type": "integer"
+     },
+     "agreeing": {
+      "description": "how many of them agree on the difference",
+      "type": "integer"
+     },
+     "spread": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "seconds within which 19 of 20 of those agree"
+     },
+     "corrected": {
+      "description": "whether the source's times were corrected",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "name",
+     "files",
+     "group",
+     "reference",
+     "behind",
+     "behind_last",
+     "shared",
+     "agreeing",
+     "spread",
+     "corrected"
+    ],
+    "type": "object"
+   },
+   "Clocks": {
+    "additionalProperties": false,
+    "description": "The clocks behind the evidence (D42).",
+    "properties": {
+     "tolerance": {
+      "description": "seconds by which two times on a path may be the wrong way round",
+      "type": "number"
+     },
+     "corrected": {
+      "description": "sources whose times were corrected",
+      "type": "integer"
+     },
+     "groups": {
+      "description": "1 if every clock could be compared with the others",
+      "type": "integer"
+     },
+     "total": {
+      "description": "sources, of which the list has the first (limits.clocks)",
+      "type": "integer"
+     },
+     "list": {
+      "items": {
+       "$ref": "#/components/schemas/Clock"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "tolerance",
+     "corrected",
+     "groups",
+     "total",
+     "list"
     ],
     "type": "object"
    },
@@ -5229,6 +5348,10 @@
      "unread": {
       "description": "entries in the case's list of evidence that wasn't read",
       "type": "integer"
+     },
+     "clocks": {
+      "description": "sources in the case's list of clocks",
+      "type": "integer"
      }
     },
     "required": [
@@ -5251,7 +5374,8 @@
      "contacts",
      "flagged",
      "machines",
-     "unread"
+     "unread",
+     "clocks"
     ],
     "type": "object"
    },

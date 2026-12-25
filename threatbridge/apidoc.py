@@ -90,6 +90,7 @@ class Limits(Shape):
     flagged: int = Field(description="beacons, and host pairs with long flows, /api/flagged lists at most")
     machines: int = Field(description="hosts POST /api/machines takes at once")
     unread: int = Field(description="entries in the case's list of evidence that wasn't read")
+    clocks: int = Field(description="sources in the case's list of clocks")
 
 
 class FilterField(Shape):
@@ -146,6 +147,31 @@ class Unread(Shape):
     list_: list[NotRead] = Field(alias="list")
 
 
+class Clock(Shape):
+    """A source of evidence, which has one clock, and what is known of that clock."""
+    name: str = Field(description="the source's first file, or the NetFlow exporter")
+    files: int
+    group: int = Field(description="sources whose clocks could be compared have the same number")
+    reference: bool = Field(description="whether the times of its group are this clock's")
+    behind: Optional[float] = Field(description=(
+        "seconds the clock was behind its group's reference, by the first of the connections they share; less "
+        "than 0: ahead; null for a reference"))
+    behind_last: Optional[float] = Field(description="the same by the last of them: a clock may run fast or slow")
+    shared: int = Field(description="connections shared with the sources compared before it")
+    agreeing: int = Field(description="how many of them agree on the difference")
+    spread: Optional[float] = Field(description="seconds within which 19 of 20 of those agree")
+    corrected: bool = Field(description="whether the source's times were corrected")
+
+
+class Clocks(Shape):
+    """The clocks behind the evidence (D42)."""
+    tolerance: float = Field(description="seconds by which two times on a path may be the wrong way round")
+    corrected: int = Field(description="sources whose times were corrected")
+    groups: int = Field(description="1 if every clock could be compared with the others")
+    total: int = Field(description="sources, of which the list has the first (limits.clocks)")
+    list_: list[Clock] = Field(alias="list")
+
+
 class CaseSummary(Shape):
     """The case's evidence."""
     flows: int = Field(description="not counting refused and denied ones")
@@ -159,6 +185,7 @@ class CaseSummary(Shape):
     dhcp_read_as_utc: list[str] = Field(description="Windows DHCP logs whose times, their server's local time, were "
                                                     "read as UTC because TB_DHCP_TIMEZONE isn't set")
     logons: int = Field(description="flows labelled with the account that made them, from Windows Security events (D28)")
+    clocks: Clocks
     unread: Unread
 
 

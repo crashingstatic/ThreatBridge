@@ -38,7 +38,7 @@ class Stage:
     def __init__(self, progress, name, total):
         self.progress, self.name, self.total = progress, name, total
         self.done, self.note = 0, ""
-        self.start = self.shown = progress.clock()
+        self.start = self.since = self.shown = progress.clock()       # since: what is done was begun
         self.width = 0
         if progress.tty:
             # A log line written while the progress line is up starts on a clean line.
@@ -48,6 +48,9 @@ class Stage:
             self._write(f"{name}…")
 
     def __call__(self, amount=0, note=None):
+        """`amount` done since the last call; less than 0: that much is to be done, and nothing yet."""
+        if amount < 0:
+            self.done, self.total, self.since, amount = 0, -amount, self.progress.clock(), 0
         self.done += amount
         if note is not None:
             self.note = note
@@ -67,7 +70,7 @@ class Stage:
             parts.append(f"{min(100, int(100 * self.done / self.total))}%")
         if self.note:
             parts.append(self.note)
-        elapsed = now - self.start
+        elapsed = now - self.since
         if self.total and self.done and elapsed >= 2:
             parts.append(f"about {_duration(elapsed * (self.total - self.done) / self.done)} left")
         return f"{self.name}: " + ", ".join(parts) if parts else f"{self.name}…"

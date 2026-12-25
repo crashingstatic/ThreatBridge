@@ -34,6 +34,10 @@ what a schema can't say.
 - **DHCP times read as UTC (D27).** `case` in `GET /api/config` has `dhcp_read_as_utc`: the Windows
   DHCP logs whose local times were read as UTC because `TB_DHCP_TIMEZONE` isn't set. An addition, so
   `api_version` stays 1.
+- **Clocks (D42).** `case` in `GET /api/config` has `clocks`: each source of the evidence, whether its
+  clock was the reference, how far it was behind (or ahead, less than 0), from how many shared connections, and whether its
+  times were corrected; `limits.clocks` is how many it lists. `tolerance` is how many seconds the wrong way round two
+  times on a path may be, so a hop's `time` can be that much before the one before it.
 - **What wasn't read (D39).** `case` in `GET /api/config` has `unread`: how many files weren't read,
   how many were read in part, and the list, each with its reason; `limits.unread` is how many it
   lists. Additions, so `api_version` stays 1.

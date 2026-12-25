@@ -534,30 +534,34 @@ def test_only_port_53_answers_count(tmp_path):
 # `nfdump -q -N -6 -o FORMAT` output from nfdump 1.7.3 (times and addresses changed): TCP, UDP
 # and an ICMP echo request from NetFlow v5, and a two-way TCP record from IPFIX (RFC 5103).
 NF_TCP = ("1792437101.250|1792437111.000|6    |                               10.0.0.5| 50000|"
-          "                               10.0.0.9|   445|...AP.SF|      10|    1500|       0|       0|INVALID| Ignore|  0")
+          "                               10.0.0.9|   445|...AP.SF|      10|    1500|       0|       0|INVALID| Ignore|  0|"
+          "                               10.0.0.1")
 NF_UDP = ("1792437151.000|1792437151.000|17   |                               10.0.0.5| 53000|"
-          "                                8.8.8.8|    53|........|       1|      70|       0|       0|INVALID| Ignore|  0")
+          "                                8.8.8.8|    53|........|       1|      70|       0|       0|INVALID| Ignore|  0|"
+          "                               10.0.0.1")
 NF_ICMP = ("1792437161.000|1792437161.000|1    |                               10.0.0.5|     0|"
-           "                                8.8.8.8|   8.0|........|       1|      84|       0|       0|INVALID| Ignore|  0")
+           "                                8.8.8.8|   8.0|........|       1|      84|       0|       0|INVALID| Ignore|  0|"
+           "                               10.0.0.1")
 NF_TWO_WAY = ("1792437101.250|1792437111.000|6    |                               10.0.0.5| 50000|"
-              "                               10.0.0.9|   445|...AP.SF|      10|    1500|       8|    9000|INVALID| Ignore|  0")
+              "                               10.0.0.9|   445|...AP.SF|      10|    1500|       8|    9000|INVALID| Ignore|  0|"
+              "                               10.0.0.1")
 
 
 def nf_line(start=1792437101.25, end=1792437111.0, sport=50000, proto=6, src=C, dst=S, dport="445",
-            flags="...AP.SF", back=(0, 0), event="INVALID", extended="Ignore", status=0):
+            flags="...AP.SF", back=(0, 0), event="INVALID", extended="Ignore", status=0, exporter="10.0.0.1"):
     """A line as nfdump prints it, with each field's padding (as NF_TCP by default)."""
     return (f"{start:.3f}|{end:.3f}|{proto:<5}|{src:>39}|{sport:>6}|{dst:>39}|{dport:>6}|{flags:>8}|"
-            f"{10:>8}|{1500:>8}|{back[0]:>8}|{back[1]:>8}|{event:>7}|{extended:>7}|{status:>3}")
+            f"{10:>8}|{1500:>8}|{back[0]:>8}|{back[1]:>8}|{event:>7}|{extended:>7}|{status:>3}|{exporter:>39}")
 
 
 def test_parse_nfdump_lines():
     assert parse_line(NF_TCP) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 10, 1500,
-                                  FIN | SYN | PSH | ACK, None, False, "")
-    assert parse_line(NF_UDP) == (1792437151.0, 1792437151.0, "udp", C, 53000, R, 53, 1, 70, 0, None, False, "")
-    assert parse_line(NF_ICMP) == (1792437161.0, 1792437161.0, "icmp", C, 0, R, 0, 1, 84, SYN, None, False, "")  # echo request
+                                  FIN | SYN | PSH | ACK, None, False, "", "10.0.0.1")
+    assert parse_line(NF_UDP) == (1792437151.0, 1792437151.0, "udp", C, 53000, R, 53, 1, 70, 0, None, False, "", "10.0.0.1")
+    assert parse_line(NF_ICMP) == (1792437161.0, 1792437161.0, "icmp", C, 0, R, 0, 1, 84, SYN, None, False, "", "10.0.0.1")  # echo request
     # A two-way record: both directions' packets together, and each one's bytes.
     assert parse_line(NF_TWO_WAY) == (1792437101.25, 1792437111.0, "tcp", C, 50000, S, 445, 18, 1500,
-                                      FIN | SYN | PSH | ACK, 9000, False, "")
+                                      FIN | SYN | PSH | ACK, 9000, False, "", "10.0.0.1")
     # What a firewall logged is of the whole connection; what it or a router stopped is denied.
     said = lambda **kw: (parse_line(nf_line(**kw)).back, parse_line(nf_line(**kw)).denied)  # noqa: E731
     assert said(event="ADD") == (0, False) and said(event="DELETE", back=(0, 7)) == (7, False)
@@ -571,6 +575,7 @@ def test_parse_nfdump_lines():
     assert nf_line() == NF_TCP
     assert parse_line(nf_line(flags="27")) == parse_line(NF_TCP)          # nfdump 1.7.9: a number
     assert parse_line(nf_line(flags="CEUAPRSF"))[9] == 255
+    assert parse_line(nf_line(exporter="0.0.0.0")).exporter == parse_line(nf_line(exporter="::")).exporter == ""     # not said
     # nfdump -6 prints IPv6 addresses in full; they are kept in the usual short form.
     rec = parse_line(nf_line(src="2001:db8:aaaa:bbbb:cccc:dddd:eeee:1", dst="2001:db8:0:0:0:0:0:9"))
     assert (rec[3], rec[5]) == ("2001:db8:aaaa:bbbb:cccc:dddd:eeee:1", "2001:db8::9")
@@ -579,11 +584,11 @@ def test_parse_nfdump_lines():
 
 
 @pytest.mark.parametrize("line, why", [
-    ("1792437101.250|1792437111.000|6", "3 fields, expected 15"),
+    ("1792437101.250|1792437111.000|6", "3 fields, expected 16"),
     ("2|1792437101000|1792437111000|6|0|0|0|167772165|50000|0|0|0|167772169|445|0|0|0|0|27|0|10|1500",
-     "22 fields, expected 15"),                                         # the old "-o pipe" output
-    (NF_TCP.rsplit("|", 5)[0], "10 fields, expected 15"),              # before the reverse counts
-    (NF_TCP[:-1] + "x", "invalid literal"),
+     "22 fields, expected 16"),                                         # the old "-o pipe" output
+    (NF_TCP.rsplit("|", 6)[0], "10 fields, expected 16"),              # before the reverse counts
+    (nf_line(status="x"), "invalid literal"),
     (NF_TCP.replace("1792437101.250", "x"), "could not convert"),
     (nf_line(flags="...AP.SX"), "TCP flags '...AP.SX'"),
     (nf_line(flags="..."), "TCP flags '...'"),

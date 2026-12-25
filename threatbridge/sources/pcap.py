@@ -14,6 +14,7 @@ from ..model import icmp_flags, idle_timeout, oriented, proto_name, refused, set
 from ..progress import counted
 from . import dhcp as dhcp_logs
 from . import dnsmessage, packets, pcapfile, pcapng
+from .clocks import Starts, ends
 from .files import File
 from .unread import PASSED, Failed, NoRoom, Unread, Unreadable, attempt, size_of, why
 from .values import LAST_TIME
@@ -231,11 +232,12 @@ class FlowTracker:
 
 class _Counts:
     """What reading one capture came to. `left`: what was left out, {reason: how many, or None};
-    `quiet`: the frames that carry no connection, {kind: how many}."""
-    __slots__ = ("packets", "left", "quiet")
+    `quiet`: the frames that carry no connection, {kind: how many}; `starts`: when it saw each TCP
+    connection start (clocks.Starts); `times`: its last two packets'."""
+    __slots__ = ("packets", "left", "quiet", "starts", "times")
 
     def __init__(self):
-        self.packets, self.left, self.quiet = 0, {}, {}
+        self.packets, self.left, self.quiet, self.starts, self.times = 0, {}, {}, Starts(), (None, None)
 
     def skip(self, reason):
         self.left[reason] = self.left.get(reason, 0) + 1
@@ -253,11 +255,12 @@ def _frames(file, counts):
         counts.left[file.problem] = None
 
 
-def _first_timestamp(path):
+def _first_timestamp(path, shift=None):
     """When a capture starts: the earlier of its first two packets, as one time can be wrong."""
     with File(path) as file:
         frames = _frames(file, _Counts())
-        return min((ts for ts, _, _ in islice(frames, 2)), default=float("inf"))
+        start = min((ts for ts, _, _ in islice(frames, 2)), default=float("inf"))
+        return shift.corrected(start) if shift and start < float("inf") else start
 
 
 MOST_NAMES = 100      # a DNS response's; resolvers give up on far shorter chains of aliases
@@ -293,7 +296,7 @@ def record_dns(payload, ts, dns):
         return False
     ips = {value for owner, what, value in records if what == "address" and owner in names}
     names.discard("")
-    _merge_dns(dns, {name: {ip: (ts, ts) for ip in ips} for name in names})
+    merge_dns(dns, {name: {ip: (ts, ts) for ip in ips} for name in names})
     return whole
 
 
@@ -340,17 +343,21 @@ class _Dns:
         state[1] = waiting
 
 
-def _decoded(path, dns, counts, report=None, dhcp=None):
+def _decoded(path, dns, counts, report=None, dhcp=None, shift=None):
     """The IP packets of one capture as (ts, IP version, IP protocol, src, dst, sport, dport, IP-layer
     bytes, TCP flags, protocol code, note), with the addresses as packed bytes. DNS answers go into
     `dns` unless it is None. The note is None, or the (host, port) of a data connection an FTP
-    control message announces. `report` is called with the bytes read since its last call."""
+    control message announces. `report` is called with the bytes read since its last call. `shift`
+    corrects the capture's clock (clocks.Shift)."""
     names = None if dns is None else _Dns(dns, counts)
     unsupported = 0
     with File(path) as file:
         place = 0
         for ts, linktype, buf in _frames(file, counts):
+            if shift is not None:
+                ts = shift.corrected(ts)
             counts.packets += 1
+            counts.times = counts.times[1], ts
             if report and not counts.packets % REPORT_EVERY:
                 report(file.place() - place)
                 place = file.place()
@@ -360,7 +367,7 @@ def _decoded(path, dns, counts, report=None, dhcp=None):
                 unsupported += 1
                 continue
             try:
-                found = _packet(path, ts, buf, packets.internet(buf, where(buf)), names, dhcp)
+                found = _packet(path, ts, buf, packets.internet(buf, where(buf)), names, dhcp, counts.starts)
             except packets.NotIP as e:
                 if e.kind in packets.QUIET:
                     counts.quiet[e.kind] = counts.quiet.get(e.kind, 0) + 1
@@ -382,7 +389,7 @@ def _decoded(path, dns, counts, report=None, dhcp=None):
         raise Unreadable(f"unsupported link type {linktype}")
 
 
-def _packet(path, ts, buf, ip, dns, dhcp):
+def _packet(path, ts, buf, ip, dns, dhcp, starts):
     """What _decoded gives for one IP packet (packets.Packet) after its time; None for None."""
     if ip is None:
         return None
@@ -391,6 +398,8 @@ def _packet(path, ts, buf, ip, dns, dhcp):
     if ip.protocol == packets.TCP:
         sport, dport = packets.ports(buf, ip)
         flags, payload, sequence = packets.tcp(buf, ip)
+        if flags & (_SYN | _ACK) == _SYN:
+            starts.add(ends(ip.src, sport, ip.dst, dport), ts)
         code = protocols.from_payload(True, sport, dport, payload)
         if not code:
             signal = protocols.ftp_signal(payload)
@@ -428,7 +437,9 @@ class _Hosts:
         return name
 
 
-def _logged(path, counts, unread):
+def _logged(path, start, counts, unread, seen):
+    if counts.packets:
+        seen[path] = start, min(t for t in counts.times if t is not None), counts.starts
     unread.parts(path, counts.left)
     for kind, n in sorted(counts.quiet.items(), key=str):
         log.info("%s: %d frame(s) of %s", path, n, packets.kind_name(kind))
@@ -441,7 +452,7 @@ def _logged(path, counts, unread):
 _PACKED = struct.Struct("<dBB16s16sHHIBB")
 
 
-def _decode_file(path, folder, want_dns, want_dhcp=False):
+def _decode_file(path, folder, want_dns, want_dhcp=False, shifts=None):
     """In a worker process: one capture's packets, written packed to a file in `folder`. Returns its
     path, how many there are, the DNS answers, the DHCP observations, the FTP data connections
     announced ({packet's index: (host, port)}) and the counts."""
@@ -451,7 +462,7 @@ def _decode_file(path, folder, want_dns, want_dhcp=False):
     with _room():
         fd, out = tempfile.mkstemp(dir=folder)
     with open(fd, "wb", buffering=0) as fh:
-        for n, (*packet, note) in enumerate(_decoded(path, dns, counts, dhcp=dhcp), 1):
+        for n, (*packet, note) in enumerate(_decoded(path, dns, counts, dhcp=dhcp, shift=(shifts or {}).get(path)), 1):
             if note:
                 notes[n - 1] = note
             packed += _PACKED.pack(*packet)
@@ -520,7 +531,7 @@ def _together(starts, read):
             yield path, packet
 
 
-def _merge_dns(dns, more):
+def merge_dns(dns, more):
     """Add `more` ({name: {ip: (first, last)}}) to `dns`, widening the times already there."""
     for name, seen in more.items():
         known = dns.setdefault(name, {})
@@ -532,11 +543,11 @@ def _merge_dns(dns, more):
                 known[ip] = [first, last]
 
 
-def _starts(paths, stage, unread):
+def _starts(paths, stage, unread, shifts):
     """{path: when the capture starts}, the earliest first, without those that can't be read."""
     starts = {}
     for path in paths:
-        start = attempt(_first_timestamp, path)
+        start = attempt(_first_timestamp, path, shifts.get(path))
         if isinstance(start, float):
             starts[path] = start
         else:
@@ -545,7 +556,7 @@ def _starts(paths, stage, unread):
     return dict(sorted(starts.items(), key=lambda s: s[1]))
 
 
-def read_pcaps(paths, dns=None, workers=1, stage=None, dhcp=None, unread=None):
+def read_pcaps(paths, dns=None, workers=1, stage=None, dhcp=None, unread=None, shifts=None, seen=None):
     """Flows from tcpdump and Wireshark captures. The packets of all files are taken in time order,
     so a connection that spans rotated files (tcpdump -C / -G), or that several sensors saw,
     comes out as one flow. If `dns` is a dict, DNS answers are added to it (see record_dns).
@@ -553,39 +564,43 @@ def read_pcaps(paths, dns=None, workers=1, stage=None, dhcp=None, unread=None):
     With several files and workers, that many worker processes decode files at once; the
     connections are still followed packet by packet in time order, so the flows are the same.
     `stage` (see progress.py) is told the bytes read. If `dhcp` is a list, the DHCP messages seen
-    add observations to it (dhcp.py). `unread` gets what isn't read (unread.py)."""
+    add observations to it (dhcp.py). `unread` gets what isn't read (unread.py).
+
+    `shifts`: {path: clocks.Shift}, what corrects the clocks of some of the captures. `seen`, if a
+    dict, gets {path: (first time, last time, clocks.Starts)} for those that hold packets."""
     stage = stage or (lambda amount=0, note=None: None)
     unread = Unread(strict=True) if unread is None else unread
-    starts = _starts(paths, stage, unread)
+    shifts, seen = shifts or {}, {} if seen is None else seen
+    starts = _starts(paths, stage, unread, shifts)
     tracker, hosts = FlowTracker(), _Hosts()
     known = {} if dns is not None else None
     with tempfile.TemporaryDirectory(prefix="threatbridge-") as folder:
         if workers <= 1 or len(starts) <= 1:
-            read = _live(starts, known, stage, dhcp, unread)
+            read = _live(starts, known, stage, dhcp, unread, shifts, seen)
         else:
-            read = _from_workers(starts, folder, workers, known, stage, dhcp, unread)
+            read = _from_workers(starts, folder, workers, known, stage, dhcp, unread, shifts, seen)
         for path, (ts, version, p, src, dst, sport, dport, nbytes, flags, code, note) in (
                 _together(starts, read) if len(starts) > 1 else ((path, packet) for path in starts for packet in read(path))):
             tracker.add(ts, hosts(version, src), hosts(version, dst), proto_name(p), sport, dport, nbytes, flags, path,
                         code, note)
     for name, seen in sorted((known or {}).items()):     # the same order however the files were read
-        _merge_dns(dns, {name: dict(sorted(seen.items(), key=lambda s: (s[1][0], s[0])))})
+        merge_dns(dns, {name: dict(sorted(seen.items(), key=lambda s: (s[1][0], s[0])))})
     return tracker.finish()
 
 
-def _live(starts, dns, stage, dhcp, unread):
+def _live(starts, dns, stage, dhcp, unread, shifts, seen):
     """What gives one file's packets (see _together), decoded as they are taken."""
     total, number = [0], {path: i for i, path in enumerate(starts, 1)}
 
     def read(path):
-        counts, seen = _Counts(), 0
+        counts, told = _Counts(), 0
 
         def report(amount):
-            nonlocal seen
-            total[0], seen = total[0] + counts.packets - seen, counts.packets
+            nonlocal told
+            total[0], told = total[0] + counts.packets - told, counts.packets
             stage(amount, f"file {number[path]} of {len(starts)}, {total[0]:,} packets")
         try:
-            yield from _decoded(path, dns, counts, report, dhcp)
+            yield from _decoded(path, dns, counts, report, dhcp, shifts.get(path))
         except PASSED:
             raise
         except Exception as e:                     # one file never stops the case (D39)
@@ -593,13 +608,13 @@ def _live(starts, dns, stage, dhcp, unread):
                 unread.failed(path, e)
                 return
             counts.left[f"the rest {why(e)}"] = None
-        _logged(path, counts, unread)
+        _logged(path, starts[path], counts, unread, seen)
     return read
 
 
-def _from_workers(starts, folder, workers, dns, stage, dhcp, unread):
+def _from_workers(starts, folder, workers, dns, stage, dhcp, unread, shifts, seen):
     """What gives one file's packets (see _together), decoded whole by a worker process before."""
-    done = in_order(_decode_or_fail, starts, workers, folder, dns is not None, dhcp is not None)
+    done = in_order(_decode_or_fail, starts, workers, folder, dns is not None, dhcp is not None, shifts)
     total, number = [0], {path: i for i, path in enumerate(starts, 1)}
 
     def read(path):
@@ -611,7 +626,7 @@ def _from_workers(starts, folder, workers, dns, stage, dhcp, unread):
             return
         out, n, file_dns, file_dhcp, notes, counts = result
         if dns is not None:
-            _merge_dns(dns, file_dns)
+            merge_dns(dns, file_dns)
         if dhcp is not None:
             dhcp.extend(file_dhcp)
         total[0] += counts.packets
@@ -620,7 +635,7 @@ def _from_workers(starts, folder, workers, dns, stage, dhcp, unread):
                            REPORT_EVERY)
         if not n:
             stage(size, note)
-        _logged(path, counts, unread)
+        _logged(path, starts[path], counts, unread, seen)
     return read
 
 

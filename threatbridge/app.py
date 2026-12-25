@@ -10,7 +10,7 @@ from flask import Flask, Response, g, jsonify, request, send_from_directory
 from . import __version__
 from . import compromised as compromised_mod
 from . import filters, protocols, sessions as sessions_mod
-from .backends import ES_MAX_RESULTS, MAX_UNREAD, BackendError, CaseBackend, Scope, Stopped, make_backend
+from .backends import ES_MAX_RESULTS, MAX_CLOCKS, MAX_UNREAD, BackendError, CaseBackend, Scope, Stopped, make_backend
 from .communityid import community_id
 from .compromised import CompromisedStore, parse_marks, reached
 from .config import Config
@@ -256,7 +256,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
               "within": MAX_WITHIN, "export_flows": MAX_EXPORT, "marks": compromised_mod.MAX_MARKS,
               "note": compromised_mod.MAX_NOTE, "saved_maps": sessions_mod.MAX_SESSIONS,
               "map_bytes": sessions_mod.MAX_BYTES, "map_name": sessions_mod.MAX_NAME, "contacts": MAX_CONTACTS,
-              "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD}
+              "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD, "clocks": MAX_CLOCKS}
 
     @app.get("/api/config")
     def api_config():

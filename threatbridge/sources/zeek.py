@@ -21,6 +21,7 @@ import re
 
 from ..model import Flow
 from .. import protocols
+from .clocks import Starts, ends_of
 from .files import lines, text as as_text
 from .unread import Failed, Unread, attempt, size_of
 from .values import LAST_TIME, address, count, epoch, number, port, total
@@ -141,8 +142,10 @@ def service(named, proto, dport, sport):
 INCOMPLETE = "record(s) without addresses, a time, a protocol or its ports"
 
 
-def conn_flows(path):
-    """(flows, how many of them refused, what was left out: {reason: count}) from one conn.log."""
+def conn_flows(path, starts=None):
+    """(flows, how many of them refused, what was left out: {reason: count}) from one conn.log. `starts`
+    (clocks.Starts), if given, gets the TCP connections it saw start: those with a SYN in Zeek's
+    history, if it is there."""
     out, refused, left = [], 0, {}
     for rec in records(path, left):
         try:
@@ -153,6 +156,8 @@ def conn_flows(path):
             left[INCOMPLETE] = left.get(INCOMPLETE, 0) + 1
             continue
         refused += bool(flow.state)
+        if starts is not None and flow.proto == "tcp" and "S" in str(rec.get("history") or "S").upper():
+            starts.add(ends_of(flow), flow.start)
         out.append(flow)
     return out, refused, left
 
@@ -181,9 +186,10 @@ def _name(value):
     return str(value).rstrip(".").lower()
 
 
-def dns_answers(path, dns, left):
-    """Add one dns.log's answers to `dns` ({name: {ip: [first, last]}}). What is left out is told in
-    `left` ({reason: count or None}). Returns nothing to add elsewhere: ()."""
+def dns_answers(path, dns, left, shift=None):
+    """Add one dns.log's answers to `dns` ({name: {ip: [first, last]}}), their times corrected by `shift`
+    (clocks.Shift). What is left out is told in `left` ({reason: count or None}). Returns nothing
+    to add elsewhere: ()."""
     for rec in records(path, left):
         rcode = rec.get("rcode_name", rec.get("rcode"))
         answers, query, ts = rec.get("answers"), rec.get("query"), epoch(rec.get("ts"))
@@ -194,6 +200,7 @@ def dns_answers(path, dns, left):
         if ts is None or not isinstance(answers, list):
             left["DNS record(s) without a time or answers"] = left.get("DNS record(s) without a time or answers", 0) + 1
             continue
+        ts = shift.corrected(ts) if shift else ts
         ips = {a for a in map(address, answers) if a}
         names = {_name(query)} | {_name(a) for a in answers if not address(a) and a}
         names.discard("")
@@ -208,16 +215,17 @@ def dns_answers(path, dns, left):
 
 
 def _read_conn(path):
-    return attempt(conn_flows, path)
+    starts = Starts()
+    return attempt(conn_flows, path, starts), starts
 
 
-def read_conn(paths, workers, stage, in_order, unread=None):
+def read_conn(paths, workers, stage, in_order, unread=None, seen=None):
     """Flows from conn.log files, up to `workers` read at once (in_order from workers.py). `unread`
-    gets what isn't read (unread.py)."""
+    gets what isn't read (unread.py); `seen`, if a dict, {path: clocks.Starts}."""
     unread = Unread(strict=True) if unread is None else unread
     flows, refused = [], 0
     files = sorted(paths)
-    for i, (path, result) in enumerate(in_order(_read_conn, files, workers), 1):
+    for i, (path, (result, starts)) in enumerate(in_order(_read_conn, files, workers), 1):
         if isinstance(result, Failed):
             unread.failed(path, result)
         else:
@@ -226,6 +234,8 @@ def read_conn(paths, workers, stage, in_order, unread=None):
             refused += n
             log.info("%s: %d connections", path, len(found))
             unread.parts(path, left)
+            if seen is not None:
+                seen[path] = starts
         stage(size_of(path), f"Zeek log {i} of {len(files)}, {len(flows):,} connections")
     if refused:
         log.info("%d refused connection(s) kept off the map", refused)

@@ -81,6 +81,10 @@ Local mode serves plain HTTP, so it guards itself (D23):
 - **One edge per connection,** from initiator to responder, like a Zeek conn record.
   - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. For 5 seconds after a RST, as in Zeek, whatever isn't a new SYN still belongs to it: data that was on its way, and further resets. UDP and ICMP end after 1 minute idle.
   - The packets of all captures are taken in time order, so a connection that spans rotated files (`tcpdump -C` / `-G`), or that several sensors saw, is one flow. (A packet two sensors both saw counts twice.)
+- **Clocks that differ are corrected.** Where two sources (sensors, NetFlow exporters) saw the same TCP connections, three or more, the difference between their clocks is worked out from them, and one is corrected to the other. All times shown are then the reference's.
+  - The status line counts what was corrected; the side panel (*Clocks*) and the report list each source, how far off it was and how many connections say so. The reference is the clock most sources agree with; nothing in the evidence tells which one is right.
+  - Sources that share no connections can't be compared. The searches then allow two times to be up to 5 seconds the wrong way round (`TB_CLOCK_TOLERANCE`).
+  - Captures whose clock is corrected are read a second time.
 - **Several files are read at once,** one per CPU (`TB_READ_WORKERS`; `1` reads one at a time).
   - Worker processes decode the packets; the connections are then followed packet by packet in time order, so the flows are exactly those of reading one file at a time. One large file is read by one process. Until they are used, the decoded packets wait in temporary files (52 bytes each; `TMPDIR` says where).
   - In testing on 4 CPUs, 8 rotated captures of TCP traffic (541 MB) were read in 0.9 s instead of 2.2 s. With every packet a connection of its own (1.2M), 8.8 s instead of 11.7 s: following the connections is then most of the work.
@@ -197,7 +201,7 @@ The searches are exact under that rule. An attacker may have reached a host at s
   - Without `--db` (`TB_CASE_DB`) the file is temporary. With it, the case reopens without re-reading the evidence until a file is added or changed.
   - Nothing is written to the evidence directories. Keep the `--db` file with your working files. Next to it, `<file>.lock` lets several workers share it: one builds it, the others wait and reuse it.
   - A new one is built beside it (`<file>.new`) and takes its place when it is whole, so there must be room for both. A server that has the old one open goes on with the case it read.
-- **Loading time and memory in testing** (same test): the worst case is every flow between a different pair of hosts. A 93 MiB capture of 1.25M minimum-size packets took 35 s to build and 13 s to reopen with `--db`, and peaked at 1.6 GiB of memory.
+- **Loading time and memory in testing** (same test): the worst case is every flow between a different pair of hosts. A 93 MiB capture of 1.25M minimum-size packets took 36 s to build and 15 s to reopen with `--db`. Memory peaked at 2.0 GiB, with the case open twice (the test builds it, then reopens it beside the first).
 - **Don't load overlapping evidence.** A pcap and NetFlow of the same traffic are counted twice.
 - **The command above serves plain HTTP on 127.0.0.1.** To share the map, run it under gunicorn with mutual TLS, as for Security Onion. Use `TB_BACKEND=case TB_CASE_PATHS=/cases/incident-42 TB_WORKERS=1`; each worker loads its own copy of the data (with `TB_CASE_DB` set, they share the parsed flows).
 
@@ -298,6 +302,7 @@ Deployment on a live Security Onion install has **not been tested**. These point
 | `TB_HOST` | `127.0.0.1` | listening address of `python -m threatbridge` (gunicorn binds all) |
 | `TB_BEACON_SCORE` / `TB_BEACON_MIN` | `0.8` / `10` | a source, destination, port and protocol whose flows score at least this (0 to 1) over at least this many flows is a beacon |
 | `TB_LONG_CONNECTION` | `1h` | a flow lasting this long or more is long |
+| `TB_CLOCK_TOLERANCE` | `5s` | how far apart the clocks of two sources may be that share no connections to tell it from; `0s`: none |
 | `TB_LOGON_TOLERANCE` | `2m` | how far apart in time a Windows Security event and the flow it labels may be |
 | `TB_HOSTS_FILE` | – | a hosts file (`address name ...`) naming hosts that Windows events name; it comes before DHCP and the capture's DNS answers |
 | `TB_DHCP_TIMEZONE` | – (`UTC`) | the time zone Windows DHCP server audit logs are written in (their server's local time), an IANA name such as `America/Chicago` |

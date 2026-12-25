@@ -1602,7 +1602,11 @@
   }
 
   // ---- timelines (D30): a path's hops, or a threat line's connections, in time order ----------
-  const gapText = (from, to) => `+${duration(Math.max(0, (Date.parse(to) - Date.parse(from)) / 1000))}`;
+  // Less than 0 where the two times are of clocks that differ (D42).
+  const gapText = (from, to) => {
+    const seconds = (Date.parse(to) - Date.parse(from)) / 1000;
+    return seconds <= -0.5 ? `−${duration(-seconds)}` : `+${duration(Math.max(0, seconds))}`;
+  };
   const LINE_PARTS = { up: "earlier", selected: "selected", down: "later" };
 
   const callBack = (h) => `${h.target} connected to ${h.source}`;
@@ -2003,6 +2007,12 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
         ? table(["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"],
                 evidence.files.map((f) => [f.path, f.size, f.modified, dash(f.sha256), f.state]))
         : { text: "None: the flows were given directly." }] });
+    }
+    if (c && c.clocks.total) {
+      sections.push({ title: "Clocks", parts: [
+        table(["Source", "Clock"], c.clocks.list.map((k) => [clockName(k), dash(clockText(k, c.clocks.list))])),
+        ...(c.clocks.total > c.clocks.list.length ? [{ text: `${c.clocks.total - c.clocks.list.length} more.` }] : []),
+        { text: `Tolerance: ${c.clocks.tolerance} s.` }] });
     }
     if (c) {
       sections.push({ title: "Not read", parts: c.unread.total
@@ -2416,8 +2426,34 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const stopped = ["refused", "denied"].filter((s) => cfg.case[s]).map((s) => `${cfg.case[s].toLocaleString("en-US")} ${s}`);
     setStatus(`Case: ${cfg.case.flows} flows between ${cfg.case.hosts} hosts, ${cfg.case.start} → ${cfg.case.end}` +
               (stopped.length ? `. Not shown: ${stopped.join(" and ")} connection(s)` : "") +
+              (cfg.case.clocks.corrected ? `. Clocks: ${clocksText(cfg.case.clocks)}` : "") +
               (cfg.case.unread.total ? `. Not read: ${notReadText(cfg.case.unread)}` : ""));
+    showClocks(cfg.case.clocks);
     showNotRead(cfg.case.unread);
+  }
+
+  // The clocks of the evidence's sources (D42): what was corrected, and which couldn't be compared. In
+  // the status line, the side panel and the report.
+  const clocksText = (k) => [k.corrected && `${k.corrected} of ${k.total} corrected`,
+                             k.groups > 1 && `up to ${duration(k.tolerance)} apart`].filter(Boolean).join(", ");
+  const offText = (s) => `${Math.abs(s).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+  function clockText(c, all) {
+    if (c.reference) {
+      return all.some((o) => o !== c && o.group === c.group) ? "the reference" : all.length > 1 ? "not compared: no connections in common" : "";
+    }
+    const side = c.behind + c.behind_last < 0 ? "ahead" : "behind";
+    const off = offText(c.behind) === offText(c.behind_last) ? `${offText(c.behind)} ${side}`
+      : `${offText(c.behind)} ${side} at first, ${offText(c.behind_last)} at last`;
+    return `${c.corrected ? `${off}, corrected` : "agrees"}; ${c.agreeing.toLocaleString("en-US")} connection(s) in common`;
+  }
+  const clockName = (c) => c.name + (c.files > 1 ? ` and ${(c.files - 1).toLocaleString("en-US")} more` : "");
+
+  function showClocks(k) {
+    $("clocks").hidden = !k.corrected && k.groups < 2;
+    $("clocks-summary").textContent = clocksText(k);
+    $("clocks-list").replaceChildren(
+      ...k.list.map((c) => el("li", {}, el("span", {}, clockName(c), el("small", { className: "resolved", textContent: clockText(c, k.list) })))),
+      ...(k.total > k.list.length ? [el("li", { textContent: `${(k.total - k.list.length).toLocaleString("en-US")} more` })] : []));
   }
 
   // What of the evidence wasn't read (D39): in the status line, the side panel and the report.

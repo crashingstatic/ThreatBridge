@@ -100,7 +100,8 @@ and, off the chain:
 
 - a shortcut, 10.0.0.5 → 10.0.0.20:5985 at 12:15;
 - 10.0.0.77 → 10.0.0.9:80 at 12:30;
-- twelve two-hop routes from 10.0.2.1 to 10.0.2.2 (`tests/make_case.py` describes the rest);
+- twelve two-hop routes from 10.0.2.1 to 10.0.2.2, which a second sensor saw too, its clock 30 seconds
+  behind (`tests/make_case.py` describes the rest);
 - for marks and filters, apart from the rest: 10.9.0.1 → 10.9.0.2:443 at 12:01:40, 10.9.0.2 →
   10.9.0.3:445 at 12:06:40, 10.9.0.3 → 10.9.0.4:3389 at 12:11:40, 10.9.0.3 → 10.9.0.5:445 at
   12:16:40, 10.9.0.4 → 10.9.0.6:22 at 12:21:40, and 10.9.0.2 → 10.9.0.7 on ports 80 and 53 at
@@ -425,6 +426,21 @@ NetFlow served on another port, and `http://127.0.0.1:5057/` open:
 | 3 | For one flow, from port P, list its records: `TZ=UTC nfdump -R $W/nf -N -o long 'proto tcp and host A and host B and port P'`. | Two records, one each way, with the same *Date first seen*. The flow's packets and bytes are the sums of the two records'; its start is their *Date first seen*. | The two one-way records are merged (ING-2). | |
 | 4 | Find REAL-01 step 5's FTP connections here. | The control connections, and active-mode data connections (from port 20), are `FTP`; a passive transfer's data connection, both ports high, is `Unknown`: NetFlow has no payload to follow `PASV` in. | FTP in NetFlow is named by port only (D14). | |
 
+### CLK-01 · Two sensors' clocks are compared, and a wrong one is corrected (ING-14, D42)
+
+CI makes its two sensors up. This test gives a real capture a second sensor whose clock is wrong.
+
+**Environment:** ENV-REAL. **Starting state:** REAL-01 done. Make the second sensor's capture from the traffic of
+one busy host A of the capture, 47 seconds behind (`editcap` comes with Wireshark):
+`mkdir $W/two; cp $W/real.pcap $W/two/core.pcap; tcpdump -r $W/real.pcap -w $W/a.pcap host A; editcap -t -47 $W/a.pcap $W/two/branch.pcap`,
+and serve `$W/two` as ENV-REAL does, on another port.
+
+| # | Do | Expect | Proves | Result |
+|---|---|---|---|---|
+| 1 | Open the map, and *Clocks* in the side panel. | The status line says *Clocks: 1 of 2 corrected*. `core.pcap` is the reference; `branch.pcap` is *47.0 s behind, corrected*, with as many connections in common as A's TCP connections that began in the capture. | The difference is measured on real traffic. | |
+| 2 | Map A, both ways, here and in REAL-01's server. | The same hosts, counts, and first and last times. A flow's packets and bytes are twice REAL-01's (README). | What both sensors saw is one connection, at the right time. | |
+| 3 | Take a NetFlow case (REAL-02) and the capture together: `--case $W/nf $W/real.pcap`. | *Clocks* lists the capture and the exporter; their difference is under 0.1 s and not corrected. | Captures and NetFlow are compared too. | |
+
 ### WIN-01 · A real Windows domain's DHCP log and Security logs name the machine behind an address and the account on each hop (ING-9, ING-10, ING-11, ATK-13, D27, D28)
 
 CI reads DHCP logs and Windows events written by hand. This test reads a real DHCP server's
@@ -548,6 +564,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | ING-12 Zeek logs | `test_zeek.py` (TSV and JSON, dotted and nested keys, gzip, refused and ICMP connections, services, unset fields, dns answers, other Zeek logs skipped, worker processes, a case from Zeek logs) | REAL-03 |
 | ING-3 Directories of pcaps, rotated captures | `test_sources.py`; overlapping captures, linked folders and copies in `test_unread.py` | |
 | ING-13 What wasn't read (D39) | `test_unread.py` (damaged, joined, cut and compressed captures; bad lines; nfdump's complaints; what is in a folder; the question at start-up, reopened cases), `test_raw_evidence.py` (packets and logs damaged at random); the status line and the list in `ui_case.mjs`, the report in `ui_marks.mjs` | |
+| ING-14 Clocks (D42) | `test_clocks.py` (two sensors 30 s apart, an hour apart, a clock that runs fast or was set right, none shared, exporters, Zeek logs, a reopened case), `test_detection.py` (an attacker crossing two sensors); the status line and the list in `ui_case.mjs`, the report in `ui_marks.mjs` | CLK-01 |
 | ING-4 Addresses, ports, times, protocol | `test_sources.py`, `test_case.py`, `test_backends.py` (Elasticsearch fields, configurable); flow lines in `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 (field names on a live install) |
 | ING-5 FTP data connections, as Zeek names them | `test_sources.py` (control messages; active, passive and EPSV transfers; a non-FTP greeting, the wrong side, too late, used once; read in worker processes) | REAL-01 step 5, REAL-02 step 4 (a real FTP session against Zeek) |
 | ING-6 pcapng | `test_pcapng.py` (files written byte by byte; files written by Wireshark's `editcap` and `mergecap`) | |

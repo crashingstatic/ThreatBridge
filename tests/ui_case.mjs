@@ -423,7 +423,14 @@ try {
 
   // Refused connections: counted, off the map, and shown when a filter asks for them.
   await page.goto(BASE);
-  await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)\. Not read: 1 file\(s\) and parts of 1 file\(s\)$/);
+  await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)\. Clocks: 1 of 2 corrected\. Not read: 1 file\(s\) and parts of 1 file\(s\)$/);
+  // The second sensor's clock, 30 s behind (D42): corrected, and told.
+  assert.equal(await page.textContent("#clocks-summary"), "1 of 2 corrected");
+  assert.ok(!(await page.isVisible("#clocks-list")));
+  await page.click("#clocks-summary");
+  assert.deepEqual(await page.$$eval("#clocks-list li", (lis) => lis.map((li) => [
+    li.querySelector("span").firstChild.textContent.split("/").pop(), li.querySelector("small").textContent])), [
+    ["chain.pcap", "the reference"], ["branch.pcap", "30.0 s behind, corrected; 24 connection(s) in common"]]);
   // What of the evidence wasn't read (D39): in the side panel, folded until it is asked for.
   assert.equal(await page.textContent("#not-read-summary"), "1 file(s) and parts of 1 file(s)");
   assert.ok(!(await page.isVisible("#not-read-list")));

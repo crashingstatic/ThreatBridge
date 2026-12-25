@@ -1,10 +1,9 @@
 """How well the map finds an attack, on the synthetic cases (item 13, D35): floors that CI holds.
 
 The first chains keep to the rule the search follows, so their floors, the first measured
-numbers (2026-11-24) less a margin, only show that something broke. Of the attackers who do as
-they like, the one still not found is an expected failure that names its item in
-docs/FIX_PLAN.md. Strict: once an item finds them, the test says so. What it costs shows in the
-office nobody attacked. The tables:
+numbers (2026-11-24) less a margin, only show that something broke. The attackers who do as they
+like are found as far as the owner's answers go (below). What it costs shows in the office nobody
+attacked. The tables:
 python -m threatbridge.measure
 """
 import pytest
@@ -63,8 +62,7 @@ def attacked():
 @pytest.mark.parametrize("attacker,looks", [
     ("waits 1 to 3 days", ["marked"]), ("uses open sessions", ["marked", "suspects", "paths"]),
     ("is called back", ["marked", "paths"]),
-    pytest.param("crosses sensors 30 s apart", ["marked", "suspects"],
-                 marks=pytest.mark.xfail(strict=True, reason="docs/FIX_PLAN.md item 26"))])
+    ("crosses sensors 30 s apart", ["marked", "suspects", "paths"])])
 def test_other_attackers_are_found(attacked, attacker, looks):
     table = measure.summary(attacked)
     for look in looks:

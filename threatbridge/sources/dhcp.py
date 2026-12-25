@@ -319,16 +319,20 @@ def in_local_time(path):
         return False
 
 
-def read_file(path, tz, left):
+def read_file(path, tz, left, shift=None):
     """Observations from one DHCP log file (kind() says which), each with its path. What is left out
-    is told in `left` ({reason: count or None})."""
+    is told in `left` ({reason: count or None}). `shift` corrects the clock of a Zeek sensor
+    (clocks.Shift)."""
     text = read_text(path, left)
     readers = {"windows": lambda: read_windows(text, tz, left), "isc": lambda: read_isc(text, left),
                "zeek": lambda: read_zeek(text, left)}
     found = kind(text[:SNIFF])
     if found not in readers:
         raise Unreadable("not a DHCP log ThreatBridge reads")
-    return [obs + (path,) for obs in readers[found]()]
+    out = [obs + (path,) for obs in readers[found]()]
+    if shift and found == "zeek":
+        out = [(ip, mac, name, shift.corrected(t), until and shift.corrected(until), *rest) for ip, mac, name, t, until, *rest in out]
+    return out
 
 
 def holdings(observations):

@@ -15,7 +15,8 @@ from collections import Counter
 from typing import NamedTuple
 
 from .. import protocols
-from ..model import STATES, SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
+from ..model import STATES, TCP_SYN, SourceError, icmp_flags, idle_timeout, oriented, proto_name, refused, settle
+from . import clocks
 from .unread import Failed, Unread, attempt, size_of
 from .workers import in_order
 
@@ -29,9 +30,9 @@ log = logging.getLogger(__name__)
 # event is a firewall's (NetFlow Secure Event Logging). nfdump 1.7.3 names it (ADD, DELETE, DENIED,
 # ...; INVALID for other records); from 1.7.5 on, -N gives its number, which can also be a NAT
 # event's: then the extended event is <no-evt>. The status is a router's (RFC 7270: 128 to 191,
-# dropped; 0, not said).
+# dropped; 0, not said). The last is the exporter's address (0.0.0.0, not said).
 # "-o pipe", read before, is not in nfdump 1.7.6.
-FORMAT = "fmt:%tsr|%ter|%pr|%sa|%sp|%da|%dp|%flg|%pkt|%byt|%opkt|%obyt|%evt|%xevt|%fwd"
+FORMAT = "fmt:%tsr|%ter|%pr|%sa|%sp|%da|%dp|%flg|%pkt|%byt|%opkt|%obyt|%evt|%xevt|%fwd|%ra"
 FIELDS = FORMAT.count("|") + 1
 TESTED = "tested with nfdump 1.7.3 and 1.7.6"
 FIREWALL_EVENTS = {"ADD", "CREATE", "DELETE", "DENIED", "DENY", "ALERT", "UPDATE", "1", "2", "3", "4", "5"}
@@ -42,7 +43,8 @@ TCP_FLAG_LETTERS = "CEUAPRSF"      # bits 7 to 0, as nfdump prints them ("." for
 
 class Record(NamedTuple):
     """One NetFlow record. `packets` cover both directions of a two-way record; `bytes` are the
-    source's, `back` the other way's (None: a one-way record)."""
+    source's, `back` the other way's (None: a one-way record). `exporter`: the address of what
+    recorded it, "" if not known."""
     start: float
     end: float
     proto: str
@@ -56,6 +58,7 @@ class Record(NamedTuple):
     back: int | None = None
     denied: bool = False
     source: str = ""
+    exporter: str = ""
 
 
 def _tcp_flags(text):
@@ -86,9 +89,11 @@ def parse_line(line):
         if f[13] == "<no-evt>":                    # a NAT event's number, or none
             event = ""
         two_way = back_packets or back_bytes or event in FIREWALL_EVENTS
+        exporter = ipaddress.ip_address(f[15])
         return Record(float(f[0]), float(f[1]), proto, str(ipaddress.ip_address(f[3])), sport,
                       str(ipaddress.ip_address(f[5])), dport, int(f[8]) + back_packets, int(f[9]), flags,
-                      back_bytes if two_way else None, event in DENIED_EVENTS or int(f[14]) in DROPPED)
+                      back_bytes if two_way else None, event in DENIED_EVENTS or int(f[14]) in DROPPED,
+                      exporter="" if exporter.is_unspecified else str(exporter))
     except ValueError as e:
         raise SourceError(f"unexpected nfdump output ({e}); {TESTED}")
 
@@ -244,7 +249,12 @@ def _file_records(path):
 
 
 def read_nfcapd(paths, workers=1, stage=None, unread=None):
-    """Connections from nfcapd files: up to `workers` files are read at once, each by its own
+    """Connections from nfcapd files (records_of)."""
+    return pair_records(records_of(paths, workers, stage, unread))
+
+
+def records_of(paths, workers=1, stage=None, unread=None):
+    """The records of nfcapd files: up to `workers` files are read at once, each by its own
     nfdump. `stage` (see progress.py) is told the bytes read; `unread` gets what isn't read
     (unread.py)."""
     stage = stage or (lambda amount=0, note=None: None)
@@ -260,4 +270,24 @@ def read_nfcapd(paths, workers=1, stage=None, unread=None):
             log.info("%s: %d records", path, len(found))
             unread.parts(path, left)
         stage(size_of(path), f"file {i} of {len(files)}, {len(records):,} records")
-    return pair_records(records)
+    return records
+
+
+def exporters(records):
+    """The records by what has one clock: {name: [record]}, an exporter's in one folder (clocks.undated).
+    Exporters behind a relay have one address, and often a folder each."""
+    out, folders = {}, {}
+    for r in records:
+        if r.source not in folders:
+            folders[r.source] = clocks.undated(os.path.dirname(os.path.abspath(r.source)))
+        out.setdefault((r.exporter, folders[r.source]), []).append(r)
+    return {f"NetFlow{f' from {exporter}' if exporter else ''} in {folder}": found for (exporter, folder), found in out.items()}
+
+
+def starts(records):
+    """When they saw TCP connections start (clocks.Starts): from the halves with a SYN."""
+    found = clocks.Starts()
+    for r in records:
+        if r.proto == "tcp" and r.flags & TCP_SYN:
+            found.add(clocks.ends_of(r), r.start)
+    return found

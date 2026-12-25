@@ -17,9 +17,10 @@ from . import beacons
 from .filters import in_network
 from .model import STATES, Flow
 from .progress import QUIET, counted
+from .sources.clocks import Clock
 from .sources.unread import NotRead
 
-VERSION = "15"  # changes when flows are read or scored differently, so older stores are rebuilt
+VERSION = "16"  # changes when flows are read or scored differently, so older stores are rebuilt
 _SCHEMA = """
 CREATE TABLE flow (src TEXT, dst TEXT, sport INTEGER, dport INTEGER, proto TEXT,
                    start_ts REAL, end_ts REAL, packets INTEGER, bytes INTEGER, source TEXT,
@@ -33,6 +34,8 @@ CREATE TABLE logon (src TEXT, dst TEXT, start_ts REAL, sport INTEGER, dport INTE
                     event INTEGER, logon_type INTEGER, at REAL, host TEXT, source TEXT);
 CREATE TABLE evidence (path TEXT, size INTEGER, mtime_ns INTEGER);
 CREATE TABLE unread (file TEXT, reason TEXT, count INTEGER, whole INTEGER, ask INTEGER, reading INTEGER);
+CREATE TABLE clock (name TEXT, files INTEGER, linked INTEGER, reference INTEGER, behind REAL, behind_last REAL,
+                    shared INTEGER, agreeing INTEGER, spread REAL, corrected INTEGER);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 _INDEXES = """
@@ -41,7 +44,7 @@ CREATE INDEX flow_stopped ON flow (state) WHERE state <> '';
 """
 _INSERT_UNREAD = "INSERT INTO unread VALUES (?,?,?,?,?,?)"
 _BEACON_INDEX = "CREATE INDEX beacon_group ON beacon (src, dst, dport, proto);"
-_TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "unread", "meta"}
+_TABLES = {"flow", "carries", "dns", "beacon", "lease", "logon", "evidence", "unread", "clock", "meta"}
 _FAR = 1e18  # seconds
 _COLUMNS = "f.src, f.dst, f.sport, f.dport, f.proto, f.start_ts, f.end_ts, f.packets, f.bytes, f.source, f.service, " \
     "f.state, f.bytes_sent, f.bytes_received"
@@ -149,10 +152,10 @@ class FlowStore:
 
     # ---- building ---------------------------------------------------------------------
 
-    def write(self, flows, dns, evidence, progress=None, leases=(), logons=None, unread=()):
+    def write(self, flows, dns, evidence, progress=None, leases=(), logons=None, unread=(), clocks=()):
         """Replace the file with one that holds `flows`, the passive DNS map, the DHCP holdings
-        (dhcp.holdings), the evidence manifest [(path, size, mtime_ns)] and what of the evidence
-        wasn't read (`unread`: unread.NotRead). `logons`, if given,
+        (dhcp.holdings), the evidence manifest [(path, size, mtime_ns)], what of the evidence
+        wasn't read (`unread`: unread.NotRead) and its sources' clocks (clocks.Clock). `logons`, if given,
         is called with flows_between and flows_from_port once the flows are in, and gives the logon
         labels (logons.match). `progress` (see progress.py) shows how far it has got."""
         self._may_replace()
@@ -163,7 +166,7 @@ class FlowStore:
         self._start_over()
         db = self._local.conn = _connect(new)
         try:
-            self._fill(db, flows, dns, evidence, progress or QUIET, leases, logons, unread)
+            self._fill(db, flows, dns, evidence, progress or QUIET, leases, logons, unread, clocks)
             db.close()
             with open(new, "rb+") as fh:   # whole on disk before it takes the old one's place
                 os.fsync(fh.fileno())
@@ -191,7 +194,7 @@ class FlowStore:
         if tables - _TABLES:
             raise NotAStore(f"{self.path} is not a ThreatBridge case database, or it is damaged; not overwriting it")
 
-    def _fill(self, db, flows, dns, evidence, progress, leases, logons, unread):
+    def _fill(self, db, flows, dns, evidence, progress, leases, logons, unread, clocks):
         db.execute("PRAGMA journal_mode=OFF")  # if the build is interrupted, the file goes
         db.execute("PRAGMA synchronous=OFF")
         db.executescript(_SCHEMA)
@@ -211,6 +214,7 @@ class FlowStore:
                             for ip, mac, name, start, until, sources in leases))
             db.executemany("INSERT INTO evidence VALUES (?,?,?)", evidence)
             db.executemany(_INSERT_UNREAD, unread)
+            db.executemany("INSERT INTO clock VALUES (?,?,?,?,?,?,?,?,?,?)", clocks)
         with progress.stage("Indexing the flows"):
             db.executescript(_INDEXES)
         with db, progress.stage("Scoring beacons", len(flows)) as stage:
@@ -315,6 +319,11 @@ class FlowStore:
         """What of the evidence wasn't read: [unread.NotRead], in the order it was found."""
         return [NotRead(file, reason, count, bool(whole), bool(ask), bool(reading)) for file, reason, count, whole, ask, reading
                 in self._db().execute("SELECT * FROM unread ORDER BY rowid")]
+
+    def clocks(self):
+        """The evidence's sources and what is known of their clocks: [clocks.Clock]."""
+        return [Clock(name, files, group, bool(reference), *found, bool(corrected)) for name, files, group, reference, *found, corrected
+                in self._db().execute("SELECT * FROM clock ORDER BY rowid")]
 
     def leases(self):
         """The DHCP holdings: [(ip, mac, name, from, until or None, [sources])], by address and time."""

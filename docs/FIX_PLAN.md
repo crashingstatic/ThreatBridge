@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 and 2 are done, and items 23, 24, 25 and 30 of batch 3; 26 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 and 2 are done, and items 23 to 26 and 30 of batch 3; 27 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -90,7 +90,7 @@ The items in brackets follow from the answer.
 | 4. The map and the report | 32 to 47 | What the analyst sees. Items 32, 33, 37 and 40 are small and could go first. |
 | 5. Shared work and the server | 48 to 58 | Matters most when a team shares a server. Items 48 and 49 matter to everyone. |
 | 6. Security Onion mode | 59 to 63 | The secondary mode, and it needs a live installation to finish. |
-| 7. Smaller items and documents | 64 to 71 | Can be done alongside the rest. |
+| 7. Smaller items and documents | 64 to 72 | Can be done alongside the rest. |
 
 Three things to watch:
 
@@ -275,7 +275,7 @@ at 09:00, the host taken over at 10:00, the next hop at 11:00: both connections 
 attacker's host, so the map never leads to the victim.
 - *Fix:* answer 5.
 
-**26. Clock differences between sources (medium, medium).** Sensors 30 s apart lose the chain.
+**26. Clock differences between sources (medium, medium) — done, 2026-12-25.** `sources/clocks.py`. Sensors 30 s apart lose the chain.
 - *Test:* two captures sharing connections, 30 s apart: the chain is found and the report says 30 s. Two that
   share none: the setting applies.
 - *Fix:* measure and correct per source; else one tolerance for every comparison.
@@ -460,6 +460,7 @@ times (`query.py:245`); two sensors count a connection twice.
 | 69 | **Documents that aren't true.** `README.md`: line 107 (forged DNS), the 93.9% mutation figure (it predates the beacon, DHCP, logon and Zeek code), "every push" (CI runs on pull requests and `master`). D31's 120 s. `RESULTS.md` and D35: the case reader does read Zeek logs. `PILOT.md` leaves out Zeek's connection and DNS logs. EVA-2 is *Done* but was never run on the full data. Security Onion rows are *Done* but unverified. No manual test has a recorded result. Requirements are missing for hostile evidence and for several analysts at once. | medium |
 | 70 | **Memory and CI.** Each filter keeps its own graph, 198 to 697 MB after four (*from the last review, not run again*). CI doesn't test Python 3.13. | medium |
 | 71 | **Small map faults.** Changing the time range leaves the old beacon list. "Held by" lists one holding twice. A time typed without a zone asks a needless question outside UTC. If the browser suppresses questions, *Map* does nothing and says nothing. A search for a /8 can draw 9,967 connections (*reported*). | small |
+| 72 | **A connection two sensors saw has its packets and bytes counted twice** (known; `README.md` says so). Found with 26: if the second sensor saw only some of a beacon's connections, their sizes seem to vary and the beacon scores lower, or drops off the list. *Fix:* now that each capture's sensor is known, take the counts of the one that saw more. | medium |
 
 ---
 

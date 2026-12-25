@@ -44,7 +44,7 @@ from .model import STATES, Stopped
 from .progress import Progress, _duration, counted
 from .query import (Clause, ValidationError, bytes_each_way, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
                     es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
-from .sources import dhcp, logons, netflow
+from .sources import clocks, dhcp, logons, netflow
 from .sources.unread import named
 from .store import FlowStore, NotAStore
 
@@ -53,7 +53,8 @@ SCAN_PAGE = 1000
 # Elasticsearch's default index.max_result_window: from + size may not go past it.
 ES_MAX_RESULTS = 10000
 # Times reach the browser rounded down to the millisecond (fmt_time) and come back that way,
-# so case queries allow this much either side.
+# so case queries allow this much either side. The searches allow for the sources' clocks, too
+# (CaseBackend.slack).
 TIME_SLACK = 0.001
 
 # A task projected to take longer than LONG_TASK seconds asks first, saying how long (owner,
@@ -65,6 +66,7 @@ CHECK_AFTER = 10.0
 BUILD_FACTOR = 1.7
 
 
+MAX_CLOCKS = 200      # sources the API lists with what is known of their clocks
 MAX_UNREAD = 200      # files, and reasons, the API lists of what wasn't read
 
 
@@ -528,6 +530,9 @@ class CaseBackend:
             else:
                 self._load(cfg.case_paths, cfg.read_workers or os.cpu_count() or 1)
         self.unread = self.store.unread()
+        self.clocks = self.store.clocks()
+        # How far the wrong way round two times on a path may be (D42).
+        self.slack = max(TIME_SLACK, clocks.tolerance(self.clocks, parse_window(cfg.clock_tolerance).total_seconds()))
         self.leases = {}
         for h in self.store.leases():               # who held each address when (D27)
             self.leases.setdefault(h[0], []).append(h)
@@ -582,18 +587,18 @@ class CaseBackend:
         else:
             self._ask(unread.to_ask())
             looked = len(unread.items)
-            self.dns, observations, claims = {}, [], []
+            self.dns, observations, claims, found_clocks = {}, [], [], []
             tz = dhcp.timezone_named(zone)
             total = sum(size for _, size, _ in files)
             with self.progress.stage(f"Reading {len(files)} evidence file(s)", total) as stage:
                 flows = sources.read(found, self.dns, workers, self._projected(stage, total), observations, tz, claims,
-                                     unread)
+                                     unread, found_clocks)
             failed = [i for i in unread.items[looked:] if i.whole]
             if {i.file for i in failed}.issuperset(found["pcap"] + found["nfcapd"] + found["zeek"]):
                 raise sources.SourceError(f"no captures, NetFlow or connection logs can be read:\n{named(failed)}")
             self._ask(unread.to_ask(looked))
             held = dhcp.holdings(dhcp.named(observations))
-            self._write(flows, evidence, held, self._labeller(claims, held), unread.items)
+            self._write(flows, evidence, held, self._labeller(claims, held), unread.items, found_clocks)
             del flows
         n = self.store.stats()[0]
         with self.progress.stage("Building the graph", n) as stage:
@@ -616,7 +621,11 @@ class CaseBackend:
         start, state = clock(), {"done": 0, "asked": False}
 
         def check(amount=0, note=None):
+            nonlocal start, total
             stage(amount, note)
+            if amount < 0:                          # that much is to be read again (progress.Stage)
+                start, total, amount = clock(), -amount, 0
+                state.update(done=0, asked=False)
             state["done"] += amount
             elapsed = clock() - start
             if state["asked"] or not total or not state["done"] or elapsed < CHECK_AFTER:
@@ -633,9 +642,9 @@ class CaseBackend:
             log.warning("building the case will take about %s more", _duration(left))
         return check
 
-    def _write(self, flows, evidence, leases=(), labeller=None, unread=()):
+    def _write(self, flows, evidence, leases=(), labeller=None, unread=(), found_clocks=()):
         try:
-            self.store.write(flows, self.dns, evidence, self.progress, leases, labeller, unread)
+            self.store.write(flows, self.dns, evidence, self.progress, leases, labeller, unread, found_clocks)
         except NotAStore as e:
             raise sources.SourceError(str(e))
         except sqlite3.Error as e:
@@ -672,6 +681,9 @@ class CaseBackend:
             "leases": sum(map(len, self.leases.values())),
             "dhcp_read_as_utc": self.read_as_utc,
             "logons": self.store.logon_count(),
+            "clocks": {"tolerance": round(self.slack, 6), "corrected": sum(c.corrected for c in self.clocks),
+                       "groups": len({c.group for c in self.clocks}), "total": len(self.clocks),
+                       "list": [c._asdict() for c in clocks.by_group(self.clocks)[:MAX_CLOCKS]]},
             "unread": {"files": sum(i.whole for i in self.unread),
                        "in_part": len({i.file for i in self.unread if not i.whole}), "total": len(self.unread),
                        "list": [{"file": i.file, "reason": i.reason, "count": i.count, "whole": i.whole}
@@ -935,7 +947,7 @@ class CaseBackend:
                 return {"nodes": _line_nodes(a, b, start, end, none, none), "edges": [], "truncated": False}
             raise ValidationError(f"no flows from {a} to {b} in that time range")
         up, down = analysis.threat_line(g, a, b, first, last, window, max_hops,
-                                        _Excluded(exclude), max_hosts, _epochs(bounds), marks, TIME_SLACK)
+                                        _Excluded(exclude), max_hosts, _epochs(bounds), marks, self.slack)
         found = [(a, b, [(first, last)], "selected")]
         for reach, role in ((up, "up"), (down, "down")):
             found += [(s, d, iv, role) for s, d, iv in analysis.tree_edges(reach)]
@@ -956,7 +968,7 @@ class CaseBackend:
         max_paths per pair, shortest first."""
         g, where = self._view(scope, moving=True)
         found = analysis.attack_paths(
-            g, marks, window.total_seconds(), max_hops, _Excluded(exclude), TIME_SLACK, _epochs(bounds), max_paths)
+            g, marks, window.total_seconds(), max_hops, _Excluded(exclude), self.slack, _epochs(bounds), max_paths)
         flows = {}
         return {"pairs": [{"from": a, "to": b, "paths": self._paths(paths, flows, marks, where), "truncated": cut}
                           for a, b, paths, cut in found]}
@@ -969,10 +981,10 @@ class CaseBackend:
         g, where = self._view(scope, moving=True)
         blocked, calls = _Excluded(exclude), None
         if marks and a in marks and a in g:
-            calls = analysis.called(g, marks, a, blocked, TIME_SLACK, _epochs(bounds))
+            calls = analysis.called(g, marks, a, blocked, self.slack, _epochs(bounds))
         marks = {**(marks or {}), a: analysis.Mark(since=_epoch(ta)), b: analysis.Mark(by=_epoch(tb))}
         found, truncated = analysis.paths_between(
-            g, a, b, marks, window.total_seconds(), max_hops, blocked, TIME_SLACK, _epochs(bounds), max_paths, calls=calls)
+            g, a, b, marks, window.total_seconds(), max_hops, blocked, self.slack, _epochs(bounds), max_paths, calls=calls)
         return {"paths": self._paths(found, {}, marks, where), "truncated": truncated}
 
     # ---- marks: suspect flows (D16) and exports ------------------------------------------
@@ -993,7 +1005,7 @@ class CaseBackend:
         on_map = {h for pair in drawn for h in pair}
         marks = {h: t for h, t in reached(hosts, flows).items() if h in on_map}
         found = analysis.suspects(self._drawn(edges, marked, where, lo_b, hi_b), marks, window.total_seconds(),
-                                  max_hops, _Excluded(exclude), (lo_b, hi_b), TIME_SLACK)
+                                  max_hops, _Excluded(exclude), (lo_b, hi_b), self.slack)
         part = _parts(on_map, drawn)
         affected = {part[h] for h in marks}
         return {"edges": [self._kept(src, dst, found, marked.get((src, dst), []), where)

@@ -36,11 +36,25 @@ last hop.
 
 `python -m threatbridge.measure`; CI holds floors on it (`tests/test_detection.py`).
 
+### 0.1.0, 2026-12-25: clocks measured (D42)
+
+Now the clocks of two sensors are compared by the connections both saw, and corrected. The attacker's middle
+hop is recorded by a second sensor, 30 seconds behind, that also saw 2% of the other connections. The other
+attackers' numbers are those of the table below.
+
+| Attacker | Suspect hops | Path hops | Chains listed | Steps, every host marked | Most suspect hosts | Most paths | Most line hosts |
+|---|---|---|---|---|---|---|---|
+| crosses sensors 30 s apart | 24/24 | 18/18 | 6/6 | 18/18 | 254 | 7 | 10 |
+
+What the tolerance of 5 seconds costs, where sources share no connections: in the office nobody attacked, 80, 37,
+168 and 52 of 300 pairs are joined by a path, against 80, 37, 168 and 51 without it (in the order of the
+table below).
+
 ### 0.1.0, 2026-12-25: with the rule of D41
 
 The same cases after the search's rule changed (REQUIREMENTS.md, D41): a connection can be used
 while it is open, a marked host can be left at any later time, and a host that connected to a
-marked one may be controlled through it. The clocks are still taken as right.
+marked one may be controlled through it. The clocks were still taken as right.
 
 | Attacker | Suspect hops | Path hops | Chains listed | Steps, every host marked | Most suspect hosts | Most paths | Most line hosts |
 |---|---|---|---|---|---|---|---|
@@ -68,7 +82,7 @@ What it says:
   chains is listed until the Window is as wide as the wait, or that host is marked.
 - With only the victim marked, a call back shows as one suspect step. The hops beyond it (10 of 24)
   become suspect once the host that called is marked too.
-- Sensors 30 seconds apart still break two chains in six (fix plan item 26).
+- Sensors 30 seconds apart still break two chains in six (fixed since, D42: the section above).
 - The price is more false paths where nobody attacked: 80 pairs in 300 joined (it was 35), and 168 (it was
   47) with a management server, whose sessions reach everything. When the marks also say since when the
   attacker was active, 37 and 51. A path between two marked hosts is a lead, not a finding.

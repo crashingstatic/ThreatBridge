@@ -248,6 +248,7 @@ def test_graph_keeps_every_flow():
 def test_summary(backend):
     assert backend.summary() == {"flows": 9, "refused": 0, "denied": 0, "hosts": 7, "start": "2024-05-01T12:00:10.000Z",
                                  "end": "2024-05-01T13:23:21.000Z", "dns_names": 0, "leases": 0, "dhcp_read_as_utc": [], "logons": 0,
+                                 "clocks": {"tolerance": 0.001, "corrected": 0, "groups": 0, "total": 0, "list": []},
                                  "unread": {"files": 0, "in_part": 0, "total": 0, "list": []}}
 
 
@@ -405,6 +406,7 @@ def test_an_empty_case_works_end_to_end(tmp_path):
     c = case_client(tmp_path, [])
     assert c.get("/api/config").get_json()["case"] == {
         "flows": 0, "refused": 0, "denied": 0, "hosts": 0, "start": None, "end": None, "dns_names": 0, "leases": 0, "dhcp_read_as_utc": [], "logons": 0,
+                                 "clocks": {"tolerance": 0.001, "corrected": 0, "groups": 0, "total": 0, "list": []},
                                  "unread": {"files": 0, "in_part": 0, "total": 0, "list": []}}
     assert c.get(f"/api/resolve?ip={H}&direction=in").status_code == 200
     assert c.get(f"/api/neighbors?ip={H}&ts=2024-05-01T12:00:00Z").get_json()["peers"] == []

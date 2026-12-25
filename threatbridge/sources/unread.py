@@ -65,16 +65,17 @@ def attempt(read, path, *args):
 
 class Unread:
     """The list. `strict`: for a caller with nowhere to put it, a file that can't be read is an
-    error (SourceError)."""
+    error (SourceError). `quiet`: for files read again, nothing is logged."""
 
-    def __init__(self, strict=False):
-        self.strict, self.reading, self.items = strict, False, []
+    def __init__(self, strict=False, quiet=False):
+        self.strict, self.quiet, self.reading, self.items = strict, quiet, False, []
 
     def whole(self, path, reason, ask=True):
         item = NotRead(str(path), reason, None, True, ask, self.reading)
         if self.strict and ask:
             raise SourceError(str(item))
-        log.log(logging.WARNING if ask else logging.INFO, "not read: %s", item)
+        if not self.quiet:
+            log.log(logging.WARNING if ask else logging.INFO, "not read: %s", item)
         self.items.append(item)
 
     def failed(self, path, error, ask=True):
@@ -82,7 +83,8 @@ class Unread:
 
     def part(self, path, reason, count=None):
         item = NotRead(str(path), reason, count, reading=self.reading)
-        log.warning("%s", item)
+        if not self.quiet:
+            log.warning("%s", item)
         self.items.append(item)
 
     def parts(self, path, left):

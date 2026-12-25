@@ -107,6 +107,10 @@ class Config:
     logon_tolerance: str = "2m"
     hosts_file: str = None
 
+    # How far apart the clocks of evidence sources may be that saw no connections in common to tell
+    # it from (D42): times are compared with this tolerance.
+    clock_tolerance: str = "5s"
+
     # The time zone Windows DHCP server audit logs are written in (their server's), an IANA name.
     dhcp_timezone: str = ""
 

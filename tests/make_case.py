@@ -20,6 +20,8 @@ over WinRM from 10.0.0.5, then CORP\\admin to DC01 over remote desktop from 10.0
 
 10.7.0.1 -> 10.7.0.2, ports 1001 to 1003: refused.
 
+A second sensor (branch.pcap), its clock 30 seconds behind, saw the 12 routes too.
+
 Not read: 100 bytes of junk at the end of the capture, and notes.txt.
 
 And on hosts of their own: a beacon, 10.8.0.5 -> 198.51.100.9 (443) about every minute (10%
@@ -106,9 +108,12 @@ def beacon():
 
 def main(outdir):
     os.makedirs(outdir, exist_ok=True)
-    packets = []
+    packets, branch = [], []
     for i, (c, s, port, t) in enumerate(CONNECTIONS + BUSY + FAN + STORY + beacon()):
-        packets += [(t, tcp(c, s, 50000 + i, port, SYN)), (t + 0.001, tcp(s, c, port, 50000 + i, SYN | ACK))]
+        both = [(t, tcp(c, s, 50000 + i, port, SYN)), (t + 0.001, tcp(s, c, port, 50000 + i, SYN | ACK))]
+        packets += both
+        if (c, s, port, t) in FAN:
+            branch += [(seen - 30, packet) for seen, packet in both]
     for port in (1001, 1002, 1003):
         packets += [(T + port, tcp("10.7.0.1", "10.7.0.2", 50000, port, SYN)),
                     (T + port + 0.001, tcp("10.7.0.2", "10.7.0.1", port, 50000, RST | ACK))]
@@ -122,6 +127,7 @@ def main(outdir):
         packets += [(T - 1200 + k, udp("10.0.0.9", "10.0.0.53", 40000, 53, b"q")),
                     (T - 1199.99 + k, udp("10.0.0.53", "10.0.0.9", 53, 40000, dns_answer(name, [(name, "A", ip)])))]
     write_pcap(os.path.join(outdir, "chain.pcap"), sorted(packets, key=lambda p: p[0]))
+    write_pcap(os.path.join(outdir, "branch.pcap"), sorted(branch, key=lambda p: p[0]))
     with open(os.path.join(outdir, "chain.pcap"), "ab") as fh:
         fh.write(b"\xff" * 100)                    # damage: skipped, and told (D39)
     with open(os.path.join(outdir, "notes.txt"), "w") as fh:

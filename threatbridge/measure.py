@@ -22,7 +22,7 @@ hosts active over the chain's span, with the time it took.
 The first chains (chains()) move forward every 10 to 40 minutes, which is the very rule the
 search follows, so they can only show that something broke. The other attackers (ATTACKERS)
 don't keep to it: they wait for days, use sessions that were already open, are called back by
-their victims, or are seen by sensors whose clocks differ. And an office with no attack at all
+their victims, or are seen by two sensors whose clocks differ (corrected as a case's are). And an office with no attack at all
 (no_attack()) shows what the search finds where there is nothing to find.
 
 The synthetic cases run in CI (tests/test_detection.py); public data with ground truth runs
@@ -33,6 +33,7 @@ through threatbridge/lanl.py (docs/RESULTS.md).
 import random
 import time
 from collections import namedtuple
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -42,6 +43,7 @@ from .config import Config
 from .analysis import Mark
 from .graph import build_graph, count_open
 from .model import Flow
+from .sources import clocks
 
 T0 = 1_714_564_800.0                      # 2024-05-01T12:00:00Z
 DC, DNS, PROXY, FILES = "10.0.0.1", "10.0.0.53", "10.0.0.80", "10.0.0.20"
@@ -165,14 +167,33 @@ def is_called_back(chain, rng):
     return chain._replace(hops=[(b, a, 4444, t + rng.uniform(1, 20)), *rest], route=_route(chain))
 
 
-def crosses_sensors(chain, rng, off=-30):
-    """The same hops 5 to 20 seconds apart, as a script makes them, the middle one recorded by a
-    sensor whose clock is 30 seconds behind."""
+def crosses_sensors(chain, rng):
+    """The same hops 5 to 20 seconds apart, as a script makes them, the middle one recorded by
+    another sensor (two_sensors)."""
     t, times = chain.entry[1], []
-    for i in range(len(chain.hops)):
+    for _ in chain.hops:
         t += rng.uniform(5, 20)
-        times.append(t + (off if i == 1 else 0))
+        times.append(t)
     return chain._replace(hops=_moved(chain, times))
+
+
+def two_sensors(flows, found_chains, rng, behind=30.0, shared=0.02):
+    """`flows` as a case has them if two sensors recorded them: the second saw the middle hop of each chain
+    and a `shared` part of the rest, its clock `behind` seconds behind. The clocks are measured
+    and corrected as a case's are (sources/clocks.py)."""
+    middle = {(s, d, t) for c in found_chains for s, d, _, t in c.hops[1:2]}
+    first = [f for f in flows if (f.src, f.dst, f.start) not in middle]
+    second = [replace(f, start=f.start - behind, end=f.end - behind) for f in flows
+              if (f.src, f.dst, f.start) in middle or rng.random() < shared]
+    sources = []
+    for name, seen in (("first", first), ("second", second)):
+        starts = clocks.Starts()
+        for f in seen:
+            if f.proto == "tcp":
+                starts.add(clocks.ends_of(f), f.start)
+        sources.append(clocks.Source(name, 1, starts))
+    _, (_, shift) = clocks.measure(sources)
+    return first + ([replace(f, start=shift.corrected(f.start), end=shift.corrected(f.end)) for f in second] if shift else second)
 
 
 ATTACKERS = {"waits 1 to 3 days": (waits_for_days, 14), "uses open sessions": (uses_open_sessions, 1),
@@ -275,7 +296,8 @@ def attacks(seed=1):
         flows, ws = office(seed, hours=24 * days, n=30_000 * days)
         rng = random.Random(seed + k)
         found = [as_done(c, rng) for c in chains(*office(seed), seed + 1)]
-        yield name, _case(inject(flows, found, seed + 2)), found
+        flows = inject(flows, found, seed + 2)
+        yield name, _case(two_sensors(flows, found, rng) if as_done is crosses_sensors else flows), found
 
 
 def _case(flows):
