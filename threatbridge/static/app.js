@@ -144,6 +144,25 @@
 
   const hintItem = (text) => el("li", { className: "hint", textContent: text });
 
+  // ---- the side panel: its parts fold (D49), as the analyst left them in this browser. A part that has
+  // what was just asked for opens. Beside its title: how much is in it.
+  const PANEL_KEPT = "threatbridge-panel";
+  const unfolded = {};
+  try { Object.assign(unfolded, JSON.parse(localStorage.getItem(PANEL_KEPT) || "{}")); } catch (_) { /* storage blocked */ }
+  for (const part of document.querySelectorAll("#panel > .part")) {
+    if (typeof unfolded[part.id] === "boolean") part.open = unfolded[part.id];
+    part.querySelector("summary").addEventListener("click", () => {
+      unfolded[part.id] = !part.open;                 // as it is once this click has done its work
+      try { localStorage.setItem(PANEL_KEPT, JSON.stringify(unfolded)); } catch (_) { /* storage blocked */ }
+    });
+  }
+  // Open the part `id`, and bring it into view unless the analyst is already at work in it.
+  function unfold(id) {
+    $(id).open = true;
+    if (!$(id).contains(document.activeElement)) $("panel").scrollTop += $(id).getBoundingClientRect().top - $("panel").getBoundingClientRect().top;
+  }
+  const count = (id, text) => { $(`${id}-count`).textContent = typeof text === "number" ? text.toLocaleString("en-US") : text; };
+
   // An element that acts on a click, and on Enter or Space when it has the focus (D33).
   function clickable(node, action) {
     node.tabIndex = 0;
@@ -983,7 +1002,8 @@
     coming = null;
     clearHighlight();
     cy.elements().remove();
-    document.querySelectorAll("button.add-line").forEach((b) => b.remove());   // a line of the old map
+    detailsFor = flowsFor = lastFlows = null;
+    $("detail-body").replaceChildren();            // of the old map
   }
 
   // What the side panel tells of a map's own queries, for a map that has none of them.
@@ -1199,8 +1219,9 @@
   }
 
   function renderFlows(conn, r) {
-    lastFlows = r;
     let section = $("flows");
+    const stay = section && lastFlows && lastFlows.offset === r.offset ? section.querySelector("ol").scrollTop : 0;
+    lastFlows = r;
     if (!section) $("detail-body").append(section = el("section", { id: "flows" }));
     const page = (label, offset, enabled) => button(label, () => loadFlows(conn, offset), { disabled: !enabled });
     const last = Math.max(0, Math.floor((r.total - 1) / FLOW_PAGE) * FLOW_PAGE);
@@ -1223,6 +1244,7 @@
       return li;
     }));
     section.replaceChildren(el("h3", { textContent: "Flows, oldest first" }), pager, list);
+    list.scrollTop = stay;             // a flow marked in the middle of it stays under the pointer
   }
 
   // A flow's own actions: mark it compromised (D15), and in Security Onion mode its packets.
@@ -1436,6 +1458,7 @@
 
   // A click selects, a double click expands (owner, 2026-12-25). Neither a click on a connection
   // nor what it lights up adds hosts (D46).
+  cy.on("tap", "node, edge", () => { $("panel").scrollTop = 0; });       // where the details are
   cy.on("tap", "node", (evt) => nodeDetails(evt.target));
   cy.on("dbltap", "node", (evt) => { expand(evt.target.id(), $("direction").value).catch(fail); });
   cy.on("tap", "edge", (evt) => {
@@ -1841,6 +1864,7 @@
   }
 
   function renderExcludes(r) {
+    count("excludes", r.entries.length);
     $("exclude-list").replaceChildren(...r.entries.map((entry) => {
       const resolved = (r.resolved || {})[entry];
       return listEntry(entry, resolved && resolutionText(resolved), "Remove", () => removeExclude(entry));
@@ -1918,7 +1942,7 @@
     const off = lineOffMap(r).hosts;
     setStatus(`Threat line through ${q.a} → ${q.b}: ${count("up")} earlier host(s) (violet), ` +
               `${count("down")} later host(s) (teal)${off ? `, ${off} of them not on the map` : ""}; ` +
-              `≤ ${cfg.threat_hops} hops, ≤ ${q.window} at a host nobody marked. Click the background to clear.` +
+              `≤ ${cfg.threat_hops} hops, ≤ ${q.window} at a host nobody marked.` +
               (r.truncated ? " WARNING: stopped at the host limit; the line is incomplete." : ""), false, r.truncated);
   }
 
@@ -2004,6 +2028,7 @@
   }
 
   function renderCompromised(rows) {
+    count("compromised-section", rows.length);
     $("compromised-list").replaceChildren(...rows.map((h) => {
       const through = h.count - (h.direct ? 1 : 0);
       return listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`,
@@ -2407,8 +2432,7 @@
     }
     clickable(li, () => {
       focus(pathElements(p));
-      setStatus(`${what} ${hosts[0]} → ${hosts[hosts.length - 1]}, ${p.hops.length} hop(s). ` +
-                "Click the background to clear.");
+      setStatus(`${what} ${hosts[0]} → ${hosts[hosts.length - 1]}, ${p.hops.length} hop(s)`);
       showPathTimeline(p, what);
     });
     return li;
@@ -2455,11 +2479,14 @@
     shownPaths = pathsWith = null;
     pathsMissing = why;
     drawPaths([], "attack");
+    count("paths", "");
     const li = hintItem(why);
     if (again) li.append(" ", button(again, () => refreshPaths(false, true)));
     $("path-list").replaceChildren(li);
   }
 
+  const PATHS_SHOWN = 3;            // of each pair of hosts, until the analyst asks for the rest
+  const openPairs = new Set();      // the pairs asked for: "from->to"
   const absentText = (hosts) => `Not in the evidence: ${hosts.join(", ")}`;
 
   function showPaths(r, quiet) {
@@ -2475,14 +2502,16 @@
       const head = el("li", { className: "pair" }, el("span", { textContent: `${pair.from} → ${pair.to}: ` +
         (pair.truncated ? `first ${pair.paths.length} paths` : `${pair.paths.length} path(s)`) }));
       if (pair.truncated) head.append(button("Show all", () => findRoutesBetween(pair.from, pair.to)));
-      return [head, ...pair.paths.map((p) => pathItem(p, "Attack path"))];
+      const id = `${pair.from}->${pair.to}`, items = pair.paths.map((p) => pathItem(p, "Attack path"));
+      if (items.length <= PATHS_SHOWN + 1 || openPairs.has(id)) return [head, ...items];
+      const rest = items.splice(PATHS_SHOWN), more = el("li", { className: "more" });
+      more.append(button(`${rest.length} more`, () => { openPairs.add(id); more.replaceWith(...rest); rest[0].focus(); }));
+      return [head, ...items, more];
     }));
-    if (!r.pairs.length) {
-      ul.append(hintItem(compromised.size < 2 ? "Mark at least two hosts as compromised."
-                                              : "No time-consistent path between the marked hosts."));
-    }
+    if (!r.pairs.length && compromised.size > 1) ul.append(hintItem("No time-consistent path between the marked hosts."));
     if (r.absent.length) ul.append(hintItem(absentText(r.absent)));
     const more = r.pairs.some((pair) => pair.truncated) ? "+" : "";
+    count("paths", compromised.size > 1 ? `${paths.length.toLocaleString("en-US")}${more}` : "");
     if (!quiet) setStatus(`${paths.length}${more} attack path(s) between ${compromised.size} compromised host(s)`);
   }
 
@@ -2500,6 +2529,7 @@
     $(`route-${end}-time`).value = compromiseTime(ip, end);
     const otherIp = $(`route-${other}`).value.trim();
     if (otherIp && otherIp !== ip) return findRoutes();
+    unfold("routes");
     $(`route-${other}`).focus();
     setStatus(`Now enter the host to find paths ${end === "src" ? "to" : "from"} (side panel)`);
     return null;
@@ -2514,6 +2544,7 @@
   }
 
   async function findRoutes() {
+    unfold("routes");
     const src = $("route-src").value.trim(), dst = $("route-dst").value.trim();
     if (!src || !dst) { setStatus("Enter both hosts to find the paths between them", true); return; }
     const q = { op: "routes", src, dst, src_time: $("route-src-time").value.trim(),
@@ -2536,8 +2567,8 @@
       const edges = cy.edges(".route");
       focus(edges.union(edges.connectedNodes()));
     }
-    setStatus(`${$("route-summary").textContent} At most ${cfg.threat_hops} hops, ${q.window} at a host nobody marked.` +
-              (r.paths.length ? " Click the background to clear." : ""), false, r.truncated);
+    setStatus(`${$("route-summary").textContent} At most ${cfg.threat_hops} hops, ${q.window} at a host nobody marked.`,
+              false, r.truncated);
   }
 
   // Every path between two hosts, drawn and listed.
@@ -2598,6 +2629,7 @@
     flagged = { beacons: new Map(), long: new Map() };
     for (const b of r.beacons) if (!flagged.beacons.has(`${b.src}->${b.dst}`)) flagged.beacons.set(`${b.src}->${b.dst}`, b);
     for (const p of r.long) flagged.long.set(`${p.src}->${p.dst}`, p);
+    count("flagged", [[r.beacons_total, "beacon(s)"], [r.long_total, "long"]].map(([k, what]) => `${k.toLocaleString("en-US")} ${what}`).join(", "));
     flaggedList("beacon-list", r.beacons, r.beacons_total, beaconText);
     flaggedList("long-list", r.long, r.long_total, (p) => `${p.flows} long flow(s), the longest ${duration(p.longest)}`);
     markFlags();
@@ -2620,6 +2652,7 @@
   // ---- who talked to it (ATK-11): the inside hosts that exchanged flows with an address, a
   // network or a domain name. The first N (the toolbar's) go on the map; the rest are listed.
   async function findContacts(target) {
+    unfold("contacts");
     const q = { op: "contacts", target, limit: settingsNow().limit };
     setStatus(`Looking for inside hosts that talked to ${target}…`);
     const r = await logged(q);
@@ -2771,6 +2804,18 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     long: ["edge[?long]", "edge", { long: true }], up: ["edge.up", "edge", {}, "up"], down: ["edge.down", "edge", {}, "down"],
   };
 
+  // What on the map an entry explains.
+  const explained = (kind) => cy.elements(LEGEND[kind][0]).not(".mark-hidden").not(kind.endsWith("-line") ? COVERED : null);
+
+  // The page's legend has what is on the map, once it stops changing.
+  let legendTimer = null;
+  function showLegend() {
+    legendTimer = null;
+    for (const sample of document.querySelectorAll(".legend > span > .sw")) sample.parentNode.hidden = explained(sample.classList[1]).empty();
+  }
+  cy.on("add remove data class", () => { legendTimer = legendTimer || setTimeout(showLegend, 100); });
+  showLegend();
+
   // The legend of what is on the map, `width` wide: drawn as the map is, by the same styles.
   function legendPicture(width) {
     const elements = [], pen = document.createElement("canvas").getContext("2d"), LINE = 26, SAMPLE = 44;
@@ -2779,9 +2824,9 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const put = (id, at, data, classes) => elements.push({ data: Object.assign({ id, label: "" }, data), classes, position: { x: at, y } });
     for (const entry of document.querySelectorAll(".legend > span")) {
       const kind = entry.querySelector(".sw").classList[1], text = entry.textContent.trim();
-      const [selector, group, data, classes] = LEGEND[kind], wide = SAMPLE + pen.measureText(text).width + 24;
-      const there = cy.elements(selector).not(".mark-hidden");
-      if (there.not(kind.endsWith("-line") ? COVERED : null).empty()) continue;
+      const [, group, data, classes] = LEGEND[kind], wide = SAMPLE + pen.measureText(text).width + 24;
+      const there = explained(kind);
+      if (there.empty()) continue;
       if (kind === "root") data.compromised = there[0].data("compromised");
       if (x && x + wide > width) { x = 0; y += LINE; }
       if (group === "node") put(kind, x + SAMPLE / 2, data, classes);
@@ -3233,6 +3278,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
   }
 
   function renderSessions(list) {
+    count("sessions", list.length);
     const ul = $("session-list");
     ul.replaceChildren(...list.map((saved) => {
       const li = listEntry(saved.name, `saved ${saved.saved}`, "Delete", () => deleteSession(saved.name));
@@ -3240,7 +3286,6 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       clickable(li.firstChild, () => openSession(saved.name).catch(fail));
       return li;
     }));
-    if (!list.length) ul.append(hintItem("No saved maps yet."));
   }
 
   // Saved for everyone; a name already taken is replaced only once the analyst agrees.
@@ -3304,7 +3349,6 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     $("routes").hidden = !cfg.analysis;
     $("contacts").hidden = !cfg.contacts;
     $("flagged").hidden = !cfg.flagged;
-    $("legend-shared").hidden = !hasLeases();
     loadFlagged().catch(() => {});
     try { showShared(await getJSON("/api/compromised"), true); } catch (_) { /* none */ }
     setInterval(pollMarks, (cfg.marks_poll || 5) * 1000);
@@ -3347,7 +3391,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
 
   function showClocks(k) {
     $("clocks").hidden = !k.corrected && k.groups < 2;
-    $("clocks-summary").textContent = clocksText(k);
+    count("clocks", clocksText(k));
     $("clocks-list").replaceChildren(
       ...k.list.map((c) => el("li", {}, el("span", {}, clockName(c), el("small", { className: "resolved", textContent: clockText(c, k.list) })))),
       ...(k.total > k.list.length ? [el("li", { textContent: `${(k.total - k.list.length).toLocaleString("en-US")} more` })] : []));
@@ -3360,7 +3404,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
 
   function showNotRead(u) {
     $("not-read").hidden = !u.total;
-    $("not-read-summary").textContent = notReadText(u);
+    count("not-read", notReadText(u));
     $("not-read-list").replaceChildren(
       ...u.list.map((i) => el("li", {}, el("span", {}, i.file, el("small", { className: "resolved", textContent: notReadReason(i) })))),
       ...(u.total > u.list.length ? [el("li", { textContent: `${(u.total - u.list.length).toLocaleString("en-US")} more` })] : []));

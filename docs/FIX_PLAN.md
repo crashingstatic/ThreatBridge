@@ -367,7 +367,7 @@ so a 2024 case is searched in December 2026 and finds nothing.
 the evidence, the time is outside it, a filter hides everything. The first map of a workstation is often one
 host, because the default looks inward.
 
-**43. The side panel buries things (medium, medium).** `static/index.html`. Seven hint blocks remain, against the owner's
+**43. The side panel buries things (medium, medium) — done, 2026-12-25.** `static/index.html`. Seven hint blocks remain, against the owner's
 decision. In the test intrusion the panel was 13,000 px tall, most of it the
 beacon list (*reported*).
 

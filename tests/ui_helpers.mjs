@@ -26,6 +26,12 @@ export async function launch({ context = {}, expected = null, base = null } = {}
     const url = new URL(base);
     await ctx.addCookies([{ name: `tb_token_${url.port}`, value: process.env.TB_TOKEN, url: url.origin }]);
   }
+  // The side panel's parts unfolded, as an analyst who uses them all would have left them (D49).
+  await ctx.addInitScript((ids) => {
+    if (!localStorage.getItem("threatbridge-panel")) {
+      localStorage.setItem("threatbridge-panel", JSON.stringify(Object.fromEntries(ids.map((id) => [id, true]))));
+    }
+  }, ["routes", "contacts", "flagged", "sessions", "excludes"]);
   const page = await ctx.newPage();
   if (COVERAGE_DIR) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   const errors = [];

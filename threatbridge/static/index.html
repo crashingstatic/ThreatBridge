@@ -74,17 +74,11 @@
         </div>
       </section>
     </div>
-    <aside id="details">
-      <h2>Details</h2>
-      <div id="detail-body"><p class="hint">Click a host to see its details, double-click it to expand it in the selected
-        direction. Click a connection to list its flows in time order and trace its threat line
-        (post-mortem cases). The time range, when set, limits everything shown.
-        Right-click a host or connection for more, such as marking a host compromised or a
-        Security Onion filter for two hosts. A flow in a connection's list can be marked
-        compromised too. Filters (toolbar) narrow every query, for example
-        <code>(SMB || TLS) &amp;&amp; sport 42000</code> or <code>NOT DNS AND bytes &gt; 10000</code>.</p></div>
-      <section id="compromised-section">
-        <h2>Compromised hosts</h2>
+    <aside id="details" aria-label="Side panel">
+      <div id="panel">
+      <section id="selected"><h2>Details</h2><div id="detail-body"></div></section>
+      <details id="compromised-section" class="part" open>
+        <summary><h2>Compromised hosts</h2> <span id="compromised-section-count" class="count"></span></summary>
         <p id="local-marks" class="local-marks" hidden>Showing the marks saved with <span id="local-marks-name"></span>,
           not the shared ones. Changes stay in this map until you share them.
           <button id="share-marks" type="button">Share</button></p>
@@ -101,18 +95,13 @@
         <ul id="marked-flow-list" class="entries"></ul>
         <div class="file-buttons"><button id="export-csv" type="button">Export CSV</button>
           <button id="report" type="button">Report</button></div>
-      </section>
-      <section id="paths">
-        <h2>Attack paths</h2>
-        <p class="hint">Time-consistent paths between compromised hosts, recomputed on every change:
-          up to 10 per pair, shortest first.</p>
+      </details>
+      <details id="paths" class="part" open>
+        <summary><h2>Attack paths</h2> <span id="paths-count" class="count"></span></summary>
         <ul id="path-list" class="entries"></ul>
-      </section>
-      <section id="routes">
-        <h2>Paths between two hosts</h2>
-        <p class="hint">Every way an attacker on the first host could have reached the second over
-          connections in the evidence, in time order, waiting at most the Window at a host nobody
-          marked.</p>
+      </details>
+      <details id="routes" class="part">
+        <summary><h2>Paths between two hosts</h2></summary>
         <form id="route-form" class="entry-form route-form">
           <input id="route-src" placeholder="from, e.g. 10.4.0.2" spellcheck="false" autocomplete="off" aria-label="From host">
           <input id="route-src-time" placeholder="active from (UTC)" spellcheck="false" autocomplete="off"
@@ -124,9 +113,9 @@
         </form>
         <p id="route-summary" class="hint"></p>
         <ul id="route-list" class="entries"></ul>
-      </section>
-      <section id="contacts" hidden>
-        <h2>Who talked to it</h2>
+      </details>
+      <details id="contacts" class="part" hidden>
+        <summary><h2>Who talked to it</h2></summary>
         <form id="contact-form" class="entry-form">
           <input id="contact-target" placeholder="address, network or domain" spellcheck="false" autocomplete="off"
                  aria-label="Address, network or domain">
@@ -134,32 +123,24 @@
         </form>
         <p id="contact-summary" class="hint"></p>
         <ul id="contact-list" class="entries"></ul>
-      </section>
-      <section id="flagged" hidden>
-        <h2>Beacons and long connections</h2>
+      </details>
+      <details id="flagged" class="part" hidden>
+        <summary><h2>Beacons and long connections</h2> <span id="flagged-count" class="count"></span></summary>
         <h3>Beacons</h3>
         <ul id="beacon-list" class="entries"></ul>
         <h3>Long connections</h3>
         <ul id="long-list" class="entries"></ul>
-      </section>
-      <section id="clocks" hidden>
-        <h2>Clocks</h2>
-        <details>
-          <summary id="clocks-summary"></summary>
-          <ul id="clocks-list" class="entries"></ul>
-        </details>
-      </section>
-      <section id="not-read" hidden>
-        <h2>Not read</h2>
-        <details>
-          <summary id="not-read-summary"></summary>
-          <ul id="not-read-list" class="entries"></ul>
-        </details>
-      </section>
-      <section id="sessions">
-        <h2>Saved maps</h2>
-        <p class="hint">Maps saved here are shared with every analyst; click one to open it. A file
-          keeps a map for yourself or to pass on.</p>
+      </details>
+      <details id="clocks" class="part" hidden>
+        <summary><h2>Clocks</h2> <span id="clocks-count" class="count"></span></summary>
+        <ul id="clocks-list" class="entries"></ul>
+      </details>
+      <details id="not-read" class="part" hidden>
+        <summary><h2>Not read</h2> <span id="not-read-count" class="count"></span></summary>
+        <ul id="not-read-list" class="entries"></ul>
+      </details>
+      <details id="sessions" class="part">
+        <summary><h2>Saved maps</h2> <span id="sessions-count" class="count"></span></summary>
         <form id="session-form" class="entry-form">
           <input id="session-name" placeholder="name, e.g. incident 42" spellcheck="false" autocomplete="off" aria-label="Map name">
           <button type="submit">Save</button>
@@ -170,21 +151,18 @@
           <input id="session-file" type="file" accept=".json,application/json" hidden aria-label="Map file">
         </div>
         <ul id="session-list" class="entries"></ul>
-      </section>
-      <section id="excludes">
-        <h2>Shared exclude list</h2>
-        <p class="hint">IPs, CIDRs and domain names hidden from every analyst's maps and never
-          crossed by threat lines or attack paths. A domain stands for the addresses it had in the
-          capture's DNS answers and in a live lookup; <code>*.example.com</code> matches capture
-          answers only.</p>
+      </details>
+      <details id="excludes" class="part">
+        <summary><h2>Shared exclude list</h2> <span id="excludes-count" class="count"></span></summary>
         <form id="exclude-form" class="entry-form">
           <input id="exclude-input" placeholder="10.0.0.53, 10.0.0.0/24 or updates.example.com" spellcheck="false" autocomplete="off"
                  aria-label="Entry for the shared exclude list">
           <button type="submit">Add</button>
         </form>
         <ul id="exclude-list" class="entries"></ul>
-      </section>
-      <div class="legend">
+      </details>
+      </div>
+      <div class="legend" aria-label="Legend">
         <span><span class="sw root"></span> IOC host</span>
         <span><span class="sw outside"></span> outside address</span>
         <span><span class="sw wider"></span> more bytes</span>
@@ -195,7 +173,7 @@
         <span><span class="sw called-line"></span> suspect, connected to a compromised host</span>
         <span><span class="sw attack"></span> attack path</span>
         <span><span class="sw route"></span> path between two hosts</span>
-        <span id="legend-shared" hidden><span class="sw shared"></span> address held by several machines</span>
+        <span><span class="sw shared"></span> address held by several machines</span>
         <span><span class="sw beacon"></span> beacon</span>
         <span><span class="sw long"></span> long connection</span>
         <span><span class="sw up"></span> threat line: earlier</span>

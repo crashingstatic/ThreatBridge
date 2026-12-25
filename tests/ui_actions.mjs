@@ -85,10 +85,8 @@ try {
   await page.selectOption("#direction", "in");
   await waitStatus(/^Case: \d+ flows between \d+ hosts, 2024-/);
   assert.deepEqual(await ids(), []);
-  await page.waitForSelector("#path-list li.hint");
-  assert.equal(await page.textContent("#path-list li.hint"), "Mark at least two hosts as compromised.");
-  await page.waitForSelector("#session-list li.hint");
-  assert.equal(await page.textContent("#session-list li.hint"), "No saved maps yet.");
+  await page.waitForFunction(() => document.getElementById("sessions-count").textContent === "0");
+  assert.deepEqual([await page.innerHTML("#path-list"), await page.innerHTML("#session-list")], ["", ""]);
   assert.equal(await page.getAttribute("#ts", "placeholder"), "blank = end of data");
   await page.selectOption("#direction", "out");
   assert.equal(await page.getAttribute("#ts", "placeholder"), "blank = start of data");
@@ -355,7 +353,13 @@ try {
   await page.waitForSelector("#path-list li.pair button");
   await waitStatus(/^10\+ attack path\(s\) between 2 compromised host\(s\)$/);
   assert.equal(await page.textContent("#path-list li.pair span"), "10.0.2.1 → 10.0.2.2: first 10 paths");
-  assert.equal(await page.$$eval("#path-list li.path", (l) => l.length), 10);
+  // Three of each pair at first (D49), the rest on request, and they stay.
+  assert.equal(await page.locator("#path-list li.path").count(), 3);
+  assert.equal(await page.textContent("#paths-count"), "10+");
+  await page.click("#path-list li.more button");
+  assert.equal(await page.locator("#path-list li.path").count(), 10);
+  assert.equal(await page.locator("#path-list li.more").count(), 0);
+  assert.ok(await page.$eval("#path-list li.path:nth-child(5)", (li) => li === document.activeElement), "the first of them has the focus");
   assert.ok((await ids()).includes("10.0.2.2") && (await ids()).includes("10.0.2.10"), "paths add their hosts");
   assert.deepEqual(await othersSee("#compromised-list li"),
                    ["10.0.2.1 @ time unknown", "10.0.2.2 @ 2024-05-01T13:00:00.000Z"]);
@@ -437,6 +441,20 @@ try {
   await turn("Older", "51–100 of 120");
   await turn("First", "1–50 of 120");
   await shot("flow-pages");
+  // A flow marked, and unmarked, in the middle of the list: the list stays where it was.
+  const thirtieth = page.locator("#flows li:nth-child(30) button.mark"), listTop = () => page.$eval("#flows ol", (o) => o.scrollTop);
+  await thirtieth.scrollIntoViewIfNeeded();
+  const scrolled = await listTop();
+  assert.ok(scrolled > 100, `${scrolled}`);
+  await thirtieth.click();
+  await page.waitForFunction(() => document.querySelector("#flows li:nth-child(30) button.mark").textContent === "Unmark");
+  assert.equal(await listTop(), scrolled);
+  await accepting(page, /^Unmark the flow /, () => thirtieth.click());
+  await page.waitForFunction(() => document.querySelector("#flows li:nth-child(30) button.mark").textContent === "Mark compromised");
+  assert.equal(await listTop(), scrolled);
+  await settled();
+  await turn("Newer", "51–100 of 120");
+  assert.equal(await listTop(), 0, "another page from its start");
   await map("10.0.1.1", "out");
   assert.deepEqual(await contacts("10.0.1.2"), [FIRST, LAST]);
   p = await at(edge("10.0.1.1", "10.0.1.2"), "edge");
@@ -582,6 +600,7 @@ try {
   await page.waitForFunction(() => !document.getElementById("busy").hidden);
   await page.click("#cancel");
   await says("The search stopped early. Search again");
+  assert.equal(await page.textContent("#paths-count"), "", "no count of what wasn't searched");
   await waitStatus(/^Cancelled$/);
   await page.click("#path-list button");
   await settled();
@@ -749,11 +768,11 @@ try {
   };
   await page.fill("#window", "5m");
   await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 0 earlier host(s) (violet), 0 later host(s) (teal); " +
-                 "≤ 6 hops, ≤ 5m at a host nobody marked. Click the background to clear.");
+                 "≤ 6 hops, ≤ 5m at a host nobody marked.");
   await page.fill("#window", "24h");
   await page.fill("#range-from", "2024-05-01T12:05:00Z");
   await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 0 earlier host(s) (violet), 1 later host(s) (teal), " +
-                 "1 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
+                 "1 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked.");
   await page.fill("#range-from", "");
   const T5 = "2024-05-01T12:10:00.000Z";
   await page.route("**/api/threatline?*", (route) => route.fulfill({ json: { a: "10.0.0.5", b: "10.0.0.9", truncated: true,
@@ -764,7 +783,7 @@ try {
             { source: "10.0.0.9", target: "192.0.2.50", role: "down", count: 1, first_seen: T5, last_seen: T5, ports: [22],
               protocols: ["ssh"] }] } }));
   await lineSays("Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), 1 later host(s) (teal), " +
-                 "1 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear. " +
+                 "1 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. " +
                  "WARNING: stopped at the host limit; the line is incomplete.");
   assert.ok(await statusIs("warn"));
   assert.equal(await page.textContent("#line-timeline button.add-line"), "Add 1 host and 2 connections to the map");
@@ -915,7 +934,7 @@ try {
   assert.deepEqual(pathsDoc.marks.hosts.map((h) => [h.ip, h.time]),
                    [["203.0.113.66", null], ["10.0.0.20", "2024-05-01T12:20:00.000Z"]]);
   await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('203.0.113.66') button"));
-  await page.waitForSelector("#path-list li.hint >> text=Mark at least two hosts as compromised.");
+  await page.waitForFunction(() => !document.getElementById("path-list").firstChild);
   assert.ok(!(await attackDrawn()));
   await openFile(page, "with-paths.json", pathsDoc);              // its marks, so its paths, come back
   await waitStatus(/^Opened with-paths\.json: /);
@@ -967,7 +986,7 @@ try {
   answer((d) => d.accept());
   await page.click("#session-list li:has-text('incident 42') button");
   await waitStatus(/^Deleted the saved map "incident 42"$/);
-  await page.waitForSelector("#session-list li.hint");
+  await page.waitForFunction(() => document.getElementById("sessions-count").textContent === "0");
   await page.selectOption("#order", "top");
   await page.fill("#limit", "50");
   await page.fill("#range-to", "");

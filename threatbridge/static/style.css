@@ -36,7 +36,7 @@ label.button input { display: none; }
 .chips button { padding: 0 6px; border-radius: 10px; }
 #apply-protocol:disabled { opacity: .5; cursor: default; }
 .local-marks { padding: 6px 8px; border: 1px solid var(--warn); border-radius: 4px; color: var(--text); }
-#compromised-section h3 { font-size: 12px; margin: 10px 0 0; color: var(--muted); font-weight: 600; }
+.part h3 { font-size: 12px; margin: 10px 0 0; color: var(--muted); font-weight: 600; }
 #status.error { color: var(--error); }
 #status.warn { color: var(--warn); }
 #busy { align-self: center; color: var(--muted); }
@@ -99,15 +99,28 @@ main { display: flex; flex: 1; min-height: 300px; }
 #strip-tip { position: fixed; z-index: 9; padding: 3px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
   font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#details { width: 320px; padding: 12px 14px; background: var(--panel); border-left: 1px solid var(--line);
-  overflow-y: auto; }
+#details { width: 320px; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+#panel { flex: 1; min-height: 0; padding: 12px 14px; overflow-y: auto; }
 #details h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+#selected { padding-bottom: 14px; }
+#selected:has(> #detail-body:empty) { display: none; }
+.part { border-top: 1px solid var(--line); padding: 8px 0; }
+#panel > .part:first-of-type { border-top: 0; }
+.part > summary { cursor: pointer; display: flex; align-items: baseline; gap: 8px; border-radius: 3px; list-style: none; }
+.part > summary::-webkit-details-marker { display: none; }
+.part > summary::before { content: "▸"; color: var(--muted); width: 8px; }
+.part[open] > summary::before { content: "▾"; }
+.part > summary h2 { margin: 0; }
+.part > summary .count { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+.part > summary:hover h2, .part > summary:hover .count { color: var(--text); }
+.part > summary:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.part[open] > summary { margin-bottom: 8px; }
+.part h3:has(+ ul:empty), .part p:empty { display: none; }
 #details dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; }
 #details dt { color: var(--muted); } #details dd { margin: 0; overflow-wrap: anywhere; }
 .nowrap { white-space: nowrap; }
 .hint { color: var(--muted); }
 .hint code { color: var(--text); }
-#excludes, #compromised-section, #paths, #routes, #clocks, #not-read, #sessions { margin-top: 18px; }
 .file-buttons { display: flex; gap: 6px; margin-top: 6px; }
 .entries .session { cursor: pointer; }
 .entries .session:hover { color: #fff; }
@@ -124,6 +137,7 @@ main { display: flex; flex: 1; min-height: 300px; }
 #exclude-list small { max-height: 9em; overflow-y: auto; }
 .entries li.path small { display: block; color: var(--muted); font-size: 11px; }
 .entries li.path small span { white-space: nowrap; }
+.entries li.more { border-bottom: 0; }
 .entries li.pair { color: var(--muted); font-size: 12px; padding-top: 8px; }
 .route-form { display: grid; grid-template-columns: 1fr 1fr; }
 .route-form button, .mark-form input:first-child { grid-column: span 2; }
@@ -154,8 +168,9 @@ ol.flows code.cid { display: block; color: var(--muted); font-size: 11px; user-s
 ol.flows .actions { display: flex; gap: 8px; align-items: center; margin-top: 2px; }
 ol.flows .actions a { color: var(--link); }
 ol.flows .actions button { padding: 0 6px; font-size: 11px; }
-.legend { margin-top: 16px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.legend { padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .legend > span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.legend > span[hidden], .legend:not(:has(> span:not([hidden]))) { display: none; }
 .sw { display: inline-block; width: 12px; height: 12px; border-radius: 50%; }
 .sw.root { background: var(--root); border-radius: 0; transform: rotate(45deg) scale(.8); box-shadow: 0 0 0 1.5px #fff; }
 .sw.outside { background: var(--outside); border-radius: 3px; }

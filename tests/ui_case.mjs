@@ -120,7 +120,7 @@ try {
     ["Held by", "laptop-7 (66:77:88:99:aa:bb), 2024-05-01T12:30:00.000Z → end"]]);
   // The lease its machine is known from came from a log in UTC: nothing to say about its times.
   assert.ok(!(await page.textContent("#detail-body")).includes("read as UTC"));
-  assert.ok(await page.locator("#legend-shared").isVisible());
+  assert.ok(await page.locator(".legend > span", { hasText: "address held by several machines" }).isVisible());
   // Timestamps in the details never break across lines (D34).
   assert.deepEqual(await page.$$eval("#detail-body dd span.nowrap", (l) => l.map((x) => x.getClientRects().length)), [1, 1, 1, 1]);
   // The IOC host is a diamond with a white border, not only red. Labels are sized with the map:
@@ -147,8 +147,7 @@ try {
   await page.mouse.click(p.x, p.y);
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Threat line"));
   assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
-    "1 later host(s) (teal), 2 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked. " +
-    "Click the background to clear.");
+    "1 later host(s) (teal), 2 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked.");
   assert.deepEqual(await asPlaced(), placed);
   assert.ok((await classes("10.0.0.5->10.0.0.9")).includes("line-selected"));
   assert.ok((await classes("10.0.0.77")).includes("faded"));
@@ -156,7 +155,7 @@ try {
   await page.click("#line-timeline button.add-line");
   assert.equal(await page.locator("#line-timeline button.add-line").count(), 0);
   assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
-    "1 later host(s) (teal); ≤ 6 hops, ≤ 24h at a host nobody marked. Click the background to clear.");
+    "1 later host(s) (teal); ≤ 6 hops, ≤ 24h at a host nobody marked.");
   assert.ok((await classes("203.0.113.66")).includes("up"));
   assert.ok((await classes("10.0.0.20")).includes("down"));
   assert.ok((await classes("10.0.0.5->10.0.0.9")).includes("line-selected"));
@@ -232,7 +231,7 @@ try {
   await page.locator("#path-list li.path").nth(1).click();
   assert.ok((await classes("10.0.0.77")).includes("faded"));
   assert.ok(!(await classes("10.0.0.9")).includes("faded"));
-  assert.equal(await status(), "Attack path 203.0.113.66 → 10.0.0.20, 3 hop(s). Click the background to clear.");
+  assert.equal(await status(), "Attack path 203.0.113.66 → 10.0.0.20, 3 hop(s)");
   // Its timeline (D30) in the details panel: each hop's flow, the gap since the hop before, and
   // its account; copied as tab-separated text.
   assert.equal(await page.textContent("#detail-body .timeline-title"),
@@ -291,8 +290,7 @@ try {
   await page.click("#route-form button");
   await page.waitForFunction(() => document.querySelectorAll("#route-list li.path").length === 2);
   assert.equal(await page.textContent("#route-summary"), "2 path(s) from 203.0.113.66 to 10.0.0.20.");
-  assert.equal(await status(), "2 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h at a host nobody marked. " +
-                               "Click the background to clear.");
+  assert.equal(await status(), "2 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h at a host nobody marked.");
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 4);
   assert.ok((await classes("10.0.0.77")).includes("faded"));
   await shot("paths-between");
@@ -322,7 +320,7 @@ try {
      "? → CORP\\alice"]]);
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 2);   // the old ones cleared
   await page.locator("#route-list li.path").click();
-  assert.equal(await status(), "Path 203.0.113.66 → 10.0.0.9, 2 hop(s). Click the background to clear.");
+  assert.equal(await status(), "Path 203.0.113.66 → 10.0.0.9, 2 hop(s)");
   await page.mouse.click(box.x + 5, box.y + 5);
 
   // Exclude a domain: it resolves to 10.0.0.77 from the capture's DNS answers.
@@ -472,16 +470,16 @@ try {
   await page.selectOption("#direction", "in");
   await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)\. Clocks: 1 of 2 corrected\. Not read: 1 file\(s\) and parts of 1 file\(s\)$/);
   // The second sensor's clock, 30 s behind (D42): corrected, and told.
-  assert.equal(await page.textContent("#clocks-summary"), "1 of 2 corrected");
+  assert.equal(await page.textContent("#clocks-count"), "1 of 2 corrected");
   assert.ok(!(await page.isVisible("#clocks-list")));
-  await page.click("#clocks-summary");
+  await page.click("#clocks-count");
   assert.deepEqual(await page.$$eval("#clocks-list li", (lis) => lis.map((li) => [
     li.querySelector("span").firstChild.textContent.split("/").pop(), li.querySelector("small").textContent])), [
     ["chain.pcap", "the reference"], ["branch.pcap", "30.0 s behind, corrected; 24 connection(s) in common"]]);
   // What of the evidence wasn't read (D39): in the side panel, folded until it is asked for.
-  assert.equal(await page.textContent("#not-read-summary"), "1 file(s) and parts of 1 file(s)");
+  assert.equal(await page.textContent("#not-read-count"), "1 file(s) and parts of 1 file(s)");
   assert.ok(!(await page.isVisible("#not-read-list")));
-  await page.click("#not-read-summary");
+  await page.click("#not-read-count");
   assert.deepEqual(await page.$$eval("#not-read-list li", (lis) => lis.map((li) => [
     li.querySelector("span").firstChild.textContent.split("/").pop(), li.querySelector("small").textContent])), [
     ["notes.txt", "not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log file"],
@@ -560,6 +558,76 @@ try {
   page.off("download", take);
   const markdown = await readFile(await saved.find((d) => d.suggestedFilename().endsWith(".md")).path(), "utf8");
   assert.match(markdown, /\| 10\.0\.0\.99: inbound, past \| 24h \| [^|]* \| not in the evidence \|/);
+
+  // The side panel (D49), as someone sees it who never folded anything.
+  const parts = () => page.$$eval("#panel > .part", (l) => l.filter((x) => x.checkVisibility()).map((x) => [x.id, x.open]));
+  const legend = () => page.$$eval(".legend > span", (l) => l.filter((x) => x.checkVisibility()).map((x) => x.textContent.trim()));
+  const inPanel = (id) => page.$eval(id, (x) => {          // its top is in the part of the panel shown
+    const top = x.getBoundingClientRect().top, box = document.getElementById("panel").getBoundingClientRect();
+    return top >= box.top - 1 && top < box.bottom;
+  });
+  const folded = { "compromised-section": true, paths: true, routes: false, contacts: false, flagged: false, clocks: false, "not-read": false,
+                   sessions: false, excludes: false };
+  const fresh = async () => {
+    await page.goto(`${BASE}/?ip=10.0.0.9&dir=in`);
+    await waitStatus(/^10\.0\.0\.9: /);
+    await settled();
+    await page.waitForFunction(() => document.getElementById("flagged-count").textContent);
+  };
+  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await page.evaluate(() => { sessionStorage.clear(); localStorage.setItem("threatbridge-panel", "{}"); });
+  await fresh();
+  assert.deepEqual(Object.fromEntries(await parts()), folded);
+  assert.ok(!(await page.locator("#selected").isVisible()), "nothing selected: no details");
+  const counts = async () => Object.fromEntries(await page.$$eval("#panel .count", (l) => l.map((x) => [x.id, x.textContent])));
+  const at0 = await counts();
+  assert.deepEqual([at0["compromised-section-count"], at0["paths-count"], at0["flagged-count"], at0["sessions-count"], at0["excludes-count"]],
+                   ["0", "", "2 beacon(s), 1 long", "0", "0"]);
+  assert.deepEqual(await page.$$eval("#panel p, #panel li.hint", (l) => l.filter((x) => x.checkVisibility()).map((x) => x.textContent)), []);
+  // What is left open or folded stays so; what opens because it was asked for doesn't.
+  await page.click("#sessions > summary");
+  await page.focus("#paths > summary");
+  await page.keyboard.press("Enter");
+  await fresh();
+  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, paths: false });
+  await page.evaluate(() => { document.getElementById("panel").style.maxHeight = "150px"; });     // little of it fits
+  const inbound = await at("node#10\\.0\\.0\\.5");
+  await page.mouse.click(inbound.x, inbound.y, { button: "right" });
+  await menuClick("Find paths to this host");
+  assert.ok(await page.$eval("#route-src", (x) => x === document.activeElement));
+  assert.ok(await inPanel("#route-src"));
+  await page.mouse.click(inbound.x, inbound.y, { button: "right" });
+  await menuClick("Inside hosts that talked to it");
+  await waitStatus(/^10\.0\.0\.5: \d+ inside host\(s\) talked to it/);
+  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, paths: false, routes: true, contacts: true });
+  assert.ok(await inPanel("#contacts > summary"));
+  // A click on the map brings its details into view. A new map has none yet.
+  await settled();
+  const chosen = await at("node#10\\.0\\.0\\.5");
+  await page.mouse.click(chosen.x, chosen.y);
+  assert.ok(await inPanel("#selected"));
+  assert.match(await page.textContent("#detail-body"), /10\.0\.0\.5/);
+  await clickMap(page);                                     // the same hosts, and a mark on the one chosen before
+  await waitStatus(/^10\.0\.0\.9: /);
+  assert.ok(!(await page.locator("#selected").isVisible()), "the old map's details are gone");
+  await page.request.post(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip: "10.0.0.5" } });
+  await page.waitForFunction(() => document.getElementById("compromised-section-count").textContent === "1");
+  await settled();
+  assert.ok(!(await page.locator("#selected").isVisible()), "and stay so");
+  await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
+  await page.waitForFunction(() => document.getElementById("compromised-section-count").textContent === "0");
+  await page.fill("#ip", "10.8.0.5");
+  await page.selectOption("#direction", "out");
+  await clickMap(page);
+  await waitStatus(/^10\.8\.0\.5: /);
+  // The legend: what is on this map, a beacon to an outside address, and always in sight.
+  await page.waitForFunction(() => [...document.querySelectorAll(".legend > span")].filter((x) => x.checkVisibility()).length === 4);
+  assert.deepEqual(await legend(), ["IOC host", "outside address", "more bytes", "beacon"]);
+  assert.ok(await page.$eval(".legend", (x) => x.getBoundingClientRect().bottom <= window.innerHeight));
+  await shot("panel");
+  await clickMap(page);
+  await fresh();
+  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, paths: false });
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("Case-mode UI test passed");
