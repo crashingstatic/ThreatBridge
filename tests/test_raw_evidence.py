@@ -104,7 +104,6 @@ def test_a_packet_is_read_however_it_is_wrapped(tmp_path, linktype, frame):
 
 # ---- connections that never happened -------------------------------------------------------------
 
-@item(5, "a broadcast joins the hosts that heard it")
 @pytest.mark.parametrize("everyone", ["10.0.0.255", "255.255.255.255", "224.0.0.251"])
 def test_no_path_goes_through_a_broadcast(tmp_path, everyone):
     packets = [(T + 70 * i + late, udp(host, everyone, 137, 137, b"\0" * 50))
@@ -114,6 +113,34 @@ def test_no_path_goes_through_a_broadcast(tmp_path, everyone):
     for host, time in ((A, "2024-05-01T12:00:00Z"), (B, "2024-05-01T12:10:00Z")):
         assert c.post("/api/compromised", json={"ip": host, "time": time}, headers={"X-ThreatBridge": "1"}).status_code == 200
     assert [p for pair in c.get("/api/paths?window=24h").get_json()["pairs"] for p in pair["paths"]] == []
+
+
+def test_a_broadcast_is_one_flow_from_its_sender(tmp_path):
+    # In a /26 the address looks like a host's; the frame says it is everyone's.
+    def ends(frame, linktype):
+        pcap(tmp_path / "a.pcap", [(T, frame)], linktype)
+        return [(f.src, f.dst) for f in flows(tmp_path / "a.pcap")]
+    everyone, packet = "10.0.0.63", udp(A, "10.0.0.63", 137, 137, b"\0" * 50)
+    to_all = b"\xff" * 6 + ethernet(packet)[6:]
+    assert ends(to_all, 1) == [(A, everyone)]
+    assert ends(b"\0\1" + cooked(0x0800, packet)[2:], 113) == [(A, everyone)]
+    assert ends(cooked2(0x0800, packet)[:10] + b"\1" + cooked2(0x0800, packet)[11:], 276) == [(A, everyone)]
+    # Sent to one host, the same packet doesn't say who started it.
+    assert ends(ethernet(packet), 1) == [(A, everyone), (everyone, A)]
+
+
+def test_a_host_whose_address_ends_in_255_is_still_a_host(tmp_path):
+    # 10.1.0.255 is an ordinary address in a /16; its flags and ports are believed.
+    host = "10.1.0.255"
+    pcap(tmp_path / "a.pcap", frames(session(host, OUTSIDE, 50000, 443, T) + [(T + 9, udp(host, A, 3389, 50001))]))
+    assert sorted((f.src, f.dst) for f in flows(tmp_path / "a.pcap")) == sorted([(host, OUTSIDE), (A, host)])
+
+
+def test_a_syn_ack_stamped_before_the_syn(tmp_path):
+    # Two sensors a few milliseconds apart. The ports can't tell: both are ephemeral.
+    one = session(A, B, 50000, 49668, T)
+    pcap(tmp_path / "a.pcap", frames([(one[1][0] - 1, one[1][1])] + one[:1] + one[2:]))
+    assert [(f.src, f.dport) for f in flows(tmp_path / "a.pcap")] == [(A, 49668)]
 
 
 def polls(after_reset):
@@ -127,10 +154,8 @@ def polls(after_reset):
 
 @pytest.mark.parametrize("after_reset", [
     pytest.param(lambda port: [], id="nothing"),
-    pytest.param(lambda port: [tcp(A, OUTSIDE, port, 443, RST)], id="a second reset",
-                 marks=item(6, "read as a new connection")),
-    pytest.param(lambda port: [tcp(OUTSIDE, A, 443, port, PSH | ACK, b"x" * 500)], id="data in flight",
-                 marks=item(6, "read as a new connection, from the server")),
+    pytest.param(lambda port: [tcp(A, OUTSIDE, port, 443, RST)], id="a second reset"),
+    pytest.param(lambda port: [tcp(OUTSIDE, A, 443, port, PSH | ACK, b"x" * 500)], id="data in flight"),
 ])
 def test_what_follows_a_reset_belongs_to_the_connection(tmp_path, after_reset):
     pcap(tmp_path / "a.pcap", frames(polls(after_reset)))

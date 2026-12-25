@@ -117,13 +117,13 @@ class _Conn:
         self.last = max(self.last, end)
 
     def flows(self):
-        """As flows (see model.oriented); none if it was refused. Time decides who started the
-        connection when both halves were recorded and one started first: records are taken in
-        start order, so this one. Otherwise (both started in the same millisecond, or one half
-        alone) the flags, then the ports."""
+        """As flows (see model.oriented); none if it was refused. The flags decide who started
+        the connection; then time, when both halves were recorded and one started first (records
+        are taken in start order, so this one); then the ports."""
         if refused(self.oflags, self.rflags):
             return []
-        flip = False if self.reverse_seen and not self.tie else settle(self.oflags, self.rflags, self.oport, self.rport)
+        time_flip = False if self.reverse_seen and not self.tie else None
+        flip = settle(self.oflags, self.rflags, time_flip, self.oport, self.rport)
         server, client = (self.oport, self.rport) if flip else (self.rport, self.oport)
         return oriented(flip, self.orig, self.oport, self.resp, self.rport, self.proto,
                         self.start, self.last, self.packets, self.bytes, self.source,

@@ -73,7 +73,7 @@ Local mode serves plain HTTP, so it guards itself (D23):
   - nfcapd files are read with the `nfdump` binary (tested with 1.7.3 and 1.7.6). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is skipped.
   - Most NetFlow records are one-way, and the two halves of a connection are joined. A two-way record (an IPFIX biflow, RFC 5103, or a Cisco NSEL record) counts both directions; it is taken as a whole connection, from the side the exporter put first.
 - **One edge per connection,** from initiator to responder, like a Zeek conn record.
-  - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. UDP and ICMP end after 1 minute idle.
+  - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. For 5 seconds after a RST, as in Zeek, whatever isn't a new SYN still belongs to it: data that was on its way, and further resets. UDP and ICMP end after 1 minute idle.
   - Rotated captures (`tcpdump -C` / `-G`) are read in capture order, so a connection that spans files stays one flow.
 - **Several files are read at once,** one per CPU (`TB_READ_WORKERS`; `1` reads one at a time).
   - Worker processes decode the packets; the connections are then followed packet by packet in capture order, so the flows are exactly those of reading one file at a time. One large file is read by one process.
@@ -86,17 +86,18 @@ Local mode serves plain HTTP, so it guards itself (D23):
   - FTP data connections are FTP, as Zeek names them. An FTP control connection (port 21 or 2811, or any port where the server greets with 120/220, the client sends `USER`, and the server answers 230/331) announces each data connection with the client's `PORT`/`EPRT` or the server's 227/229 reply to `PASV`/`EPSV`; the first connection to the announced address and port, from the side expected, within 5 minutes is FTP. FTP over TLS hides these, from Zeek too. NetFlow names ports 20 and 21 FTP; Security Onion's `ftp-data` reads as FTP.
   - ICMP is ICMP; anything else is Unknown.
 - **Refused connections aren't mapped,** so a port scan doesn't swamp the map: a SYN answered only by a RST, never a SYN-ACK (Zeek's `REJ`). The log says how many were left out. A SYN nobody answered, a scan's hit on an open port (SYN, SYN-ACK, then the scanner's RST) and a SYN-ACK scan's reset are mapped.
-- **Who started a connection** (the initiator) is decided by time, then TCP flags, then ports:
-  1. **Time,** when both sides were seen: the side whose first packet came first; in NetFlow, the half that started first.
-  2. **TCP flags,** when both sides' first packets (or both NetFlow halves) have the same time, or only one side was seen. NetFlow keeps milliseconds, and softflowd gives both halves one start.
+- **Who started a connection** (the initiator) is decided by TCP flags, then time, then ports:
+  1. **TCP flags,** of each side's first packet, or of each NetFlow half. They come before time because two sensors' clocks can disagree by more than a reply takes.
      - A SYN without ACK is the client's.
      - A SYN-ACK answered by a RST without ACK is a SYN-ACK scan: its sender is the client.
      - In a capture, a SYN-ACK answered otherwise is the server's. One nobody answered can't be told from a scan, and a NetFlow half's flags are ORed over the whole connection, so neither decides.
      - ICMP echo requests count as a SYN, echo replies as a SYN-ACK.
+  2. **Time,** when both sides were seen: the side whose first packet came first; in NetFlow, the half that started first. NetFlow keeps milliseconds, and softflowd gives both halves one start, so there time often can't tell.
   3. **Ports.** A well-known port (below 1024) facing a port of 1024 or above is the server's. Failing that, a port in the default ephemeral range facing one outside it is the client's.
   4. **Both ways.** When none of these tells, the connection is recorded as two identical flows, one each way: an edge in each direction, each with the connection's packets and bytes.
   - The ephemeral range is 32768–65535: Linux gives outgoing connections ports 32768–60999 (`net.ipv4.ip_local_port_range`), Windows since Vista 49152–65535. Older Windows used 1025–5000, which isn't counted: real services live there. A host whose range was changed, or a service on an ephemeral port (Windows RPC, for one), can defeat the ports step.
-  - Time comes first even when a capture missed the start of a connection: if it begins at the SYN-ACK, or mid-connection with the server talking, and the client is seen after that, the server is taken as the initiator.
+  - **Broadcasts and multicasts** are one flow, from the host that sent them, so no path goes through one. They are told by the frame (Ethernet and Linux "any" captures) or the address: multicast, 255.255.255.255, and an address ending in .255 when nothing else tells. In NetFlow, the broadcast address of a network smaller than a /24 looks like a host's.
+  - When a capture missed the start of a TCP connection and begins mid-connection with the server talking, the server is taken as the initiator.
 - **Default anchor.** With no anchor time, the map looks back from the end of the data (inbound) or forward from its start (outbound). With a time range set, from the range's end or start when it lies inside the data.
 - **SOC pivots** are hidden in this mode.
 

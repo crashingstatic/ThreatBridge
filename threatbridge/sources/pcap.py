@@ -16,6 +16,7 @@ from .workers import in_order
 log = logging.getLogger(__name__)
 
 SWEEP_EVERY = 60.0  # capture seconds between sweeps for idle connections
+RESET_DELAY = 5.0   # seconds after a RST in which packets still belong to the connection (Zeek's)
 _SYN, _ACK, _FIN, _RST = dpkt.tcp.TH_SYN, dpkt.tcp.TH_ACK, dpkt.tcp.TH_FIN, dpkt.tcp.TH_RST
 
 
@@ -37,13 +38,16 @@ _DECODERS = {
     113: lambda buf: dpkt.sll.SLL(buf).data,
     276: lambda buf: dpkt.sll2.SLL2(buf).data,
 }
+# Whether a frame was sent to many hosts, by link type: the group bit of an Ethernet address,
+# or the packet type Linux gives broadcasts (1) and multicasts (2).
+_TO_GROUP = {1: lambda buf: buf[0] & 1, 113: lambda buf: buf[1] in (1, 2), 276: lambda buf: buf[10] in (1, 2)}
 
 
 class _Conn:
     """A connection being followed. `orig` is the side seen first in the capture; who started
     it is settled when it closes (flows)."""
     __slots__ = ("orig", "oport", "resp", "rport", "proto", "start", "last", "packets",
-                 "bytes", "source", "closing", "first_flags", "other_flags", "time_flip",
+                 "bytes", "source", "closing", "reset", "first_flags", "other_flags", "time_flip",
                  "oall", "rall", "code", "ftp")
 
     def __init__(self, orig, oport, resp, rport, proto, ts, source, flags):
@@ -51,6 +55,7 @@ class _Conn:
         self.proto, self.start, self.last, self.source = proto, ts, ts, source
         self.packets = self.bytes = 0
         self.closing = False
+        self.reset = None                  # when it was reset (a RST), if it was
         # Each side's first packet's flags (None: the other side not seen yet), and what time
         # says about who started it (None: it can't, or can't yet).
         self.first_flags, self.other_flags, self.time_flip = flags, None, None
@@ -81,12 +86,11 @@ class _Conn:
             self.time_flip = ts < self.start
 
     def flows(self):
-        """As flows (see model.oriented); none if it was refused. When time didn't tell who
-        started it, the first packets' flags, then the ports, decide."""
+        """As flows (see model.oriented); none if it was refused. The first packets' flags tell
+        who started it, then time, then the ports."""
         if refused(self.oall, self.rall):
             return []
-        flip = self.time_flip if self.time_flip is not None else \
-            settle(self.first_flags, self.other_flags, self.oport, self.rport, packets=True)
+        flip = settle(self.first_flags, self.other_flags, self.time_flip, self.oport, self.rport, packets=True)
         server, client = (self.oport, self.rport) if flip else (self.rport, self.oport)
         return oriented(flip, self.orig, self.oport, self.resp, self.rport, self.proto,
                         self.start, self.last, self.packets, self.bytes, self.source,
@@ -116,12 +120,20 @@ def _ftp_port_side(conn):
 MAX_EXPECTED = 100_000
 
 
+def _over(conn, now):
+    """Whether a connection has ended by `now`: reset a while ago, or idle past its timeout."""
+    if conn.reset is not None and now - conn.reset > RESET_DELAY:
+        return True
+    return now - conn.last > idle_timeout(conn.proto)
+
+
 class FlowTracker:
     """Groups packets into connections, keyed by protocol and both endpoints.
 
     A connection ends after its idle timeout, on a TCP RST, or when a new SYN arrives after
-    a FIN. Who started it is decided by time, then flags, then ports (see _Conn). Refused
-    connections are counted, not kept.
+    a FIN. For RESET_DELAY after a RST, what isn't a new SYN still belongs to it: data that
+    was on its way, and the resets that answer it. Who started it is decided by flags, then
+    time, then ports (see _Conn). Refused connections are counted, not kept.
 
     FTP data connections are named FTP as Zeek names them: an FTP control connection
     announces one (PORT/EPRT, or a 227/229 reply), and the first connection to the announced
@@ -137,8 +149,8 @@ class FlowTracker:
         self.expected = {}   # (host, port) -> (who connects to it, until when): FTP data
 
     def add(self, ts, src, dst, proto, sport, dport, nbytes, flags, source, code=0, note=None):
-        """One packet: its connection (a new one after the idle timeout, or a SYN after a FIN)
-        takes its protocol code (or FTP message), flags, size and time."""
+        """One packet: its connection (a new one after the idle timeout, or a SYN after a FIN
+        or a RST) takes its protocol code (or FTP message), flags, size and time."""
         if ts > self.now:
             self.now = ts
         if self.now >= self.next_sweep:
@@ -154,18 +166,18 @@ class FlowTracker:
         conn.see(ts, (src, sport), flags, nbytes)
         if proto != "tcp":
             return
-        if flags & _RST:
-            self._close(key)
+        if flags & _RST and conn.reset is None:
+            conn.reset = ts
         elif flags & _FIN:
             conn.closing = True
 
     def _conn(self, key, ts, src, sport, dst, dport, proto, flags, source):
-        """The connection a packet belongs to: the open one, unless it has been idle past its
-        timeout or this is a new SYN after a FIN; then a new one, an announced FTP data
+        """The connection a packet belongs to: the open one, unless it is over (_over) or this
+        is a new SYN after a FIN or a RST; then a new one, an announced FTP data
         connection if it is one."""
         conn = self.open.get(key)
         new_syn = proto == "tcp" and flags & _SYN and not flags & _ACK
-        if conn is not None and (ts - conn.last > idle_timeout(proto) or (new_syn and conn.closing)):
+        if conn is not None and (_over(conn, ts) or (new_syn and (conn.closing or conn.reset is not None))):
             self._close(key)
             conn = None
         if conn is None:
@@ -175,9 +187,8 @@ class FlowTracker:
         return conn
 
     def _sweep(self):
-        """Close the idle connections, and forget the FTP announcements past their time."""
-        idle = [k for k, c in self.open.items() if self.now - c.last > idle_timeout(c.proto)]
-        for key in idle:
+        """Close the connections that are over, and forget the FTP announcements past their time."""
+        for key in [k for k, c in self.open.items() if _over(c, self.now)]:
             self._close(key)
         for spot in [k for k, (_, until) in self.expected.items() if until < self.now]:
             del self.expected[spot]
@@ -394,6 +405,9 @@ def _decoded(path, dns, counts, report=None, notes=None, dhcp=None):
                 sport, dport, flags = 0, 0, icmp_flags(ip.p, t.type)
             else:
                 sport = dport = flags = 0
+            # Sent to many hosts at once: its sender started it, as a SYN says for TCP.
+            if ip.p != dpkt.ip.IP_PROTO_TCP and linktype in _TO_GROUP and _TO_GROUP[linktype](buf):
+                flags = _SYN
             yield ts, version, ip.p, ip.src, ip.dst, sport, dport, nbytes, flags, code
             index += 1
         if report:

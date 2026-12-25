@@ -151,18 +151,20 @@ differences, plus an office with no attack. Publish the misses and the false pat
 
 ### Connections that never happened
 
-**5. Broadcasts create attack paths (critical, small).** `model.py:116`. Two hosts that only sent
+**5. Broadcasts create attack paths (critical, small) — done, 2026-12-25.** `model.py:116`. Two hosts that only sent
 broadcasts were joined by a path through `10.0.0.255`, because undecided direction is recorded both ways.
 - *Test:* two hosts send UDP to a broadcast and a multicast address; no path joins them.
 - *Fix:* one flow, from the sender; no hop ever goes through a broadcast or multicast address.
+- *Left:* NetFlow has no frame to tell by, so the broadcast address of a network smaller than a /24 still looks like
+  a host's there.
 
-**6. Packets after a reset become new connections (critical, small).** `sources/pcap.py:157`. A second
+**6. Packets after a reset become new connections (critical, small) — done, 2026-12-25.** `sources/pcap.py:157`. A second
 client reset turned 40 connections into 80 and the beacon was no longer found. Server data still in
 flight made 40 connections *from* the control server *to* the victim.
 - *Test:* both captures give 40 connections, all outward, and one beacon.
 - *Fix:* remember a closed connection for a few seconds; late packets belong to it.
 
-**7. Packet times outrank TCP flags (medium, small).** `sources/pcap.py:88`, `sources/netflow.py:126`. When
+**7. Packet times outrank TCP flags (medium, small) — done, 2026-12-25.** `sources/pcap.py:88`, `sources/netflow.py:126`. When
 two sensors disagree by milliseconds, a SYN-ACK that arrives "first" turns the connection round.
 - *Test:* the SYN-ACK is stamped before the SYN; direction is still the SYN's.
 - *Fix:* SYN and SYN-ACK decide first, then time, then ports.

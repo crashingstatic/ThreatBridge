@@ -174,16 +174,19 @@ def test_tcp_connection_is_one_flow_from_initiator(tmp_path):
     assert f.source == str(tmp_path / "cap.pcap")
 
 
-def test_who_started_it_time_then_flags_then_ports_then_both_ways(tmp_path):
-    # Time first, when both sides were seen: the side seen first, even when the capture starts
-    # at the SYN-ACK, or mid-stream with the server talking.
+def test_who_started_it_flags_then_time_then_ports_then_both_ways(tmp_path):
+    # A capture that starts at the SYN-ACK still has the server's flags. One that starts
+    # mid-stream has none that tell: then time, the side seen first.
     syn_ack = load_packets(tmp_path, handshake()[1:])
     midstream = load_packets(tmp_path, [(T, tcp(S, C, 443, 51000, ACK)),
                                         (T + 1, tcp(C, S, 51000, 443, ACK))])
-    assert endpoints(syn_ack) == [(S, 445, C, 50000, "tcp")]
+    assert endpoints(syn_ack) == [(C, 50000, S, 445, "tcp")]
     assert endpoints(midstream) == [(S, 443, C, 51000, "tcp")]
-    # When time can't tell (both sides' first packets at the same time, or one side alone), the
-    # flags of each side's first packet. A SYN without ACK is the client's ...
+    # Two sensors whose clocks disagree: the SYN-ACK is stamped before the SYN.
+    skewed = load_packets(tmp_path, [(T, tcp(S, C, 49668, 50000, SYN | ACK)), (T + 0.004, tcp(C, S, 50000, 49668, SYN)),
+                                     (T + 0.005, tcp(C, S, 50000, 49668, ACK))])
+    assert endpoints(skewed) == [(C, 50000, S, 49668, "tcp")]
+    # The flags are those of each side's first packet. A SYN without ACK is the client's ...
     seen = lambda *pkts: endpoints(load_packets(tmp_path, [(T, p) for p in pkts]))  # noqa: E731
     assert seen(tcp(S, C, 49668, 50000, ACK), tcp(C, S, 50000, 49668, SYN)) == [(C, 50000, S, 49668, "tcp")]
     assert seen(tcp(C, S, 50000, 49668, SYN)) == [(C, 50000, S, 49668, "tcp")]          # a SYN scan
@@ -560,10 +563,10 @@ def test_pairing_merges_halves_and_orients():
     flows = pair_records([rec(S, 49668, C, 50000, T, T + 1, 3), rec(C, 50000, S, 49668, T, T + 1, 4)])
     assert [(f.src, f.sport, f.dst, f.dport, f.packets) for f in flows] == \
         [(S, 49668, C, 50000, 7), (C, 50000, S, 49668, 7)]
-    # Time comes before the flags: a strictly earlier half wins whatever they say.
+    # The flags come before time: two exporters' clocks can disagree.
     [f] = pair_records([rec(S, 49668, C, 50000, T, T + 1, flags=SYN | ACK),
                         rec(C, 50000, S, 49668, T + 0.5, T + 1, flags=SYN)])
-    assert (f.src, f.sport) == (S, 49668)
+    assert (f.src, f.sport) == (C, 50000)
 
 
 def test_refused_netflow_connections_are_left_out(caplog):
@@ -893,7 +896,10 @@ def test_model_helpers():
     # ICMP echo requests and replies count as a SYN and a SYN-ACK.
     assert [model.icmp_flags(1, t) for t in (8, 0, 3)] == [SYN, SYN | ACK, 0]
     assert [model.icmp_flags(58, t) for t in (128, 129, 0)] == [SYN, SYN | ACK, 0]
-    assert model.settle(None, None, 49668, 50000) is None and model.settle(SYN, None, 49668, 50000) is False
+    assert model.settle(None, None, None, 49668, 50000) is None and model.settle(SYN, None, None, 49668, 50000) is False
+    # The flags before time, and time before the ports.
+    assert model.settle(SYN, SYN | ACK, True, 49668, 50000, packets=True) is False
+    assert model.settle(ACK, ACK, True, 50000, 443) is True
 
 
 # ---- which protocol a connection carries ---------------------------------------------------
@@ -1121,7 +1127,7 @@ def test_ftp_data_connections_are_named_from_the_control_connection(tmp_path, mo
         (FTP_C, 40000, FTP_S, 21): "ftp", (FTP_C, 40100, FTP_S, 5001): "ftp",
         (FTP_C, 40001, FTP_S, 21): "ftp", (FTP_S, 30000, FTP_C, 50001): "ftp",
         (FTP_C, 40002, FTP_S, 2121): "ftp",
-        (FTP_S, 6446, FTP_C, 40102): "ftp",          # seen first, the server is taken as initiator (D7)
+        (FTP_C, 40102, FTP_S, 6446): "ftp",          # its SYN-ACK says who the server is (D7)
         (FTP_C, 40003, FTP_S, 2525): "unknown", (FTP_C, 40103, FTP_S, 5002): "unknown",
         (FTP_C, 40004, FTP_S, 21): "ftp", (OTHER, 40104, FTP_S, 5004): "unknown",
         (FTP_C, 40105, FTP_S, 5004): "unknown",

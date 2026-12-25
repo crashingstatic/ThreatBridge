@@ -1,5 +1,7 @@
 """Flow record shared by every file data source."""
+import ipaddress
 from dataclasses import dataclass
+from functools import lru_cache
 
 PROTO_NAMES = {1: "icmp", 6: "tcp", 17: "udp", 58: "icmp"}
 
@@ -45,9 +47,28 @@ def idle_timeout(proto):
     return IDLE_TIMEOUT.get(proto, DEFAULT_IDLE_TIMEOUT)
 
 
-# Who started a connection: first time (the side seen first, when both sides were seen at
-# different times); then the TCP flags (flags_say_reversed); then the ports
-# (ports_say_reversed). When none can tell, the connection is taken both ways (oriented).
+# Who started a connection: first the TCP flags (flags_say_reversed); then time (the side seen
+# first, when both sides were seen at different times); then the ports (ports_say_reversed).
+# When none can tell, the connection is taken both ways (oriented). Whoever sends to a broadcast
+# or multicast address starts it: nobody answers from one.
+
+@lru_cache(maxsize=65536)
+def is_group(address):
+    """Whether an address stands for many hosts whatever the network: multicast, or the
+    limited broadcast address."""
+    ip = ipaddress.ip_address(address)
+    return ip.is_multicast or str(ip) == "255.255.255.255"
+
+
+def _to_group(flip, a, b):
+    """`flip` (see oriented), corrected for a connection to a broadcast or multicast address.
+    The last address of a /24 is taken as its broadcast address only when nothing else tells
+    who started the connection: in a larger network it can be a host's."""
+    for test in (is_group, lambda ip: flip is None and ip.endswith(".255")):
+        if test(a) != test(b):
+            return test(a)
+    return flip
+
 
 def icmp_flags(proto, icmp_type):
     """ICMP echo requests and replies open and answer like a SYN and a SYN-ACK, so they are
@@ -106,17 +127,21 @@ def ports_say_reversed(first, other):
     return None
 
 
-def settle(first_flags, other_flags, first_port, other_port, packets=False):
-    """Who started a connection when time can't tell: the flags, then the ports. True if the
-    `other` side did, False if the first side did, None if neither can be told."""
+def settle(first_flags, other_flags, time_flip, first_port, other_port, packets=False):
+    """Who started a connection: the flags, then time, then the ports. True if the `other`
+    side did, False if the first side did, None if it can't be told. `time_flip` is what time
+    says, in the same way."""
     flip = flags_say_reversed(first_flags, other_flags, packets)
+    if flip is None:
+        flip = time_flip
     return ports_say_reversed(first_port, other_port) if flip is None else flip
 
 
 def oriented(flip, a, aport, b, bport, proto, start, end, packets, nbytes, source, service):
     """A connection between a:aport and b:bport as flows: one from a (`flip` False) or from b
-    (True); when who started it can't be told (None), two identical flows, one each way."""
-    flows = []
+    (True); when who started it can't be told (None), two identical flows, one each way. Never
+    one from a broadcast or multicast address."""
+    flows, flip = [], _to_group(flip, a, b)
     if not flip:
         flows.append(Flow(a, b, aport, bport, proto, start, end, packets, nbytes, source, service))
     if flip is not False:
