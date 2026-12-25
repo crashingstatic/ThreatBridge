@@ -370,8 +370,10 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         start, end = clip(start, end, range_arg())
         res = (backend.neighbors(ip, direction, start, end, limit, order, exclusions(), scope_arg())
                if start <= end else {"peers": [], "distinct_peers": 0, "truncated": False})
+        why = (backend.nothing(ip, direction, start, end, exclusions(), scope_arg())
+               if start <= end and not res["peers"] else None)
         return jsonify(ip=ip, direction=direction, time=side, order=order, anchor=fmt_time(anchor),
-                       start=fmt_time(start), end=fmt_time(end), **res)
+                       start=fmt_time(start), end=fmt_time(end), **res, nothing=why)
 
     @app.route("/api/contacts", methods=["GET", "POST"])
     def api_contacts():
@@ -620,14 +622,15 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         scope = scope_arg()
         work.current().patient = flag_arg("go_on")
         if not (a.get("src") or a.get("dst")):
-            return jsonify(**backend.attack_paths(reached(*marks_arg()), window, hops, exclusions(),
-                                                  bounds, PATHS_PER_PAIR, scope=scope), made_with=made_with())
+            marks = reached(*marks_arg())
+            return jsonify(**backend.attack_paths(marks, window, hops, exclusions(), bounds, PATHS_PER_PAIR, scope=scope),
+                           absent=backend.absent(marks), made_with=made_with())
         src, dst = parse_ip(a.get("src")), parse_ip(a.get("dst"))
         if src == dst:
             raise ValidationError("src and dst are the same host")
         res = backend.paths_between(src, dst, time_arg("src_time"), time_arg("dst_time"), window, hops,
                                     exclusions(), bounds, cfg.max_paths, scope=scope, marks=reached(*marks_arg()))
-        return jsonify(src=src, dst=dst, **res, made_with=made_with())
+        return jsonify(src=src, dst=dst, **res, absent=backend.absent([src, dst]), made_with=made_with())
 
     @app.post("/api/suspect")
     def api_suspect():

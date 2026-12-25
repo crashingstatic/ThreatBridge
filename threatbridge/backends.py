@@ -46,7 +46,7 @@ from .model import STATES, Stopped
 from .progress import Progress, _duration, counted
 from .names import HostNames
 from .query import (ACTIVITY_PAIRS, Clause, ValidationError, bytes_each_way, es_activity_body, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
-                    es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
+                    es_nothing_body, es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
 from .sources import clocks, dhcp, logons, netflow
 from .sources.unread import named
 from .store import FlowStore, NotAStore
@@ -225,6 +225,20 @@ class ElasticBackend:
             peers = [self._bucket(b) for b in aggs.get("peers", {}).get("buckets", [])]
             peers.sort(key=lambda p: (p["count"], p["peer"]))
         return {"peers": peers, "distinct_peers": len(counts), "truncated": truncated}
+
+    def nothing(self, ip, direction, start, end, exclude, scope=None):
+        """Why neighbors() found nobody (D48), as CaseBackend.nothing says it; None if it can't be asked."""
+        try:
+            found = self._search(es_nothing_body(self.cfg, ip, direction, start, end, exclude, es_scope(self.cfg, scope)))
+        except BackendError as e:
+            log.warning("why nobody was found for %s: %s", ip, e)
+            return None
+
+        def span(name):
+            first, last = (self._agg_time(found.get(name, {}).get(end, {})) for end in ("first", "last"))
+            return {"first": first, "last": last} if first else None
+        return {"seen": span("seen"), "this_way": span("this_way"),
+                **{name: found.get(name, {}).get("peers", {}).get("value") or 0 for name in ("hidden", "stopped", "other_way")}}
 
     @staticmethod
     def _agg_time(agg):
@@ -405,6 +419,14 @@ class DemoBackend:
             peers = [p for p in (self._scoped(ip, p, direction, scope) for p in peers) if p]
         peers.sort(key=lambda p: (-p["count"] if order == "top" else p["count"], p["peer"]))
         return {"peers": peers[:limit], "distinct_peers": len(peers), "truncated": False}
+
+    def nothing(self, ip, direction, start, end, exclude, scope=None):
+        """Why neighbors() found nobody (D48): every made-up address has peers, so the filters or the
+        exclude list hide them."""
+        def peers(way, exclude, scope):
+            return self.neighbors(ip, way, start, end, 0, "top", exclude, scope)["distinct_peers"]
+        return {"seen": {"first": fmt_time(start), "last": fmt_time(end)}, "this_way": None, "stopped": 0,
+                "hidden": peers(direction, [], None), "other_way": peers("out" if direction == "in" else "in", exclude, scope)}
 
     def _made_up(self, rng, ip, peer, direction, start, span):
         """A peer as neighbors() reports it, with as many flows as _pair says."""
@@ -809,19 +831,19 @@ class CaseBackend:
 
     # ---- queries ------------------------------------------------------------------------
 
+    @staticmethod
+    def _peers(g, ip, direction, lo, hi, excluded=()):
+        """{peer: how many flows were open in [lo, hi]} of a host in the graph `g`."""
+        adjacency = {} if ip not in g else (g.pred[ip] if direction == "in" else g.succ[ip])
+        counts = {peer: count_open(edge, lo, hi) for peer, edge in adjacency.items() if peer != ip and peer not in excluded}
+        return {peer: n for peer, n in counts.items() if n}
+
     def neighbors(self, ip, direction, start, end, limit, order, exclude, scope=None):
-        excluded = Networks(exclude)
         lo, hi = start.timestamp() - TIME_SLACK, end.timestamp() + TIME_SLACK
         g, where = self._view(scope)
         # Counts and spans come from the graph's times per pair; only the first and last start and the
         # ports of the peers shown need the flows themselves.
-        adjacency = {} if ip not in g else (g.pred[ip] if direction == "in" else g.succ[ip])
-        peers = {}
-        for peer, edge in adjacency.items():
-            if peer != ip and peer not in excluded:
-                n = count_open(edge, lo, hi)
-                if n:
-                    peers[peer] = n
+        peers = self._peers(g, ip, direction, lo, hi, Networks(exclude))
         sign = -1 if order == "top" else 1
         ranked = sorted(peers.items(), key=lambda kv: (sign * kv[1], kv[0]))[:limit]
         details = self.store.details(ip, direction, [peer for peer, _ in ranked], lo, hi, where)
@@ -837,6 +859,33 @@ class CaseBackend:
             "distinct_peers": len(peers),
             "truncated": False,
         }
+
+    def nothing(self, ip, direction, start, end, exclude, scope=None):
+        """Why neighbors() found nobody (D48): "seen", when the host's flows were open, those that never
+        got through too (None: it isn't in the evidence), "this_way", when it had peers this way, and how
+        many peers it has in [start, end] without the filters and the exclude list ("hidden"), whose
+        connections never got through ("stopped"), and the other way ("other_way")."""
+        lo, hi = start.timestamp() - TIME_SLACK, end.timestamp() + TIME_SLACK
+        g, _ = self._view(scope)
+        excluded = Networks(exclude)
+
+        def active(g, *ways, excluded=()):
+            """When the host's flows with each peer were open: [(first moment, last moment)]."""
+            return [(e["starts"][0], e["ends"][-1]) for way in ways
+                    for peer in self._peers(g, ip, way, float("-inf"), float("inf"), excluded)
+                    for e in [g.edges[(peer, ip) if way == "in" else (ip, peer)]]]
+
+        def span(times):
+            return {"first": fmt_time(_utc(min(t[0] for t in times))), "last": fmt_time(_utc(max(t[1] for t in times)))} if times else None
+        stopped = [s for s in [self.store.stopped_span(ip)] if s[0] is not None]
+        return {"seen": span(active(self.graph, "in", "out") + stopped), "this_way": span(active(g, direction, excluded=excluded)),
+                "hidden": len(self._peers(self.graph, ip, direction, lo, hi)),
+                "stopped": self.store.stopped_peers(ip, direction, lo, hi),
+                "other_way": len(self._peers(g, ip, "out" if direction == "in" else "in", lo, hi, excluded))}
+
+    def absent(self, hosts):
+        """Those of `hosts` that no flow in the evidence names, sorted."""
+        return sorted(ip for ip in hosts if ip not in self.graph and self.store.stopped_span(ip)[0] is None)
 
     def machines(self, hosts, start, end):
         """For each (ip, time or None) of `hosts`: the holding (D27) covering that time, and how

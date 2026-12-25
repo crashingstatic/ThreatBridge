@@ -31,7 +31,8 @@ const menuHidden = () => page.locator("#menu").isHidden();
 const status = () => page.textContent("#status");
 const statusIs = (cls) => page.$eval("#status", (s, c) => s.classList.contains(c), cls);
 const waitStatus = (re) => page.waitForFunction(
-  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
+  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source)
+  .catch(async () => { throw new Error(`the status is ${JSON.stringify(await page.textContent("#status"))}, not ${re}`); });
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const map = async (ip, direction = "in") => {
@@ -61,6 +62,7 @@ try {
   // Start clean: no hosts marked compromised, entries excluded or maps saved by an earlier
   // test on this server.
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await page.evaluate(async () => {
     const headers = { "Content-Type": "application/json", "X-ThreatBridge": "1" };
     const { hosts } = await (await fetch("/api/compromised")).json();
@@ -80,13 +82,17 @@ try {
   // 1. Opened without parameters: the case summary, an empty map, the paths hint, and the
   //    placeholders of a case (the default anchor and range are those of the data).
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await waitStatus(/^Case: \d+ flows between \d+ hosts, 2024-/);
   assert.deepEqual(await ids(), []);
   await page.waitForSelector("#path-list li.hint");
   assert.equal(await page.textContent("#path-list li.hint"), "Mark at least two hosts as compromised.");
   await page.waitForSelector("#session-list li.hint");
   assert.equal(await page.textContent("#session-list li.hint"), "No saved maps yet.");
-  assert.equal(await page.getAttribute("#ts", "placeholder"), "blank = end of data (inbound) / start (outbound)");
+  assert.equal(await page.getAttribute("#ts", "placeholder"), "blank = end of data");
+  await page.selectOption("#direction", "out");
+  assert.equal(await page.getAttribute("#ts", "placeholder"), "blank = start of data");
+  await page.selectOption("#direction", "in");
   assert.equal(await page.getAttribute("#range-from", "placeholder"), "blank = start of data");
   assert.equal(await page.getAttribute("#range-to", "placeholder"), "blank = end of data");
 
@@ -252,7 +258,7 @@ try {
 
   // 4. The host menu: expand both ways, remove, exclude, mark and unmark.
   await menu(node("10.0.0.9"), "Expand outbound");
-  await waitStatus(/^10\.0\.0\.9: showing top 0 of 0 distinct peer/);
+  await waitStatus(/^10\.0\.0\.9: it connected to nobody, 2024-05-01T15:40:00\.000Z → 2024-05-02T15:40:00\.000Z; its connections: 2024-05-01T11:40:00\.000Z → 2024-05-01T12:20:00\.001Z$/);
   assert.equal(await border("10.0.0.9"), "3px rgb(255,255,255)");   // both ways
   await menu(node("10.0.0.9"), "Expand inbound");
   await waitStatus(/^10\.0\.0\.9: showing top 2 of 2 distinct peer/);
@@ -378,7 +384,7 @@ try {
   await page.waitForSelector("#path-list li.hint >> text=No time-consistent path between the marked hosts.");
   assert.ok((await ids()).includes("10.0.2.10"), "still on the map");
   await clickMap(page);
-  await waitStatus(/^10\.0\.2\.1: showing top 0 of 0 distinct peer/);
+  await waitStatus(/^10\.0\.2\.1: the filters or the exclude list hide the 12 host\(s\) it connected to, 2024-05-01T11:40:00\.000Z → 2024-05-02T11:40:00\.000Z$/);
   assert.ok(!(await ids()).includes("10.0.2.10"), "gone once expanded again");
   await unexclude(page, "10.0.2.0/24");
   await page.waitForSelector("#path-list li.pair button");
@@ -410,7 +416,7 @@ try {
   await menu(node("10.0.1.1"), "Expand outbound: who it connected to (future)");
   await waitStatus(/^10\.0\.1\.1: showing top 1 of 1 distinct peer\(s\), 2024-05-01T12:50:00\.000Z → 2024-05-02T13:09:50\.001Z$/);
   await menu(node("10.0.1.1"), "Expand inbound: who connected to it (past)");
-  await waitStatus(/^10\.0\.1\.1: showing top 0 of 0 distinct peer\(s\), 2024-04-30T12:50:00\.000Z → 2024-05-01T13:09:50\.001Z$/);
+  await waitStatus(/^10\.0\.1\.1: nobody connected to it, 2024-04-30T12:50:00\.000Z → 2024-05-01T13:09:50\.001Z; it connected to 1 host\(s\)$/);
   await map("10.0.1.2", "in");
   let p = await at(edge("10.0.1.1", "10.0.1.2"), "edge");
   await page.mouse.click(p.x, p.y);
@@ -481,7 +487,7 @@ try {
   await page.fill("#ts", "2024-05-01T11:00:00Z");
   await page.fill("#ip", "10.0.0.9");
   await clickMap(page);
-  await waitStatus(/^10\.0\.0\.9: showing top 0 of 0 distinct peer\(s\) — the window is outside the time range$/);
+  await waitStatus(/^10\.0\.0\.9: the window is outside the time range$/);
   assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), {
     ip: "10.0.0.9", ts: "2024-05-01T11:00:00.000Z", dir: "in", window: "24h", order: "top",
     range_from: "2024-05-01T12:00:00Z"});
@@ -502,7 +508,7 @@ try {
   await waitStatus(/^10\.0\.0\.5: showing top 2 of 2/);
   assert.deepEqual(await contacts("10.0.0.20"), twenty("2024-05-01T12:15:00.000Z"));
   await menu(node("10.0.0.20"), "Expand outbound: who it connected to (future)");
-  await waitStatus(/^10\.0\.0\.20: showing top 0 of 0 distinct peer\(s\), 2024-05-01T12:15:00\.000Z → 2024-05-02T12:20:00\.001Z$/);
+  await waitStatus(/^10\.0\.0\.20: it connected to nobody, 2024-05-01T12:15:00\.000Z → 2024-05-02T12:20:00\.001Z; 2 host\(s\) connected to it; its connections: 2024-05-01T11:50:00\.000Z → 2024-05-01T11:50:00\.001Z$/);
   await page.fill("#ts", "");
 
   // 9. A map link that carries a time range.
@@ -884,6 +890,7 @@ try {
   assert.equal(named.suggestedFilename(), "threatbridge-10.0.0.9.json");
   await checkpoint(page, "actions-2");
   await page.goto(BASE);                                     // a page with no map yet
+  await page.selectOption("#direction", "in");
   await page.waitForFunction(() => document.querySelector("#session-list li"));
   [named] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
   assert.equal(named.suggestedFilename(), "threatbridge-map.json");
@@ -1177,6 +1184,7 @@ try {
   assert.deepEqual(await pinnedNow(), ["10.0.0.5"], "still the one dragged");
   // The bare address starts afresh.
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await page.waitForFunction(() => window.threatbridge && window.threatbridge.cy);
   await sleep(300);
   assert.deepEqual(await ids(), []);

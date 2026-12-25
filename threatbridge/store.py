@@ -42,6 +42,8 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 _INDEXES = """
 CREATE INDEX flow_pair ON flow (src, dst, start_ts, end_ts, state);
 CREATE INDEX flow_stopped ON flow (state) WHERE state <> '';
+CREATE INDEX flow_stopped_from ON flow (src, dst, start_ts, end_ts) WHERE state <> '';
+CREATE INDEX flow_stopped_to ON flow (dst, src, start_ts, end_ts) WHERE state <> '';
 """
 _INSERT_UNREAD = "INSERT INTO unread VALUES (?,?,?,?,?,?)"
 _BEACON_INDEX = "CREATE INDEX beacon_group ON beacon (src, dst, dport, proto);"
@@ -347,6 +349,18 @@ class FlowStore:
         """{state: how many flows} for each of model.STATES."""
         found = dict(self._db().execute("SELECT state, count(*) FROM flow WHERE state <> '' GROUP BY state"))
         return {state: found.get(state, 0) for state in STATES}
+
+    def stopped_span(self, host):
+        """(first start, last end) of a host's flows that were stopped; (None, None) if it has none."""
+        return self._db().execute("SELECT min(first), max(last) FROM ("
+                                  "SELECT min(start_ts) AS first, max(end_ts) AS last FROM flow WHERE src = ? AND state <> '' UNION ALL "
+                                  "SELECT min(start_ts), max(end_ts) FROM flow WHERE dst = ? AND state <> '')", (host, host)).fetchone()
+
+    def stopped_peers(self, host, direction, lo, hi):
+        """How many peers have a flow into ("in") or out of ("out") `host`, open in [lo, hi], that was stopped."""
+        host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
+        return self._db().execute(f"SELECT count(DISTINCT {peer_col}) FROM flow WHERE {host_col} = ? AND {peer_col} <> ? "  # nosec B608
+                                  "AND state <> '' AND start_ts <= ? AND end_ts >= ?", (host, host, hi, lo)).fetchone()[0]
 
     def details(self, host, direction, peers, lo, hi, where=None):
         """{peer: (first start, last start, bytes (None: not known), {dport: count} of TCP/UDP flows, sorted protocols)} for

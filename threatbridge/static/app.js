@@ -784,21 +784,35 @@
   // its first; by default inbound looks back and outbound forward.
   const defaultTime = (direction) => (direction === "in" ? "before" : "after");
 
+  // Where a map with no time typed starts looking, in the box for it.
+  function showBlankTime() {
+    if (cfg.case) $("ts").placeholder = `blank = ${$("direction").value === "out" ? "start" : "end"} of data`;
+  }
+  $("direction").addEventListener("change", showBlankTime);
+
+  // The directions of a query: "both" is two of them (D48).
+  const directions = (direction) => (direction === "both" ? ["in", "out"] : [direction]);
+
   async function expand(ip, direction, time) {
     const node = cy.getElementById(ip);
     const [anchor, last] = node.nonempty() ? contacts(node) : [$("ts").value.trim()];
-    const q = Object.assign({ op: "expand", ip, direction, time: time || defaultTime(direction), anchor, last },
-                            settingsNow());
-    sayAsking(q);
-    const res = await logged(q);
-    draw(q, res);
+    const asked = directions(direction).map((way) => Object.assign(
+      { op: "expand", ip, direction: way, time: time || defaultTime(way), anchor, last }, settingsNow()));
+    sayAsking(asked);
+    const found = [];
+    for (const q of asked) {
+      const r = await logged(q);
+      draw(q, r);
+      found.push(r);
+    }
     relayout();
-    setStatus(expansionText(res), false, res.truncated);
+    setStatus(expansionText(found), false, found.some((r) => r.truncated));
   }
 
-  function sayAsking(q) {
-    const past = (q.time || defaultTime(q.direction)) === "before";
-    setStatus(`Querying ${q.direction === "in" ? "inbound" : "outbound"} (${past ? "past" : "future"}) for ${q.ip}…`);
+  function sayAsking(asked) {
+    const ways = asked.map((q) => `${q.direction === "in" ? "inbound" : "outbound"} ` +
+                                  `(${(q.time || defaultTime(q.direction)) === "before" ? "past" : "future"})`);
+    setStatus(`Querying ${ways.join(" and ")} for ${asked[0].ip}…`);
   }
 
   // Log a query of the map shown, and get its answer. One that fails leaves the log, unless the
@@ -823,7 +837,8 @@
     switch (q.op) {
       case "root": {
         // The server says what the host's address and time are; its time bounds the SOC pivots.
-        const { ip, anchor } = await get("/api/resolve", { ip: q.ip, direction: q.direction, ts: q.ts });
+        const looksBack = (q.time || defaultTime(q.direction)) === "before";
+        const { ip, anchor } = await get("/api/resolve", { ip: q.ip, direction: looksBack ? "in" : "out", ts: q.ts });
         return answerTo(Object.assign({}, q, { op: "expand", ip, anchor }), get);
       }
       case "expand":
@@ -881,19 +896,43 @@
     }
   }
 
-  function expansionText(res) {
-    let msg = `${res.ip}: showing ${res.order === "top" ? "top" : "rarest"} ${res.peers.length}`;
-    if (res.distinct_peers != null) msg += ` of ${res.distinct_peers} distinct peer(s)`;
-    msg += res.start <= res.end ? `, ${res.start} → ${res.end}` : " — the window is outside the time range";
-    if (res.truncated) msg += " — WARNING: scan hit the peer cap; rarest list may be incomplete";
-    return msg;
+  // What the searches for a host's peers, one for each direction asked for, found.
+  function expansionText(found) {
+    const { ip } = found[0], isAbsent = (r) => r.nothing && !r.nothing.seen;
+    if (found.every(isAbsent)) return `${ip} is not in the evidence`;
+    if (found.length === 1) return `${ip}: ${found[0].peers.length ? "showing " : ""}${peersText(found[0])}`;
+    return `${ip}: ${found.map((r) => `${r.direction === "in" ? "inbound" : "outbound"}: ${peersText(r, true)}`).join(" · ")}`;
+  }
+
+  // `both`: the other direction is told of beside this one.
+  function peersText(r, both) {
+    if (r.start > r.end) return "the window is outside the time range";
+    if (!r.peers.length) return nobodyText(r, `, ${r.start} → ${r.end}`, both);
+    return `${r.order === "top" ? "top" : "rarest"} ${r.peers.length}` +
+      (r.distinct_peers != null ? ` of ${r.distinct_peers} distinct peer(s)` : "") + `, ${r.start} → ${r.end}` +
+      (r.truncated ? " — WARNING: scan hit the peer cap; rarest list may be incomplete" : "");
+  }
+
+  // Why a search for a host's peers found nobody (D48). `when`: the time searched, as text.
+  function nobodyText(r, when, both) {
+    const why = r.nothing || {}, inbound = r.direction === "in", span = (s) => `${s.first} → ${s.last}`;
+    const parts = [
+      why.hidden ? `the filters or the exclude list hide the ${why.hidden} host(s) ${inbound ? "that connected to it" : "it connected to"}`
+        : why.stopped ? (inbound ? "nobody got through to it" : "it got through to nobody")
+          : inbound ? "nobody connected to it" : "it connected to nobody"];
+    parts[0] += when;
+    if (why.stopped) parts.push(inbound ? `${why.stopped} host(s) tried` : `it tried ${why.stopped} host(s)`);
+    if (why.other_way && !both) parts.push(inbound ? `it connected to ${why.other_way} host(s)` : `${why.other_way} host(s) connected to it`);
+    if (why.this_way) parts.push(`${inbound ? "connections to it" : "its connections"}: ${span(why.this_way)}`);
+    else if (why.seen && !why.hidden && !why.stopped && !why.other_way) parts.push(`seen ${span(why.seen)}`);
+    return parts.join("; ");
   }
 
   // Whether the map on screen may go: yes unless it was worked on beyond its first expansion
   // (or opened from a file or the saved maps) and the analyst says no (D32).
   function mayDiscard(then) {
     const hosts = cy.nodes().length;
-    return !(hosts && (queries.length > 1 || localMap)) ||
+    return !(hosts && (queries.some((q) => q.op !== "root") || localMap)) ||
       window.confirm(`Discard this map (${hosts} host${hosts === 1 ? "" : "s"}) and ${then}?`);
   }
 
@@ -911,8 +950,13 @@
     coming = next;
     next.controller = new AbortController();
     const as = { filters: next.filters, marks: marked };
-    const get = (path, fields) => (path === "/api/resolve"
-      ? getJSON(`${path}?${params(fields)}`, undefined, next.controller)
+    // A host's time is asked for once: "now" is the same moment for both directions.
+    const resolved = new Map();
+    const resolve = (url) => {
+      if (!resolved.has(url)) resolved.set(url, getJSON(url, undefined, next.controller));
+      return resolved.get(url);
+    };
+    const get = (path, fields) => (path === "/api/resolve" ? resolve(`${path}?${params(fields)}`)
       : ask(path, params(fields), null, next.controller, as));
     const answers = new Map();
     try {
@@ -949,29 +993,34 @@
   }
 
   // Map: a fresh map, with the shared marks again (D19) and the filters still applied.
-  async function start() {
+  // `at`: the time to look from, and "before" if both directions look back from it.
+  async function start(at = { ts: $("ts").value.trim() }) {
     const ip = $("ip").value.trim();
     if (!ip) { setStatus("Enter an IP address", true); return; }
     if (!mayDiscard(`start a new one from ${ip}`)) return;
-    const q = Object.assign({ op: "root", ip, ts: $("ts").value.trim(), direction: $("direction").value }, settingsNow());
-    await startWith(q, filtersAsked()).catch(fail);
+    // Both directions with no time to look from: the last Window of what can be shown.
+    const direction = $("direction").value, back = direction === "both" && (at.time || !at.ts);
+    const asked = directions(direction).map((way) => Object.assign(
+      { op: "root", ip, ts: at.ts, direction: way, ...(back ? { time: "before" } : {}) }, settingsNow()));
+    await startWith(asked, filtersAsked()).catch(fail);
   }
 
-  async function startWith(q, wanted) {
-    const next = { queries: [q], filters: wanted, again: (other) => startWith(q, other) };
-    sayAsking(q);
-    const res = (await prepare(next, null)).get(q);
-    if (res instanceof Error) throw res;
+  async function startWith(asked, wanted) {
+    const next = { queries: asked.slice(), filters: wanted, again: (other) => startWith(asked, other) };
+    sayAsking(asked);
+    const answers = await prepare(next, null), found = asked.map((q) => answers.get(q));
+    const refused = found.find((r) => r instanceof Error);
+    if (refused) throw refused;
     clearMap();
     clearLists();
     if (localMap) leaveLocal();
     queries = next.queries;
     filters = wanted;
     renderFilters();
-    draw(q, res);
+    asked.forEach((q, i) => draw(q, found[i]));
     relayout();
-    setStatus(expansionText(res), false, res.truncated);
-    rememberInUrl(res.ip);
+    setStatus(expansionText(found), false, found.some((r) => r.truncated));
+    rememberInUrl(found[0].ip);
     refreshPaths(true).catch(fail);
     await loadFlagged();
   }
@@ -980,6 +1029,7 @@
   function rememberInUrl(ip) {
     const q = withRange(new URLSearchParams({ ip, ts: iocTime || "", dir: $("direction").value,
                                               window: $("window").value.trim(), order: $("order").value }));
+    if (queries.some((r) => r.op === "root" && r.time)) q.set("time", "before");
     history.replaceState(null, "", `?${q}`);
     keepWorking();                             // the working map is kept with the address it has now
   }
@@ -1402,7 +1452,7 @@
   document.addEventListener("click", (e) => { if (!menu.contains(e.target)) hideMenu(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideMenu(); });
 
-  $("go").addEventListener("click", start);
+  $("go").addEventListener("click", () => start());
   $("tidy").addEventListener("click", tidy);
   // Clear resets the protocol preview, nothing else (D18).
   $("clear").addEventListener("click", () => { protocolSelect.value = ""; refreshProtocols(); });
@@ -2401,6 +2451,8 @@
     $("path-list").replaceChildren(li);
   }
 
+  const absentText = (hosts) => `Not in the evidence: ${hosts.join(", ")}`;
+
   function showPaths(r, quiet) {
     shownPaths = r.pairs;
     pathsWith = r.made_with;
@@ -2419,6 +2471,7 @@
       ul.append(hintItem(compromised.size < 2 ? "Mark at least two hosts as compromised."
                                               : "No time-consistent path between the marked hosts."));
     }
+    if (r.absent.length) ul.append(hintItem(absentText(r.absent)));
     const more = r.pairs.some((pair) => pair.truncated) ? "+" : "";
     if (!quiet) setStatus(`${paths.length}${more} attack path(s) between ${compromised.size} compromised host(s)`);
   }
@@ -2483,6 +2536,7 @@
     shownRoutes = r;
     $("route-list").replaceChildren(...r.paths.map((p) => pathItem(p, "Path")));
     if (!r.paths.length) $("route-list").append(hintItem("No time-consistent path."));
+    if (r.absent.length) $("route-list").append(hintItem(absentText(r.absent)));
     $("route-summary").textContent = r.truncated
       ? `First ${r.paths.length} paths from ${r.src} to ${r.dst}, shortest first. There are more: ` +
         "narrow them with the Window, the time range or the exclude list."
@@ -2756,8 +2810,10 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     switch (q.op) {
       case "root": case "expand": {
         const found = r.peers && (r.distinct_peers == null ? `${r.peers.length} peer(s)` : `${r.peers.length} of ${r.distinct_peers} peer(s)`);
+        const order = `${q.order === "bottom" ? "rarest" : "most connections"} first`;
         return [`${q.ip}: ${q.direction === "in" ? "inbound" : "outbound"}, ${(q.time || defaultTime(q.direction)) === "before" ? "past" : "future"}`,
-                q.window, span(r.start, r.end), found && `${found}, ${q.order === "bottom" ? "rarest" : "most connections"} first`];
+                q.window, span(r.start, r.end),
+                found && (r.peers.length ? `${found}, ${order}` : r.nothing && !r.nothing.seen ? "not in the evidence" : nobodyText(r, ""))];
       }
       case "threatline": return [`Threat line through ${q.a} → ${q.b}`, q.window, span(q.from, q.to), r.nodes && `${r.nodes.length} host(s)`];
       case "routes": return [`Paths ${q.src} → ${q.dst}`, q.window,
@@ -3053,6 +3109,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     clearLists();
     const settings = doc.settings || {};
     for (const id of SETTINGS) if (isText(settings[id])) $(id).value = settings[id];
+    showBlankTime();
     iocTime = isText(doc.iocTime) ? doc.iocTime : null;
     drawSaved(doc);
     filters = doc.version !== 1 && Array.isArray(doc.filters) ? doc.filters.filter(isText).slice(0, maxFilters()) : [];
@@ -3250,7 +3307,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     $("window").value = cfg.default_window;
     $("limit").value = cfg.default_limit;
     if (!cfg.case) return;
-    $("ts").placeholder = "blank = end of data (inbound) / start (outbound)";
+    showBlankTime();
     $("range-from").placeholder = "blank = start of data";
     $("range-to").placeholder = "blank = end of data";
     const stopped = ["refused", "denied"].filter((s) => cfg.case[s]).map((s) => `${cfg.case[s].toLocaleString("en-US")} ${s}`);
@@ -3304,9 +3361,13 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     const q = new URLSearchParams(location.search);
     const fields = { ip: "ip", ts: "ts", window: "window", range_from: "range-from", range_to: "range-to" };
     for (const [param, id] of Object.entries(fields)) if (q.get(param)) $(id).value = q.get(param);
-    if (["in", "out"].includes(q.get("dir"))) $("direction").value = q.get("dir");
+    if (["both", "in", "out"].includes(q.get("dir"))) $("direction").value = q.get("dir");
+    showBlankTime();
     if (["top", "bottom"].includes(q.get("order"))) $("order").value = q.get("order");
-    if (q.get("ip")) start();
+    // Looking back both ways from the end of what there was: no time was typed, so none is shown.
+    const back = q.get("dir") === "both" && q.get("time") === "before" && q.get("ts");
+    if (back) $("ts").value = "";
+    if (q.get("ip")) start(back ? { ts: back, time: "before" } : undefined);
     else refreshPaths(true).catch((e) => fail(e));
   }
 })();

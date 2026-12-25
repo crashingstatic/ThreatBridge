@@ -3,6 +3,7 @@
 //   python tests/make_case.py DIR && python -m threatbridge --case DIR --port 5056
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_case.mjs [screenshot-dir]
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { accepting, clickMap, exclude, finish, launch, unexclude } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
@@ -18,7 +19,8 @@ const menuClick = async (text) => {
 const shot = (name) => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png` });
 const status = () => page.textContent("#status");
 const waitStatus = (re) => page.waitForFunction(
-  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
+  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source)
+  .catch(async () => { throw new Error(`the status is ${JSON.stringify(await page.textContent("#status"))}, not ${re}`); });
 const pathList = () => page.$$eval("#path-list li", (l) => l.map((x) => x.innerText.split("\n")));
 // A timeline's rows: [part, time, gap, hosts, flow, account] (D30).
 const timeline = (within) => page.$$eval(`${within} ol.timeline li`, (l) => l.map((li) => [
@@ -45,7 +47,7 @@ const findRoutes = async (src, srcTime, dst, dstTime) => {
 };
 const remap = async () => {          // Map again; its attack paths are recomputed too
   await clickMap(page);
-  await waitStatus(/^10\.0\.0\.9: showing/);
+  await waitStatus(/^10\.0\.0\.9: (showing|nobody connected to it)/);
 };
 const TWO_PATHS = [
   ["203.0.113.66 → 10.0.0.20: 2 path(s)"],
@@ -448,6 +450,7 @@ try {
     return route.fulfill({ response, json: Object.assign(r, { beacons, beacons_total: 1500 }) });
   });
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   const beaconItems = () => page.$$eval("#beacon-list li", (l) => [l.length, l[16].textContent, l.at(-1).textContent]);
   await page.waitForSelector("#beacon-list li >> text=20 of 1,500");
   assert.deepEqual(await beaconItems(), [23, "To inside hosts", "20 of 1,500Show all"]);
@@ -466,6 +469,7 @@ try {
 
   // Refused connections: counted, off the map, and shown when a filter asks for them.
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)\. Clocks: 1 of 2 corrected\. Not read: 1 file\(s\) and parts of 1 file\(s\)$/);
   // The second sensor's clock, 30 s behind (D42): corrected, and told.
   assert.equal(await page.textContent("#clocks-summary"), "1 of 2 corrected");
@@ -486,7 +490,7 @@ try {
   await page.fill("#ip", "10.7.0.1");
   await page.selectOption("#direction", "out");
   await clickMap(page);
-  await waitStatus(/^10\.7\.0\.1: .*0 distinct peer/);
+  await waitStatus(/^10\.7\.0\.1: it got through to nobody, 2024-05-01T11:40:00\.000Z → 2024-05-02T11:40:00\.000Z; it tried 1 host\(s\)$/);
   await page.fill("#filter", "refused");
   await page.press("#filter", "Enter");
   await waitStatus(/^Re-ran 1 of 1 query with 1 filter\(s\): 2 host\(s\), 1 connection\(s\)/);
@@ -496,6 +500,66 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("#flows ol.flows li").length === 3);
   assert.match(await page.textContent("#flows ol.flows li small"), / · tcp 50000 → 1001 · .* · refused$/);
   await waitStatus(/^10\.7\.0\.1 → 10\.7\.0\.2 never got through: no threat line$/);
+
+  // Both directions (D48), as a new page has it: with no time, both look back from the end of the
+  // evidence. The map's link opens the same map, and shows no time that wasn't typed.
+  const END = "2024-05-01T15:40:00.000Z", START = "2024-04-30T15:40:00.000Z";
+  await page.goto(BASE);
+  assert.equal(await page.inputValue("#direction"), "both");
+  await page.fill("#ip", "10.0.0.5");
+  await clickMap(page);
+  const bothWays = `10.0.0.5: inbound: top 1 of 1 distinct peer(s), ${START} → ${END} · outbound: top 2 of 2 distinct peer(s), ${START} → ${END}`;
+  await waitStatus(/^10\.0\.0\.5: inbound: .* outbound: /);
+  assert.equal(await status(), bothWays);
+  const FOUR = ["10.0.0.20", "10.0.0.5", "10.0.0.9", "203.0.113.66"];
+  const hosts = (p) => p.evaluate(() => window.threatbridge.cy.nodes().map((n) => n.id()).sort());
+  assert.deepEqual(await hosts(page), FOUR);
+  assert.deepEqual(await cyEval(() => { const d = window.threatbridge.cy.$("[?root]").data(); return [d.id, d.anchor, d.last || null]; }),
+                   ["10.0.0.5", END, null]);
+  const linked = await page.context().newPage();
+  await linked.goto(page.url());
+  await linked.waitForFunction((text) => document.getElementById("status").textContent === text, bothWays);
+  assert.deepEqual([await hosts(linked), await linked.inputValue("#ts"), await linked.inputValue("#direction")], [FOUR, "", "both"]);
+  await linked.close();
+  await page.fill("#filter", "RDP");
+  await page.press("#filter", "Enter");
+  await waitStatus(/^Re-ran 2 of 2 queries with 1 filter\(s\): 2 host\(s\), 0 connection\(s\)/);      // and the marked 10.0.0.20
+  await page.click("#filter-list button");
+  await waitStatus(/^Re-ran 2 of 2 queries with 0 filter\(s\): 4 host\(s\), 3 connection\(s\)/);
+  await settled();
+  // A map as it was first drawn is not asked about. With a time: who came before, who it went to after.
+  await page.fill("#ts", "2024-05-01T12:15:00Z");
+  await page.fill("#ip", "10.0.0.9");
+  await page.click("#go");
+  await waitStatus(/^10\.0\.0\.9: inbound: top 1 of 1 .*, 2024-04-30T12:15:00\.000Z → 2024-05-01T12:15:00\.000Z · outbound: top 1 of 1 .*, 2024-05-01T12:15:00\.000Z → 2024-05-02T12:15:00\.000Z$/);
+  assert.deepEqual(await hosts(page), ["10.0.0.20", "10.0.0.5", "10.0.0.9"]);
+  assert.ok(!new URL(page.url()).searchParams.has("time"));
+  // A double click expands both ways, too, and says why there is nobody.
+  await settled();
+  const dbl = await at("node#10\\.0\\.0\\.20");
+  await page.mouse.dblclick(dbl.x, dbl.y);
+  await waitStatus(/^10\.0\.0\.20: inbound: top 2 of 2 .* · outbound: it connected to nobody, 2024-05-01T12:20:00\.000Z → 2024-05-02T12:20:00\.001Z; its connections: 2024-05-01T11:50:00\.000Z → /);
+  await page.fill("#ts", "");
+  // An address nobody recorded: in the status, in the paths, and in the report.
+  await page.fill("#ip", "10.0.0.99");
+  await clickMap(page);
+  await waitStatus(/^10\.0\.0\.99 is not in the evidence$/);
+  await findRoutes("10.0.0.5", "", "10.0.0.99", "");
+  assert.deepEqual(await routeList(), [["No time-consistent path."], ["Not in the evidence: 10.0.0.99"]]);
+  const nobodyMarked = (method) => page.request[method](`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip: "10.0.0.99" } });
+  await nobodyMarked("post");
+  await page.waitForSelector("#path-list li.hint >> text=Not in the evidence: 10.0.0.99");
+  await nobodyMarked("delete");
+  await page.waitForFunction(() => !document.getElementById("path-list").textContent.includes("10.0.0.99"));
+  await settled();
+  const saved = [], take = (d) => saved.push(d);
+  page.on("download", take);
+  await page.click("#report");
+  await waitStatus(/^Saved the report: /);
+  for (let i = 0; i < 100 && saved.length < 3; i++) await page.waitForTimeout(50);
+  page.off("download", take);
+  const markdown = await readFile(await saved.find((d) => d.suggestedFilename().endsWith(".md")).path(), "utf8");
+  assert.match(markdown, /\| 10\.0\.0\.99: inbound, past \| 24h \| [^|]* \| not in the evidence \|/);
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("Case-mode UI test passed");

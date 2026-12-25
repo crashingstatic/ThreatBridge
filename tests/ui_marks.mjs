@@ -21,7 +21,8 @@ const node = (ip) => `node[id = "${ip}"]`;
 const classes = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).classes(), id);
 const style = (id, prop) => cyEval(([i, p]) => window.threatbridge.cy.getElementById(i).style(p), [id, prop]);
 const waitStatus = (re) => page.waitForFunction(
-  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
+  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source)
+  .catch(async () => { throw new Error(`the status is ${JSON.stringify(await page.textContent("#status"))}, not ${re}`); });
 const status = () => page.textContent("#status");
 const hiddenNote = async () => { await settled(); return page.textContent("#hidden-note"); };
 const hidden = () => cyEval(() => window.threatbridge.cy.elements(".mark-hidden").map((e) => e.id()).sort());
@@ -47,6 +48,7 @@ try {
   await page.request.put(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: {} });
   await page.request.delete(`${BASE}/api/sessions`, { headers: { "X-ThreatBridge": "1" }, data: { name: "story" } });
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await page.waitForFunction(() => /^Case: /.test(document.getElementById("status").textContent));
 
   // The map: A's connections out from 12:00, the threat line through A -> X (E before it, B, C

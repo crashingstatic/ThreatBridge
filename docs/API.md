@@ -14,6 +14,10 @@ what a schema can't say.
 
 ## Changes
 
+- **Why there is nobody (D48).** `/api/neighbors` has `nothing`: null, or, when `peers` is empty, whether the address is in the
+  evidence, how many peers the filters and the exclude list hide, how many tried and never got through, how many there are the
+  other way, and when it had any this way. `/api/paths` has `absent`, the hosts asked about (or marked) that are not in the
+  evidence. Additions, so `api_version` stays 2.
 - **What a result was worked out with (D31).** The answers of `/api/paths`, `/api/threatline`, `/api/suspect` and `/api/export`
   have `made_with`: the Window, hop limit, time range, filters and exclude list used. An addition, so `api_version` stays 2.
 - **When connections were active, names, bytes (D47).** `POST /api/activity`, an addition. Connections in `/api/neighbors`,

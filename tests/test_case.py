@@ -21,7 +21,7 @@ from threatbridge.config import Config
 from threatbridge.excludes import ExcludeStore
 from threatbridge.graph import build_graph
 from threatbridge.model import Flow, SourceError
-from threatbridge.query import ValidationError
+from threatbridge.query import ValidationError, fmt_time
 from threatbridge.store import FlowStore, NotAStore
 
 
@@ -37,6 +37,10 @@ def flow(src, dst, dport, start, proto="tcp", sport=50000):
 
 def utc(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc)
+
+
+def iso(epoch):
+    return fmt_time(utc(epoch))
 
 
 FLOWS = [
@@ -271,6 +275,51 @@ def test_neighbors_order_limit_exclude_and_self(backend):
     assert bottom["distinct_peers"] == 3
     out = backend.neighbors(H, "out", utc(T), utc(T + 3600), 10, "top", [])
     assert [p["peer"] for p in out["peers"]] == ["10.0.0.20"]  # self-connection skipped
+
+
+def test_an_empty_answer_says_why(tmp_path):
+    """D48: whether the address is in the evidence, and what else there is of it."""
+    flows = [*FLOWS,
+             replace(flow("10.0.0.6", "10.0.0.8", 22, T + 10), state="refused"),
+             replace(flow("10.0.0.7", "10.0.0.8", 22, T + 20), state="refused"),
+             replace(flow("10.0.0.7", "10.0.0.8", 23, T + 4000), state="refused"),
+             replace(flow("10.0.0.3", "10.0.0.8", 23, T + 4000), state="refused"),         # in no window below
+             replace(flow("10.0.0.8", "10.0.0.8", 23, T + 30), state="refused")]           # not a peer
+    c = case_client(tmp_path, flows)
+
+    def why(ip, direction, ts=T + 60, **more):
+        r = c.get("/api/neighbors", query_string={"ip": ip, "direction": direction, "time": "before",
+                                                  "ts": iso(ts), "window": "1m", **more}).json
+        assert (r["nothing"] is None) == bool(r["peers"] or r["start"] > r["end"])
+        return r["nothing"]
+
+    def span(first, last):
+        return {"first": iso(T + first), "last": iso(T + last)}
+    none = {"hidden": 0, "stopped": 0, "other_way": 0, "this_way": None}
+    assert why(H, "in") is None
+    assert why("10.0.0.99", "in") == {**none, "seen": None}
+    # It connected to others then; nobody ever connected to it.
+    assert why("10.0.0.2", "in") == {**none, "seen": span(40, 41), "other_way": 1}
+    assert why("10.0.0.20", "out", T + 90) == {**none, "seen": span(70, 71), "other_way": 1}
+    # At another time.
+    assert why(H, "in", T + 300) == {**none, "seen": span(10, 5001), "this_way": span(10, 5001)}
+    assert why(H, "in", T + 300, window="1h", range_from=iso(T + 100), range_to=iso(T + 200))["this_way"] == span(10, 5001)
+    assert why(H, "in", T, range_from=iso(T + 100)) is None                       # nothing was looked at
+    # Hidden by a filter, or by the exclude list.
+    assert why(H, "in", filter="sport 1") == {**none, "seen": span(10, 5001), "hidden": 4}
+    assert c.post("/api/excludes", headers=WRITE, json={"entry": "10.0.0.20"}).status_code == 200
+    assert why(H, "out", T + 90) == {**none, "seen": span(10, 5001), "hidden": 1, "other_way": 4}
+    assert c.post("/api/excludes", headers=WRITE, json={"entry": H}).status_code == 200
+    assert why("10.0.0.2", "in") == {**none, "seen": span(40, 41)}
+    # Connections that never got through: how many tried.
+    assert why("10.0.0.8", "in") == {**none, "seen": span(10, 4001), "stopped": 2}
+    assert why("10.0.0.7", "out") == {**none, "seen": span(20, 4001), "stopped": 1}
+    # The paths' own question: which of the hosts are not in the evidence.
+    paths = lambda **q: c.get("/api/paths", query_string=q).json["absent"]                                  # noqa: E731
+    assert paths(src=H, dst="10.0.0.99") == ["10.0.0.99"] and paths(src="10.0.0.8", dst=H) == []
+    for ip in (H, "10.0.0.98", "10.0.0.97"):
+        c.post("/api/compromised", headers=WRITE, json={"ip": ip})
+    assert paths() == ["10.0.0.97", "10.0.0.98"]
 
 
 def test_neighbor_ties_are_ordered_by_address():

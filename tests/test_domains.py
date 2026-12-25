@@ -117,7 +117,7 @@ class DnsES:
                 {"key": ip, "first": {"value": 1714564800000}, "last": {"value": 1714564800000}}
                 for ip in self.ips]}}}}}}
         else:
-            body = {"aggregations": {"peers": {"buckets": []}, "distinct": {"value": 0}}}
+            body = {"aggregations": {"peers": {"buckets": [{"key": "10.0.0.7", "doc_count": 1}]}, "distinct": {"value": 1}}}
         resp = type("Resp", (), {"status_code": 200, "json": lambda self: body})()
         return resp
 

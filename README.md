@@ -1,9 +1,12 @@
 # ThreatBridge
 
-A companion tool for **Security Onion 2.4**. When an analyst finds an IOC in SOC, they send the IP (and the event's time) to a connection map. The map shows either:
+A companion tool for **Security Onion 2.4**. When an analyst finds an IOC in SOC, they send the IP (and the event's time) to a connection map. The map shows:
 
 - **Inbound (past)**: hosts that connected **to** the IOC host in the window **before** the event.
 - **Outbound (future)**: hosts the IOC host connected **to** in the window **after** the event.
+- **Both**, the map's default: the two together. With no time given, both are of the last window.
+
+If nobody is found, the status line says why: the address isn't in the evidence, the filters or the exclude list hide them, their connections never got through, or they connected at another time.
 
 Click a host to see its details; double-click it to expand it in the toolbar's direction. Hops are *time-chained*: a peer found after a host's time is anchored at the time it was first contacted, and one found before it at the time it was last seen. This lets you follow a lateral-movement chain forward or an entry path backward. A host's menu expands four ways: inbound and outbound, each in the past or the future. Outbound in the past shows what a host connected to before it was reached, as a phished host or a reverse shell does.
 

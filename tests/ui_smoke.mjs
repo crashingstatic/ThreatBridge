@@ -19,7 +19,8 @@ const menuItems = () => page.$$eval("#menu li", (l) => l.map((x) => x.textConten
 const status = () => page.textContent("#status");
 const statusIs = (cls) => page.$eval("#status", (s, c) => s.classList.contains(c), cls);
 const waitStatus = (re) => page.waitForFunction(
-  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
+  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source)
+  .catch(async () => { throw new Error(`the status is ${JSON.stringify(await page.textContent("#status"))}, not ${re}`); });
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 // A host's first contact, and its last if it is a minute or more later.
@@ -68,6 +69,7 @@ try {
     await route.fulfill({ response: r, json: Object.assign(await r.json(), { default_window: "12h", default_limit: 30 }) });
   });
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await page.waitForFunction(() => document.getElementById("window").value === "12h");
   assert.equal(await page.inputValue("#limit"), "30");
   assert.equal(await page.getAttribute("#ts", "placeholder"), "2024-05-01T12:00:00Z (blank = now)");
@@ -77,6 +79,20 @@ try {
   await clickMap(page);
   await waitStatus(/^Enter an IP address$/);
   assert.ok(await statusIs("error"));
+  // Both directions with no time (D48): one moment, now, for both, and its link opens that moment's map.
+  await page.selectOption("#direction", "both");
+  await page.fill("#ip", IOC);
+  await clickMap(page);
+  await waitStatus(/: inbound: top .* · outbound: top /);
+  const now = new URL(page.url()).searchParams;
+  assert.deepEqual([now.get("dir"), now.get("time")], ["both", "before"]);
+  assert.deepEqual(await page.evaluate(() => { const d = window.threatbridge.cy.$("[?root]").data(); return [d.anchor, d.last || null]; }),
+                   [now.get("ts"), null]);
+  assert.equal((await status()).split(` → ${now.get("ts")}`).length, 3, await status());
+  const later = await page.context().newPage();
+  await later.goto(page.url());
+  await later.waitForFunction((text) => document.getElementById("status").textContent === text, await status());
+  await later.close();
   await checkpoint(page, "smoke-0");
 
   // 1. Launch the way a SOC action does.
@@ -291,6 +307,7 @@ try {
         "none.test": { capture: [], dns: [], error: null },
         "slow.test": { capture: ["10.0.0.9"], dns: [], error: "DNS lookup timed out" } } } })));
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await page.waitForSelector("#exclude-list li");
   assert.deepEqual(await page.$$eval("#exclude-list li", (lis) => lis.map((li) => [
     li.querySelector("span").firstChild.textContent, li.querySelector("small")?.textContent ?? null])), [

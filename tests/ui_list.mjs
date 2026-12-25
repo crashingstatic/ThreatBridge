@@ -16,7 +16,8 @@ const { browser, page, errors, at, settled } = await launch({ base: BASE, expect
 const cyEval = (fn, arg) => page.evaluate(fn, arg);
 const status = () => page.textContent("#status");
 const waitStatus = (re) => page.waitForFunction(
-  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source);
+  (src) => new RegExp(src).test(document.getElementById("status").textContent), re.source)
+  .catch(async () => { throw new Error(`the status is ${JSON.stringify(await page.textContent("#status"))}, not ${re}`); });
 // The map and its list have settled: nothing left to ask or draw.
 const listed = async () => {
   await settled();
@@ -59,6 +60,7 @@ const shot = (name) => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png` }
 
 try {
   await page.goto(BASE);
+  await page.selectOption("#direction", "in");
   await page.waitForFunction(() => window.threatbridge && document.getElementById("window").value !== "");
   assert.ok(await page.locator("#strip").isHidden(), "no list without a map");
 

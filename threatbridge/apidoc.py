@@ -319,6 +319,22 @@ class Flagged(Shape):
     truncated: bool = Field(description="whether either list stops at limit")
 
 
+class Span(Shape):
+    first: Time
+    last: Time
+
+
+class Nothing(Shape):
+    """What there is of a host for which a search found no peers (D48)."""
+    seen: Optional[Span] = Field(description=(
+        "the first and last moment of its connections, either way, those that never got through too; null: the address is not in the evidence"))
+    this_way: Optional[Span] = Field(description=(
+        "the same of its connections in the direction asked for, at any time, with the filters and the exclude list; null: none"))
+    hidden: int = Field(description="its peers in the time searched without the filters and the exclude list")
+    stopped: int = Field(description="its peers in that time whose connections were refused or denied")
+    other_way: int = Field(description="its peers in that time in the other direction, with the filters and the exclude list")
+
+
 class Neighbors(Shape):
     model_config = example({
         "ip": "10.0.0.9", "direction": "in", "time": "before", "order": "top", "anchor": "2024-05-01T13:00:00.000Z",
@@ -326,7 +342,7 @@ class Neighbors(Shape):
         "peers": [{"peer": "10.0.0.5", "count": 1, "first_seen": "2024-05-01T12:10:00.000Z",
                    "last_seen": "2024-05-01T12:10:00.000Z", "open_from": "2024-05-01T12:10:00.000Z",
                    "open_to": "2024-05-01T12:10:00.001Z", "bytes": 120, "ports": [445], "protocols": ["smb"]}],
-        "distinct_peers": 2, "truncated": False})
+        "distinct_peers": 2, "truncated": False, "nothing": None})
     ip: str
     direction: Direction
     time: TimeSide = Field(description="whether the window is before or after the anchor")
@@ -338,6 +354,9 @@ class Neighbors(Shape):
     distinct_peers: Optional[int] = Field(description="null: Elasticsearch's estimate is unavailable")
     truncated: bool = Field(description=(
         "the rarest scan stopped at rare_scan_cap distinct peers, so the bottom list may be incomplete"))
+    nothing: Optional[Nothing] = Field(description=(
+        "why there are no peers; null when there are, when nothing was searched (start after end), or when "
+        "Elasticsearch didn't answer this"))
 
 
 class AccountLabel(Shape):
@@ -541,6 +560,7 @@ class PathsBetween(Shape):
     dst: str
     paths: list[Path] = Field(description="shortest first")
     truncated: bool = Field(description="there are more than listed")
+    absent: list[str] = Field(description="those of the two hosts that are not in the evidence")
     made_with: MadeWith
 
 
@@ -553,6 +573,7 @@ class PairPaths(Shape):
 
 class AttackPaths(Shape):
     pairs: list[PairPaths] = Field(description="each pair of marked hosts with a path between them")
+    absent: list[str] = Field(description="the marked hosts that are not in the evidence")
     made_with: MadeWith
 
 

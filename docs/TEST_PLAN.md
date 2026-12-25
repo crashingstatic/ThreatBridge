@@ -48,7 +48,7 @@ Contents:
   Write P (pass) or F (fail) in the *Result* column, and for an F, note what you saw.
 - **Starting state** is what must be true before step 1. *Fresh state* means the server was
   started from the environment's commands with a new, empty work directory (`$W`).
-- **Toolbar defaults:** Host / IOC IP blank, Anchor time blank, Direction *Inbound*, Window
+- **Toolbar defaults:** Host / IOC IP blank, Anchor time blank, Direction *Both*, Window
   `24h`, Range from/to blank, Peers *Top*, N `50`.
 - **"Map X inbound"** means: type X in *Host / IOC IP*, choose Direction *Inbound: who connected to
   the host (past)*, leave the other fields as the step says (otherwise as they are), and click
@@ -569,6 +569,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | D45 Suspect connections in two strengths | `test_analysis.py` (against listing every attack path), `test_marks.py` (`/api/joining`), `test_detection.py` (the attacks' connections red, few others); `ui_marks.mjs` (one host marked; the legend), `ui_actions.mjs` (more paths than listed; cancelled) | VIS-03 |
 | D46 Clicks, replacing a map, late answers, connections that never shrink | `test_marks.py` (`/api/edges`; no time given); `ui_actions.mjs` (a click moves nothing; errors, Cancel and answers held back while a map or a filter is asked for; an expansion over a narrower and an overlapping time), `ui_case.mjs` (a threat line's hosts added on request), `ui_marks.mjs` (a refused query named) | VIS-02 |
 | D47 The list of connections, names, volume, colour | `test_names.py` (names by source and time, escapes; activity against a plain count), `test_query.py`, `test_backends.py` (Security Onion's queries), `test_colours.py`; `ui_list.mjs` | VIS-01, VIS-02 |
+| D48 Empty answers, both directions | `test_case.py` (each reason; hosts not in the evidence), `test_backends.py` (Security Onion's search, one that fails, the demo); `ui_case.mjs` (both directions with and without a time, the map's link, the report), `ui_actions.mjs` (the texts) | |
 | ING-4 Addresses, ports, times, protocol | `test_sources.py`, `test_case.py`, `test_backends.py` (Elasticsearch fields, configurable); flow lines in `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 (field names on a live install) |
 | ING-5 FTP data connections, as Zeek names them | `test_sources.py` (control messages; active, passive and EPSV transfers; a non-FTP greeting, the wrong side, too late, used once; read in worker processes) | REAL-01 step 5, REAL-02 step 4 (a real FTP session against Zeek) |
 | ING-6 pcapng | `test_pcapng.py` (files written byte by byte; files written by Wireshark's `editcap` and `mergecap`) | |
@@ -616,6 +617,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | INT-14 The keyboard | `ui_actions.mjs` (every input named; Open file; Find host; the menu with Shift+F10, the context-menu key, arrows, Home, Escape and Enter; Enter on the map; a saved map opened with Enter), `ui_case.mjs` (a path with Enter) | With a screen reader: by hand |
 | INT-15 Asking before what can't be undone | `ui_actions.mjs` (the shared exclude list: adding from the side panel, Cancel keeping what was typed, and from the host menu, Cancel keeping the host; removing, Cancel keeping it; unmarking from the host menu; marking again at another time, Cancel keeping the time and the form; saving over a saved map; deleting one; *Tidy* over a dragged host; discarding a worked map), `ui_marks.mjs` (unmarking a flow; opening a saved map over a worked one; marking again keeps the note, without asking); `test_marks.py`, `test_case.py` (marking again without a note keeps it, with one replaces it) | |
 | INT-16 The list of connections | `ui_list.mjs`; `test_perf.py` (500 connections of a million flows) | VIS-01 step 1 |
+| INT-17 Why nothing was found | As D48 | |
 | INT-S2 Save and restore sessions | `test_sessions.py`; `ui_actions.mjs` (shared and as a file; an opened map's own marks), `ui_marks.mjs` (filters, marks and queries saved; version 1 maps; Share), `ui_smoke.mjs` (the URL) | XB-01 (dialogs and files in other browsers), SO-07 (kept across a redeploy) |
 | INT-S3 Export (JSON maps, CSV) | `test_marks.py` (`/api/export`, its limit); `ui_marks.mjs` (two CSV files, quoting, no formulas); `ui_actions.mjs` (map files) | XB-01 step 7b |
 | FIL-1 IP exclude list | `test_api.py`, `test_query.py`; `ui_smoke.mjs`, `ui_actions.mjs` | SO-02 |

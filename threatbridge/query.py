@@ -148,6 +148,9 @@ def parse_exclude(value):
     return name
 
 
+_EVER = (datetime(1970, 1, 1, tzinfo=timezone.utc), datetime(9999, 12, 31, tzinfo=timezone.utc))
+
+
 def is_domain(entry):
     """True for a domain-name exclude entry, False for an IP/CIDR."""
     try:
@@ -290,6 +293,26 @@ def es_activity_body(cfg, edges, width, scope=None):
     return _aggs_only(query, {"src": {"terms": {"field": cfg.f_src, "size": len({e[0] for e in edges})}, "aggs": {
         "dst": {"terms": {"field": cfg.f_dst, "size": len({e[1] for e in edges})}, "aggs": {
             "times": {"date_histogram": {"field": cfg.f_ts, "fixed_interval": f"{width}s", "min_doc_count": 1}}}}}}})
+
+
+def es_nothing_body(cfg, ip, direction, start, end, exclude, scope=None):
+    """What there is of a host whose peers search found nobody (D48): when it was seen at all, how many
+    peers it has without the filters and the exclude list, the other way, and refused, and when it had
+    peers this way at any time."""
+    other = "out" if direction == "in" else "in"
+    span = {"first": {"min": {"field": cfg.f_ts}}, "last": {"max": {"field": cfg.f_ts}}}
+
+    def peers(way, exclude, scope):
+        return {"filter": es_filter(cfg, ip, way, start, end, exclude, scope=scope),
+                "aggs": {"peers": {"cardinality": {"field": peer_fields(cfg, way)[1]}}}}
+    aggs = {"seen": {"filter": {"match_all": {}}, "aggs": span},
+            "hidden": peers(direction, [], None), "other_way": peers(other, exclude, scope),
+            "this_way": {"filter": es_filter(cfg, ip, direction, *_EVER, exclude, scope=scope), "aggs": span}}
+    if cfg.f_conn_state:
+        aggs["stopped"] = peers(direction, [], Clause(refused_records(cfg), True))
+    return _aggs_only({"bool": {
+        "minimum_should_match": 1, "should": [{"term": {cfg.f_src: ip}}, {"term": {cfg.f_dst: ip}}],
+        "filter": [{"terms": {cfg.f_dataset: cfg.datasets}}] if cfg.datasets else []}}, aggs)
 
 
 DNS_ADDRESSES = 1000   # addresses per domain entry from Zeek's DNS records

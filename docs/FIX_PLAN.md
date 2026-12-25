@@ -363,7 +363,7 @@ so a 2024 case is searched in December 2026 and finds nothing.
 - *Fix:* record the settings with each result and print those. Open with marked hosts, paths and a map with a
   legend; put hashes and flows in an appendix.
 
-**42. "Nothing found" never says why (medium, medium).** The same "top 0 of 0" for: nobody connected, the address isn't in
+**42. "Nothing found" never says why (medium, medium) — done, 2026-12-25.** The same "top 0 of 0" for: nobody connected, the address isn't in
 the evidence, the time is outside it, a filter hides everything. The first map of a workstation is often one
 host, because the default looks inward.
 

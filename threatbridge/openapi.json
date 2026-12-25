@@ -3153,12 +3153,20 @@
       },
       "type": "array"
      },
+     "absent": {
+      "description": "the marked hosts that are not in the evidence",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "made_with": {
       "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
      "pairs",
+     "absent",
      "made_with"
     ],
     "type": "object"
@@ -6995,6 +7003,7 @@
       "distinct_peers": 2,
       "end": "2024-05-01T13:00:00.000Z",
       "ip": "10.0.0.9",
+      "nothing": null,
       "order": "top",
       "peers": [
        {
@@ -7077,6 +7086,17 @@
      "truncated": {
       "description": "the rarest scan stopped at rare_scan_cap distinct peers, so the bottom list may be incomplete",
       "type": "boolean"
+     },
+     "nothing": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Nothing"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "why there are no peers; null when there are, when nothing was searched (start after end), or when Elasticsearch didn't answer this"
      }
     },
     "required": [
@@ -7089,7 +7109,8 @@
      "end",
      "peers",
      "distinct_peers",
-     "truncated"
+     "truncated",
+     "nothing"
     ],
     "type": "object"
    },
@@ -7271,6 +7292,54 @@
     ],
     "type": "object"
    },
+   "Nothing": {
+    "additionalProperties": false,
+    "description": "What there is of a host for which a search found no peers (D48).",
+    "properties": {
+     "seen": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Span"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the first and last moment of its connections, either way, those that never got through too; null: the address is not in the evidence"
+     },
+     "this_way": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Span"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "the same of its connections in the direction asked for, at any time, with the filters and the exclude list; null: none"
+     },
+     "hidden": {
+      "description": "its peers in the time searched without the filters and the exclude list",
+      "type": "integer"
+     },
+     "stopped": {
+      "description": "its peers in that time whose connections were refused or denied",
+      "type": "integer"
+     },
+     "other_way": {
+      "description": "its peers in that time in the other direction, with the filters and the exclude list",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "seen",
+     "this_way",
+     "hidden",
+     "stopped",
+     "other_way"
+    ],
+    "type": "object"
+   },
    "OtherEdge": {
     "additionalProperties": false,
     "properties": {
@@ -7361,6 +7430,13 @@
       "description": "there are more than listed",
       "type": "boolean"
      },
+     "absent": {
+      "description": "those of the two hosts that are not in the evidence",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "made_with": {
       "$ref": "#/components/schemas/MadeWith"
      }
@@ -7370,6 +7446,7 @@
      "dst",
      "paths",
      "truncated",
+     "absent",
      "made_with"
     ],
     "type": "object"
@@ -7884,6 +7961,24 @@
     },
     "required": [
      "sessions"
+    ],
+    "type": "object"
+   },
+   "Span": {
+    "additionalProperties": false,
+    "properties": {
+     "first": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+      "type": "string"
+     },
+     "last": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "first",
+     "last"
     ],
     "type": "object"
    },

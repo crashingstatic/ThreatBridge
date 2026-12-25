@@ -1,14 +1,16 @@
 """The Elasticsearch (Security Onion) and demo backends. The case backend is in test_case.py."""
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
 
-from threatbridge import backends, protocols
+from threatbridge import backends, filters, protocols
 from threatbridge import query as q
 from threatbridge.app import create_app
 from threatbridge.backends import BackendError, DemoBackend, ElasticBackend
 from threatbridge.config import Config
+from threatbridge.excludes import ExcludeStore
 
 
 T0 = datetime(2024, 5, 1, 12, 0, tzinfo=timezone.utc)
@@ -18,10 +20,8 @@ T1 = T0 + timedelta(hours=1)
 # ---- fake Elasticsearch sessions ----------------------------------------------------------
 
 class FakeResp:
-    status_code = 200
-
-    def __init__(self, body):
-        self._body = body
+    def __init__(self, body, status_code=200):
+        self._body, self.status_code = body, status_code
 
     def json(self):
         return self._body
@@ -52,6 +52,19 @@ class FakeES:
             {"key": p, "doc_count": d[p], "first_seen": {"value_as_string": "a"},
              "last_seen": {"value_as_string": "b"}, "ports": {"buckets": [{"key": 443}]}}
             for p in wanted]}}})
+
+
+class EmptyES:
+    """Finds no peer; answers the question why (D48) with `found`."""
+
+    def __init__(self, found=None):
+        self.found, self.calls = found, []
+
+    def post(self, url, json, timeout, params):
+        self.calls.append(json)
+        if "seen" not in json["aggs"]:
+            return FakeResp({"aggregations": {"peers": {"buckets": []}, "distinct": {"value": 0}, "scan": {"buckets": []}}})
+        return FakeResp({"aggregations": self.found} if self.found else {}, 200 if self.found else 503)
 
 
 class FlowsES:
@@ -176,6 +189,59 @@ def test_rarest_asks_about_the_right_host_and_direction():
     assert first == q.es_scan_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.200.0.0/16"], 1000)
     assert more == q.es_scan_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.200.0.0/16"], 1000, {"idx": 2})
     assert details == q.es_details_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.0.0.8"], ["10.200.0.0/16"])
+
+
+@pytest.mark.parametrize("order", ["top", "bottom"])
+def test_elastic_says_why_nobody_was_found(tmp_path, order):
+    """D48: one more search, asked only when there is nobody to show; the answer stands without it."""
+    at = lambda s: {"value": 1.0, "value_as_string": s}                                                     # noqa: E731
+    first, last = "2024-04-01T00:00:00.000Z", "2024-05-02T00:00:00.000Z"
+    cfg = Config(es_index="logs-zeek-*", datasets=["zeek.conn"], compromised_file=str(tmp_path / "c.json"))
+    be = ElasticBackend(cfg)
+    excludes = ExcludeStore(str(tmp_path / "ex.json"))
+    excludes.add("10.9.0.0/16")
+    c = create_app(cfg, be, excludes).test_client()
+    ask = {"ip": "10.0.0.5", "direction": "in", "ts": "2024-05-01T13:00:00Z", "window": "1h", "order": order, "filter": "sport 1"}
+    be.session = EmptyES({"seen": {"doc_count": 9, "first": at(first), "last": at(last)}, "hidden": {"peers": {"value": 3}},
+                          "other_way": {"peers": {"value": 14}}, "stopped": {"peers": {"value": 2}},
+                          "this_way": {"doc_count": 0, "first": {"value": None}, "last": {"value": None}}})
+    r = c.get("/api/neighbors", query_string=ask).json
+    assert (r["peers"], r["nothing"]) == ([], {"seen": {"first": first, "last": last}, "this_way": None,
+                                               "hidden": 3, "stopped": 2, "other_way": 14})
+    body = be.session.calls[-1]
+    assert len(be.session.calls) == 2 and body["size"] == 0
+    assert body["query"] == {"bool": {"minimum_should_match": 1, "filter": [{"terms": {"event.dataset": ["zeek.conn"]}}],
+                                      "should": [{"term": {"source.ip": "10.0.0.5"}}, {"term": {"destination.ip": "10.0.0.5"}}]}}
+    scope = q.Clause(filters.to_es(filters.parse("sport 1").core, cfg), False)
+    span = (datetime(2024, 5, 1, 12, tzinfo=timezone.utc), datetime(2024, 5, 1, 13, tzinfo=timezone.utc))
+    ways = {name: body["aggs"][name]["filter"] for name in ("hidden", "other_way", "stopped", "this_way")}
+    assert ways["hidden"] == q.es_filter(cfg, "10.0.0.5", "in", *span, [])
+    assert ways["other_way"] == q.es_filter(cfg, "10.0.0.5", "out", *span, ["10.9.0.0/16"], scope=scope)
+    assert ways["stopped"] == q.es_filter(cfg, "10.0.0.5", "in", *span, [], scope=q.Clause(q.refused_records(cfg), True))
+    ever = ways["this_way"]["bool"]["filter"].pop(1)["range"]["@timestamp"]
+    assert ever["gte"] == "1970-01-01T00:00:00.000Z" and ever["lte"].startswith("9999-")
+    assert {name: list(agg["aggs"]["peers"]["cardinality"].values()) for name, agg in body["aggs"].items() if "peers" in agg["aggs"]} == {
+        "hidden": ["source.ip"], "other_way": ["destination.ip"], "stopped": ["source.ip"]}
+    # An index that says nothing of refusals; an address no record has; no answer to this question.
+    be.session = EmptyES({"seen": {"doc_count": 0, "first": {"value": None}, "last": {"value": None}}})
+    assert be.nothing("10.0.0.5", "in", *span, []) == {"seen": None, "this_way": None, "hidden": 0, "stopped": 0, "other_way": 0}
+    other = ElasticBackend(replace(cfg, f_conn_state=""))
+    other.session = EmptyES({"seen": {}})
+    other.nothing("10.0.0.5", "in", *span, [])
+    assert "stopped" not in other.session.calls[0]["aggs"]
+    be.session = EmptyES()
+    r = c.get("/api/neighbors", query_string=ask).json
+    assert (r["peers"], r["nothing"]) == ([], None)
+
+
+def test_the_demo_says_why_nobody_was_found():
+    be = DemoBackend(Config(backend="demo"))
+    every = {p["peer"] for p in be.neighbors("10.0.0.5", "in", T0, T1, 50, "top", [])["peers"]}
+    out = be.neighbors("10.0.0.5", "out", T0, T1, 50, "top", [])["distinct_peers"]
+    assert be.nothing("10.0.0.5", "in", T0, T1, sorted(every)) == {
+        "seen": {"first": q.fmt_time(T0), "last": q.fmt_time(T1)}, "this_way": None, "hidden": len(every), "stopped": 0,
+        "other_way": len({p["peer"] for p in be.neighbors("10.0.0.5", "out", T0, T1, 50, "top", sorted(every))["peers"]})}
+    assert out >= 3
 
 
 def test_rarest_details_answer_without_peers():
