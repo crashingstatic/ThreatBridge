@@ -2,6 +2,7 @@
 # archives, the locked dependencies as a pip requirements file with hashes, and their SHA-256
 # sums, each signed with Sigstore (keyless, through GitHub's identity) and covered by a build
 # provenance attestation. The README says how to verify them. No container image is published.
+# Nothing is signed unless every check in ci.yml passed on the tagged commit.
 name: Release
 
 on:
@@ -12,8 +13,13 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
+
   release:
     name: Signed source archives
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

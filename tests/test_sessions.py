@@ -23,10 +23,10 @@ def test_save_list_open_and_delete(tmp_path):
     assert saved["name"] == "Incident 42 / ws-7" and saved["saved"].endswith("Z")
     store.save("  ünïcode ✓  ", {"version": 1})
     assert {s["name"] for s in store.list()} == {"Incident 42 / ws-7", "ünïcode ✓"}
-    assert store.get("Incident 42 / ws-7") == {"name": "Incident 42 / ws-7", "saved": saved["saved"], "map": MAP}
+    assert store.get("Incident 42 / ws-7") == {"name": "Incident 42 / ws-7", "saved": saved["saved"], "by": None, "map": MAP}
     with pytest.raises(Conflict, match="a map called 'Incident 42 / ws-7' is already saved"):
         store.save("Incident 42 / ws-7", {"version": 1})
-    store.save("Incident 42 / ws-7", {"version": 1, "nodes": []}, overwrite=True)
+    store.save("Incident 42 / ws-7", {"version": 1, "nodes": []}, replaces=saved["saved"])
     assert store.get("Incident 42 / ws-7")["map"] == {"version": 1, "nodes": []}
     store.delete("Incident 42 / ws-7")
     with pytest.raises(NotFound):
@@ -68,16 +68,16 @@ def test_names_and_sizes(tmp_path, monkeypatch):
         store.save("list", [1, 2])
     with pytest.raises(ValidationError, match="larger than 2 MB"):
         store.save("big", {"blob": "x" * (2 * 2**20)})
-    room = sessions_mod.MAX_BYTES - len(json.dumps({"name": "big", "map": {"blob": ""}}, separators=(",", ":")))
-    store.save("big", {"blob": "x" * room})                       # exactly the limit
+    room = sessions_mod.MAX_BYTES - len(json.dumps({"name": "big", "by": None, "map": {"blob": ""}}, separators=(",", ":")))
+    big = store.save("big", {"blob": "x" * room})                 # exactly the limit
     with pytest.raises(ValidationError, match="larger than 2 MB"):
-        store.save("big", {"blob": "x" * (room + 1)}, overwrite=True)
+        store.save("big", {"blob": "x" * (room + 1)}, replaces=big["saved"])
     store.delete("big")
     monkeypatch.setattr(sessions_mod, "MAX_SESSIONS", 2)
-    store.save("second", {})
+    second = store.save("second", {})
     with pytest.raises(ValidationError, match="2 maps are saved already"):
         store.save("third", {})
-    store.save("second", {"again": 1}, overwrite=True)           # replacing one is still fine
+    store.save("second", {"again": 1}, replaces=second["saved"])   # replacing one is still fine
 
 
 def test_other_files_in_the_directory_are_left_alone(tmp_path):
@@ -108,13 +108,14 @@ def test_the_sessions_api(client):
     assert r["name"] == "a" and [s["name"] for s in r["sessions"]] == ["a"]
     r = client.post("/api/sessions", json={"name": "a", "map": {"version": 1}}, headers=WRITE)
     assert r.status_code == 409 and r.get_json()["error"] == "a map called 'a' is already saved"
-    r = client.post("/api/sessions", json={"name": "a", "map": {"version": 1}, "overwrite": True}, headers=WRITE)
+    there = r.get_json()["there"]
+    assert there == client.get("/api/sessions").get_json()["sessions"][0]
+    r = client.post("/api/sessions", json={"name": "a", "map": {"version": 1}, "replaces": there["saved"]}, headers=WRITE)
     assert r.status_code == 200
     assert client.get("/api/sessions?name=a").get_json()["map"] == {"version": 1}
     r = client.get("/api/sessions?name=nope")
     assert r.status_code == 404 and r.get_json()["error"] == "no saved map called 'nope'"
     assert client.post("/api/sessions", json={"name": "b", "map": "x"}, headers=WRITE).status_code == 400
-    assert client.post("/api/sessions", json={"name": "a", "map": {}, "overwrite": "yes"},
-                       headers=WRITE).status_code == 409                 # only true replaces
+    assert client.post("/api/sessions", json={"name": "a", "map": {}, "replaces": True}, headers=WRITE).status_code == 400
     assert client.delete("/api/sessions", json={"name": "a"}, headers=WRITE).get_json() == {"sessions": []}
     assert client.delete("/api/sessions", json={"name": "a"}, headers=WRITE).status_code == 404

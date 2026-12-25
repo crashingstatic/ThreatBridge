@@ -1,4 +1,5 @@
-"""Where the analysts' own work is kept: marks, excludes and saved maps, apart for every case (D54).
+"""Where the analysts' own work is kept: marks, excludes and saved maps, and the log of their changes
+beside the marks (history.py), apart for every case (D54).
 
 Beside a case's database FILE, in the folder `FILE.work`. With a temporary database, in the folder it
 would have if it were `threatbridge-<tag>.db` in the work folder (TB_WORK_DIR; the folder the server is
@@ -12,6 +13,7 @@ from typing import NamedTuple
 
 from .compromised import CompromisedStore
 from .excludes import ExcludeStore
+from .history import FILE, History, beside
 from .jsonstore import StoreError
 from .model import SourceError
 from .sessions import SessionStore
@@ -33,7 +35,8 @@ class Kept(NamedTuple):
         for path, count, what in (
                 (self.compromised_file, lambda p: sum(map(len, CompromisedStore(p).store.read_all().values())), "mark"),
                 (self.exclude_file, lambda p: len(ExcludeStore(p).store.read_all()["entries"]), "exclude"),
-                (self.sessions_dir, lambda p: len(SessionStore(p).list()), "saved map")):
+                (self.sessions_dir, lambda p: len(SessionStore(p).list()), "saved map"),
+                (beside(self.compromised_file), lambda p: History(p).count(), "logged change")):
             try:
                 n = count(path)
             except (StoreError, OSError):
@@ -93,6 +96,8 @@ def _how_to_keep(cfg, folder, holds):
 def _name_old_files(cfg, folder):
     """Say so if the work folder has the files every case shared before each had its own."""
     named = {_NAMES[field] for field in _named(cfg)}
+    if "compromised_file" in _named(cfg):                 # the log goes with the marks
+        named.add(FILE)
     old = {path: what for path, what in _in(cfg.work_dir).holds().items() if os.path.basename(path) not in named}
     if old:
         log.warning("not used: marks, excludes and saved maps from before each case had its own\n%s\n"

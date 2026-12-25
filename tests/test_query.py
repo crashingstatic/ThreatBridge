@@ -144,6 +144,11 @@ def test_es_filter_direction_and_excludes():
     assert {"term": {"destination.ip": "10.0.0.5"}} in f["filter"]
     assert {"terms": {"event.dataset": ["conn", "zeek.conn"]}} in f["filter"]
     assert f["must_not"] == [{"term": {"source.ip": "10.9.0.0/16"}}, REJ]
+    # Any number of addresses is one clause: Elasticsearch may refuse more than 1,024 (D57).
+    many = [f"10.1.{i // 256}.{i % 256}" for i in range(5000)]
+    f = q.es_filter(Config(), "10.0.0.5", "in", T0, T0, [*many, "10.9.0.0/16", "2001:db8::/32", "2001:db8::1"])["bool"]
+    assert f["must_not"] == [{"terms": {"source.ip": [*many, "2001:db8::1"]}}, {"term": {"source.ip": "10.9.0.0/16"}},
+                             {"term": {"source.ip": "2001:db8::/32"}}, REJ]
     f = q.es_filter(cfg, "10.0.0.5", "out", T0, T0, [])["bool"]
     assert {"term": {"source.ip": "10.0.0.5"}} in f["filter"] and f["must_not"] == [REJ]
     # TB_FIELD_CONN_STATE= (empty): refused connections are kept.

@@ -12,7 +12,11 @@ umask 077
 
 die() { echo "error: $*" >&2; exit 1; }
 need_ca() { [[ -f "$DIR/ca.key" && -f "$DIR/ca.crt" ]] || die "run '$0 ca' first"; }
-valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "name must match [A-Za-z0-9._-]+"; }
+valid_name() {
+  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "name must match [A-Za-z0-9._-]+"
+  # Its files would take the place of the authority's or the server's (in any case: some file systems don't tell them apart).
+  case "$(printf %s "$1" | tr '[:upper:]' '[:lower:]')" in ca|server) die "'$1' is the name of the authority's or the server's own files: choose another" ;; esac
+}
 
 cmd="${1:-}"; shift || true
 case "$cmd" in

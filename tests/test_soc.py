@@ -199,6 +199,8 @@ def test_pcap_download_through_the_api(tmp_path):
     assert c.get("/api/config").get_json()["pcap_download"] is True
     assert c.post("/api/pcap", json={"id": DOC, "time": WHEN}).status_code == 403          # CSRF header
     r = c.post("/api/pcap", json={"id": DOC, "time": "2024-05-01T14:00:00.123+02:00"}, headers=WRITE)
+    [change] = c.get("/api/changes").get_json()["changes"]
+    assert (change["did"], change["what"]) == ("pcap", f"{DOC}, a flow of {WHEN}")
     assert r.status_code == 200 and r.mimetype == "application/vnd.tcpdump.pcap"
     assert r.headers["Content-Disposition"] == f'attachment; filename="threatbridge-{DOC}.pcap"'
     assert len(r.data) == 100_004

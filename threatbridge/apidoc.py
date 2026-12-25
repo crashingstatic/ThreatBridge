@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal, Optional, Union, get_args
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.json_schema import GenerateJsonSchema, models_json_schema
 
+from . import history
 from .app import API_VERSION, OPENAPI, create_app
 from .backends import DemoBackend
 from .config import Config as Settings
@@ -60,6 +61,7 @@ class Error(Shape):
     """What went wrong; the status says what kind of error."""
     error: str = Field(description="e.g. invalid IP address: 'nope'")
     seconds: int = Field(None, description="/api/paths, with a 409: how long the search would take")
+    there: "Session" = Field(None, description="/api/sessions, with a 409: the map saved under that name")
 
 
 class Health(Shape):
@@ -90,6 +92,9 @@ class Limits(Shape):
     contacts: int = Field(description="inside hosts /api/contacts lists")
     flagged: int = Field(description="beacons, and host pairs with long flows, /api/flagged lists at most")
     machines: int = Field(description="hosts POST /api/machines takes at once")
+    excludes: int = Field(description="entries on the exclude list")
+    changes: int = Field(description="changes /api/changes lists, the latest")
+    body: int = Field(description="bytes in a request; a 413 if there are more")
     unread: int = Field(description="entries in the case's list of evidence that wasn't read")
     clocks: int = Field(description="sources in the case's list of clocks")
 
@@ -633,6 +638,7 @@ class Joining(Shape):
 
 IN_BY = "when the attacker was in by"
 ACTIVE_FROM = "when they were active on it from"
+BY = "the name in the certificate of whoever made it (mutual TLS); null: unknown, as in local mode"
 
 
 class ExportHost(Shape):
@@ -677,8 +683,14 @@ class Resolution(Shape):
     error: Optional[str] = Field(description="what went wrong, if anything")
 
 
+class Made(Shape):
+    by: Optional[str] = Field(description=BY)
+    at: Optional[Time] = Field(description="when; null: unknown")
+
+
 class Excludes(Shape):
     entries: list[str]
+    added: dict[str, Made] = Field(description="who added each entry, and when")
     resolved: dict[str, Resolution] = Field(description="for each domain name on the list")
     entry: str = Field(None, description="adding one: the entry as stored (CIDRs normalised, names lower-cased)")
 
@@ -687,14 +699,14 @@ class ExcludeEntry(Shape):
     entry: str = Field(description="an IP, a CIDR, a domain name or *.domain")
 
 
-class HostMark(Shape):
+class HostMark(Made):
     ip: str
     time: Optional[Time] = Field(description=IN_BY + "; null: unknown")
     since: Optional[Time] = Field(description=ACTIVE_FROM + "; null: unknown")
     note: str
 
 
-class FlowMark(Shape):
+class FlowMark(Made):
     src: str
     dst: str
     start: Time = Field(description="to the millisecond, as flow lists show it")
@@ -704,7 +716,12 @@ class FlowMark(Shape):
     note: str
 
 
-class HostMarkIn(Shape):
+class MadeIn(Shape):
+    by: Any = Field(None, description="as read back; ignored: the server says who made a mark")
+    at: Any = Field(None, description="ignored too")
+
+
+class HostMarkIn(MadeIn):
     ip: str
     time: Union[str, float, None] = Field(None, description=IN_BY + ": ISO-8601 or epoch; blank or null: unknown")
     since: Union[str, float, None] = Field(None, description=(
@@ -713,7 +730,7 @@ class HostMarkIn(Shape):
                                                    "marked already keeps its note"))
 
 
-class FlowMarkIn(Shape):
+class FlowMarkIn(MadeIn):
     """A flow, as its connection's flow list gives it."""
     src: str
     dst: str
@@ -759,15 +776,16 @@ class MarksView(Shape):
     model_config = example({
         "hosts": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "since": None, "note": "EDR", "direct": True,
                    "count": 2}],
-        "marked": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "since": None, "note": "EDR"}],
+        "marked": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "since": None, "note": "EDR", "by": "alice",
+                    "at": "2024-05-03T09:14:07.000Z"}],
         "flows": [{"src": "10.0.0.9", "dst": "10.0.0.20", "start": "2024-05-01T13:20:00.000Z", "sport": 50001,
-                   "dport": 3389, "proto": "tcp", "note": ""}],
+                   "dport": 3389, "proto": "tcp", "note": "", "by": "bob", "at": "2024-05-03T09:20:31.000Z"}],
         "version": "5f0c2a91d0e4b7c3"})
     hosts: list[MarkedHost] = Field(description=(
         "every marked host, those marked through a marked flow too, sorted by time, unknown first"))
     marked: list[HostMark] = Field(description="the hosts marked themselves")
     flows: list[FlowMark] = Field(description="the marked flows")
-    version: str = Field(description="changes whenever the marks do")
+    version: str = Field(description="changes whenever the marks do; not when only who made one does")
 
 
 # ---- saved maps ------------------------------------------------------------------------------
@@ -775,21 +793,18 @@ class MarksView(Shape):
 class Session(Shape):
     name: str
     saved: Time
+    by: Optional[str] = Field(description=BY)
 
 
 class Sessions(Shape):
     sessions: list[Session] = Field(description="the most recently saved first")
 
 
-class SavedMap(Shape):
-    name: str
-    saved: Time
+class SavedMap(Session):
     map: dict[str, Any] = Field(description="as it was saved; the map saves a MapDocument")
 
 
-class SaveResult(Shape):
-    name: str
-    saved: Time
+class SaveResult(Session):
     sessions: list[Session]
 
 
@@ -891,11 +906,29 @@ class Evidence(Shape):
 class MapToSave(Shape):
     name: str = Field(description="1 to limits.map_name printable characters")
     map: dict[str, Any] = Field(description="up to limits.map_bytes, kept as it is; the map saves a MapDocument")
-    overwrite: bool = Field(None, description="replace a map saved under that name; otherwise that is a 409")
+    replaces: Time = Field(None, description=(
+        "when the map to replace was saved, as last read. A map saved under that name at another time is a 409, with "
+        "what is there"))
 
 
-class MapName(Shape):
+class MapToDelete(Shape):
     name: str
+    saved: Time = Field(None, description="only the map saved then: a 409 if it has been saved again since")
+
+
+class Change(Shape):
+    at: Time
+    by: Optional[str] = Field(description=BY)
+    did: Literal[tuple(history.DID)] = Field(description=", ".join(f"{k}: {v}" for k, v in history.DID.items()))
+    what: str = Field(description="what it was done to, as text")
+
+
+class Changes(Shape):
+    model_config = example({"changes": [
+        {"at": "2024-05-03T09:14:07.000Z", "by": "alice", "did": "mark", "what": "10.0.0.20, in by 2024-05-01T13:00:00.000Z"}],
+        "total": 1})
+    changes: list[Change] = Field(description="the latest first, up to limits.changes")
+    total: int
 
 
 class Position(Shape):
@@ -1339,7 +1372,11 @@ ENDPOINTS = {
     "api_sessions": Endpoint("The saved maps, or with name the one saved under it", Union[Sessions, SavedMap],
                              SessionsQuery, errors=(400, 404, 500)),
     "api_sessions_save": Endpoint("Save a map for every analyst", SaveResult, body=MapToSave, errors=(400, 409, 500)),
-    "api_sessions_delete": Endpoint("Delete a saved map", Sessions, body=MapName, errors=(400, 404, 500)),
+    "api_sessions_delete": Endpoint("Delete a saved map", Sessions, body=MapToDelete, errors=(400, 404, 409, 500)),
+    "api_changes": Endpoint(
+        "What was changed of what the analysts share, and by whom (D56)", Changes, description=(
+            "Marks, excludes, saved maps, and packets fetched from a sensor. Only ever added to; what a change took "
+            "away is in the file itself (changes.jsonl, beside the marks).")),
 }
 
 ERRORS = {
@@ -1347,9 +1384,11 @@ ERRORS = {
     401: "local mode: the request carries no valid login token (cookie or Authorization: Bearer)",
     403: "a write without the X-ThreatBridge header",
     404: "no such saved map",
-    409: ("a map is already saved under that name; or (paths) the search would take more than 5 minutes, "
-          "and go_on wasn't given"),
-    500: "a shared file (exclude list, marks, saved map) is not valid JSON; it is left for someone to fix",
+    409: ("a map is already saved under that name, or has been saved again since the time given; the shared marks have "
+          "changed since the version given; or (paths) the search would take more than 5 minutes, and go_on wasn't given"),
+    413: "the request is larger than limits.body",
+    500: ("a shared file (exclude list, marks, saved map) is not valid JSON, and is left for someone to fix, or can't be "
+          "written (a full disk), and nothing was changed; or the server failed, and its log says how"),
     501: ("this needs another backend (threat lines, paths and suspect connections: the case backend; PCAP "
           "downloads: Security Onion with a SOC API client)"),
     421: "local mode: the Host header names an address this server doesn't answer to (TB_ALLOWED_HOSTS)",
@@ -1436,7 +1475,7 @@ def _operation(method, e, body, refs):
         op["requestBody"] = {"required": True, "content": {"application/json": {"schema": refs[body]}}}
     elif e.query:
         op["parameters"] = _parameters(e.query)
-    errors = sorted(set(e.errors) | LOCAL_ERRORS | ({403} if method != "GET" else set()))
+    errors = sorted(set(e.errors) | LOCAL_ERRORS | ({403, 413} if method != "GET" else set()))
     op["responses"] = {"200": {"description": "OK", "content": _content(e.ok, refs)},
                        **{str(s): {"$ref": f"#/components/responses/E{s}"} for s in errors}}
     return op

@@ -10,16 +10,17 @@ import sys
 from datetime import datetime, timezone
 
 from flask import Flask, Response, g, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 from . import __version__
 from . import compromised as compromised_mod
-from . import filters, kept, protocols, sessions as sessions_mod, work
+from . import filters, history, kept, protocols, sessions as sessions_mod, work
 from .backends import ES_MAX_RESULTS, MAX_CLOCKS, MAX_UNREAD, BackendError, CaseBackend, Networks, Scope, Stopped, make_backend
 from .communityid import community_id
 from .compromised import CompromisedStore, parse_marks, reached
 from .config import Config
 from .domains import DomainResolver
-from .excludes import ExcludeStore
+from .excludes import MAX_EXCLUDES, ExcludeStore
 from .jsonstore import StoreError
 from .local import MIN_TOKEN, LocalAccess, install as install_local
 from .model import SourceError
@@ -38,6 +39,7 @@ MAX_HOPS = 20
 MAX_FLOW_PAGE = 500
 PATHS_PER_PAIR = 10  # attack paths between compromised hosts: a preview per pair
 NO_FLOWS = {"count": 0, "first_seen": None, "last_seen": None, "bytes": None, "ports": [], "protocols": []}   # a connection without any
+MAX_BODY = 16 * 2**20  # bytes of a request: 10,000 marked hosts and 10,000 flows with a full note each are 12.5
 MAX_EDGES = 20_000   # connections a map may send (suspect connections, exports)
 MAX_WITHIN = 100_000  # intervals a flow list may be limited to (a kept connection's "within")
 MAX_EXPORT = 200_000  # flows in an export
@@ -86,6 +88,9 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         excludes = excludes or ExcludeStore(places.exclude_file)
         compromised = compromised or CompromisedStore(places.compromised_file)
         sessions = sessions or SessionStore(places.sessions_dir)
+    changes = history.History(history.beside(compromised.store.path))
+    for store in (excludes, compromised, sessions):
+        store.history = changes
     resolver = resolver or DomainResolver(getattr(backend, "dns", None), live=cfg.live_dns,
                                           ttl=cfg.dns_ttl, timeout=cfg.dns_timeout,
                                           answers=getattr(backend, "dns_answers", None))
@@ -105,8 +110,12 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         """The exclude list as IPs/CIDRs: domain names replaced by their addresses."""
         return resolver.expand(excludes.list())
 
-    def excludes_body(entries, **extra):
-        return jsonify(entries=entries, resolved=resolver.describe(entries), **extra)
+    def excludes_body(**extra):
+        added = excludes.view()
+        return jsonify(entries=list(added), added=added, resolved=resolver.describe(list(added)), **extra)
+
+    def analyst():
+        return history.analyst(request.environ)
 
     def window_arg(value):
         window = parse_window(value or cfg.default_window)
@@ -120,8 +129,11 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         if "body" not in g:
             def no_number(name):
                 raise ValueError(f"{name} isn't JSON")
+            data = request.get_data()
+            if request.content_length is None and len(data) >= MAX_BODY:       # sent in chunks, and cut off there
+                raise RequestEntityTooLarge
             try:
-                g.body = json.loads(request.get_data(), parse_constant=no_number)
+                g.body = json.loads(data, parse_constant=no_number)
             except (ValueError, RecursionError):          # nested too deep to read
                 raise ValidationError("the request body isn't valid JSON")
         if not isinstance(g.body, dict):
@@ -247,6 +259,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     sys.setswitchinterval(work.TURN)
     app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
+    app.config["MAX_CONTENT_LENGTH"] = MAX_BODY
     if local is not None:
         install_local(app, local)     # first: before any other check
 
@@ -281,7 +294,18 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         resp.headers["Referrer-Policy"] = "no-referrer"
         return resp
 
-    for error, status in ((ValidationError, 400), (NotFound, 404), (Conflict, 409), (NotSupported, 501)):
+    @app.errorhandler(HTTPException)
+    def _http_error(e):
+        """Everything else that ends a request, a fault of the server's own (logged) too: as JSON, like the rest."""
+        text = f"the request is larger than {MAX_BODY // 2**20} MB" if e.code == 413 else \
+            "the server failed; its log says how" if e.code == 500 else e.description
+        return jsonify(error=text), e.code
+
+    @app.errorhandler(Conflict)
+    def _conflict(e):
+        return jsonify(error=str(e), there=e.there), 409
+
+    for error, status in ((ValidationError, 400), (NotFound, 404), (NotSupported, 501)):
         app.register_error_handler(error, lambda e, status=status: (jsonify(error=str(e)), status))
 
     @app.errorhandler(work.Unwanted)
@@ -326,7 +350,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
               "within": MAX_WITHIN, "export_flows": MAX_EXPORT, "marks": compromised_mod.MAX_MARKS,
               "note": compromised_mod.MAX_NOTE, "saved_maps": sessions_mod.MAX_SESSIONS,
               "map_bytes": sessions_mod.MAX_BYTES, "map_name": sessions_mod.MAX_NAME, "contacts": MAX_CONTACTS,
-              "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD, "clocks": MAX_CLOCKS}
+              "excludes": MAX_EXCLUDES, "changes": history.MAX_CHANGES, "body": MAX_BODY, "flagged": MAX_FLAGGED, "machines": MAX_MACHINES, "unread": MAX_UNREAD, "clocks": MAX_CLOCKS}
 
     @app.get("/api/config")
     def api_config():
@@ -539,22 +563,19 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
 
     @app.get("/api/excludes")
     def api_excludes():
-        return excludes_body(excludes.list())
+        return excludes_body()
 
     @app.post("/api/excludes")
     def api_excludes_add():
         body = json_body()
         entry = parse_exclude(body.get("entry"))
-        entries = excludes.add(entry)
-        log.info("exclude added: %s", entry)
-        return excludes_body(entries, entry=entry)
+        excludes.add(entry, by=analyst())
+        return excludes_body(entry=entry)
 
     @app.delete("/api/excludes")
     def api_excludes_remove():
-        body = json_body()
-        entries = excludes.remove(body.get("entry"))
-        log.info("exclude removed: %s", body.get("entry"))
-        return excludes_body(entries)
+        excludes.remove(json_body().get("entry"), by=analyst())
+        return excludes_body()
 
     @app.get("/api/compromised")
     def api_compromised():
@@ -563,38 +584,24 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     @app.post("/api/compromised")
     def api_compromised_mark():
         body = json_body()
-        marks = compromised.mark(body.get("ip"), body.get("time"), body.get("note"), body.get("since"))
-        log.info("marked compromised: %s, in by %s, active from %s", body.get("ip"), body.get("time") or "unknown",
-                 body.get("since") or "unknown")
-        return jsonify(**marks)
+        return jsonify(**compromised.mark(body.get("ip"), body.get("time"), body.get("note"), body.get("since"), by=analyst()))
 
     @app.delete("/api/compromised")
     def api_compromised_unmark():
-        body = json_body()
-        marks = compromised.unmark(body.get("ip"))
-        log.info("unmarked compromised, with its marked flows: %s", body.get("ip"))
-        return jsonify(**marks)
+        return jsonify(**compromised.unmark(json_body().get("ip"), by=analyst()))
 
     @app.put("/api/compromised")
     def api_compromised_replace():
         body = json_body()
-        marks = compromised.replace(body, body.get("version"))
-        log.info("shared marks replaced: %d host(s), %d flow(s)", len(marks["marked"]), len(marks["flows"]))
-        return jsonify(**marks)
+        return jsonify(**compromised.replace(body, body.get("version"), by=analyst()))
 
     @app.post("/api/compromised/flows")
     def api_compromised_mark_flow():
-        body = json_body()
-        marks = compromised.mark_flow(body)
-        log.info("marked compromised: the flow %s -> %s at %s", body.get("src"), body.get("dst"), body.get("start"))
-        return jsonify(**marks)
+        return jsonify(**compromised.mark_flow(json_body(), by=analyst()))
 
     @app.delete("/api/compromised/flows")
     def api_compromised_unmark_flow():
-        body = json_body()
-        marks = compromised.unmark_flow(body)
-        log.info("unmarked compromised: the flow %s -> %s at %s", body.get("src"), body.get("dst"), body.get("start"))
-        return jsonify(**marks)
+        return jsonify(**compromised.unmark_flow(json_body(), by=analyst()))
 
     @app.get("/api/sessions")
     def api_sessions():
@@ -606,16 +613,20 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     @app.post("/api/sessions")
     def api_sessions_save():
         body = json_body()
-        saved = sessions.save(body.get("name"), body.get("map"), overwrite=body.get("overwrite") is True)
-        log.info("map saved: %s", saved["name"])
+        saved = sessions.save(body.get("name"), body.get("map"), replaces=body.get("replaces"), by=analyst())
         return jsonify(**saved, sessions=sessions.list())
 
     @app.delete("/api/sessions")
     def api_sessions_delete():
         body = json_body()
-        sessions.delete(body.get("name"))
-        log.info("saved map deleted: %s", body.get("name"))
+        sessions.delete(body.get("name"), saved=body.get("saved"), by=analyst())
         return jsonify(sessions=sessions.list())
+
+    @app.get("/api/changes")
+    def api_changes():
+        """What analysts changed of what they share, the latest first, and who did (D56)."""
+        latest, total = changes.last(history.MAX_CHANGES)
+        return jsonify(changes=latest, total=total)
 
     @app.route("/api/threatline", methods=["GET", "POST"])
     def api_threatline():
@@ -691,7 +702,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             raise ValidationError("time (the flow's start) is required")
         when = fmt_time(parse_time(body["time"]))
         chunks = soc.pcap(doc_id, when)
-        log.info("PCAP of %s (%s) from the sensor", doc_id, when)
+        changes.add(analyst(), "pcap", f"{doc_id}, a flow of {when}")
         return Response(chunks, mimetype="application/vnd.tcpdump.pcap", headers={
             "Content-Disposition": f'attachment; filename="threatbridge-{doc_id}.pcap"'})
 

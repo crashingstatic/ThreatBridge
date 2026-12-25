@@ -828,9 +828,9 @@ try {
   answer((d) => { replaceAsked = d.message(); return d.dismiss(); });
   await page.click("#session-form button");
   await waitStatus(/^a map called 'incident 42' is already saved$/);
-  assert.equal(replaceAsked, 'Replace the saved map "incident 42"?');
+  assert.match(replaceAsked, /^Replace the saved map "incident 42", saved 20\d\d-[\d:.T-]+Z\?$/);
   assert.ok(await statusIs("error"));
-  await accepting(page, /^Replace the saved map "incident 42"\?$/, () => page.click("#session-form button"));
+  await accepting(page, /^Replace the saved map "incident 42", saved [\d:.TZ-]+\?$/, () => page.click("#session-form button"));
   await waitStatus(/^Replaced the map "incident 42" for everyone$/);
   assert.equal(await page.locator("#session-list li").count(), 1);
   assert.deepEqual(await othersSee("#session-list .session"), ["incident 42"]);
@@ -956,7 +956,7 @@ try {
   let asked = null;
   answer((d) => { asked = d.message(); d.accept(); });
   await page.locator("#session-list li").nth(names.indexOf(markup)).locator("button").click();
-  assert.equal(asked, `Delete the saved map "${markup}" for everyone?`);
+  assert.equal(asked.replace(/ 20\d\d-[\d:.T-]+Z,/, " …,"), `Delete the saved map "${markup}", saved …, for everyone?`);
   await waitStatus(new RegExp(`^Deleted the saved map "${esc(markup)}"$`));
   await openFile(page, "markup.json", { version: 1, nodes: [{ id: markup, position: { x: 0, y: 0 } }], edges: [] });
   await waitStatus(/^Opened markup\.json: 1 host\(s\), 0 connection\(s\)$/);
@@ -1625,6 +1625,113 @@ try {
     await away.waitForSelector("#compromised-list li >> text=10.0.1.9");
     await post("compromised", "delete", { ip: "10.0.1.9" });
     await away.close();
+  }
+
+  // A map a teammate saves while the question is open is neither replaced nor deleted unseen (D56).
+  {
+    const save = (map, replaces) => post("sessions", "post", Object.assign({ name: "shared case", map }, replaces ? { replaces } : {}));
+    const there = async () => (await (await page.request.get(`${BASE}/api/sessions?name=shared%20case`)).json());
+    await save({ version: 1, by: "one" });
+    const said = [];
+    await page.fill("#session-name", "shared case");
+    answer(async (d) => { said.push(d.message()); await save({ version: 1, by: "two" }, (await there()).saved); return d.accept(); });
+    answer((d) => { said.push(d.message()); return d.dismiss(); });
+    await page.click("#session-form button");
+    await waitStatus(/^the map 'shared case' has been saved again since$/);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /^Replace the saved map "shared case", saved [\d:.TZ-]+\?$/);
+    assert.notEqual(said[0], said[1]);
+    assert.ok(said[1].includes((await there()).saved), said[1]);
+    assert.equal((await there()).map.by, "two");
+    await accepting(page, /^Replace the saved map "shared case"/, () => page.click("#session-form button"));
+    await waitStatus(/^Replaced the map "shared case" for everyone$/);
+    said.length = 0;
+    answer(async (d) => { said.push(d.message()); await save({ version: 1, by: "three" }, (await there()).saved); return d.accept(); });
+    answer((d) => { said.push(d.message()); return d.dismiss(); });
+    await page.click("#session-list li:has-text('shared case') button");
+    for (let i = 0; i < 100 && said.length < 2; i++) await sleep(50);
+    assert.match(said[1], /^It has been saved again meanwhile\. Delete the saved map "shared case", saved [\d:.TZ-]+, for everyone\?$/);
+    assert.equal((await there()).map.by, "three");
+    await page.reload();
+    await waitStatus(/^Restored the map: /);
+    await accepting(page, /^Delete the saved map "shared case"/, () => page.click("#session-list li:has-text('shared case') button"));
+    await waitStatus(/^Deleted the saved map "shared case"$/);
+  }
+
+  // Who made each mark, exclude and saved map, and the list of changes (D56). These servers have no certificates:
+  // the names are put into their answers.
+  {
+    await post("compromised", "post", { ip: "10.0.1.9" });
+    await post("compromised/flows", "post", { src: "10.0.1.1", dst: "10.0.1.2", start: "2024-05-01T12:50:00Z", sport: 1, dport: 2, proto: "tcp" });
+    await post("excludes", "post", { entry: "192.0.2.50" });
+    await post("excludes", "post", { entry: "updates.example.com" });
+    await post("sessions", "post", { name: "named", map: { version: 1 } });
+    const team = await ctx.newPage();
+    const naming = (path, change) => team.route(path, async (route) => {
+      const r = await route.fetch(), body = await r.json();
+      change(body);
+      await route.fulfill({ response: r, json: body });
+    });
+    await naming("**/api/compromised", (b) => { b.marked.forEach((m) => { m.by = "alice"; }); b.flows.forEach((f) => { f.by = "bob"; }); });
+    await naming("**/api/excludes", (b) => { Object.values(b.added).forEach((x) => { x.by = "carol"; }); });
+    await naming("**/api/sessions", (b) => { b.sessions.forEach((s) => { s.by = "dave"; }); });
+    await naming("**/api/changes", (b) => { b.changes[0].by = "dave"; b.changes[1].by = "<b>eve</b>"; b.total += 1000; });
+    await team.goto(BASE);
+    const texts = (selector) => team.$$eval(selector, (l) => l.map((x) => x.textContent));
+    await team.waitForSelector("#compromised-list li >> text=by alice");
+    assert.deepEqual(await texts("#compromised-list li small"), ["through 1 marked flow(s)", "through 1 marked flow(s)", "by alice"].sort());
+    assert.deepEqual(await texts("#marked-flow-list li small"), ["tcp 1 → 2 · by bob"]);
+    await team.waitForSelector("#exclude-list li >> text=by carol");
+    const [plain, name] = await texts("#exclude-list li small");
+    assert.equal(plain, "by carol");
+    assert.match(name, /^capture: .* · by carol$/);
+    await team.waitForSelector("#session-list li >> text=by dave");
+    const total = await (await page.request.get(`${BASE}/api/changes`)).json();
+    assert.equal(await team.textContent("#changes-count"), (total.total + 1000).toLocaleString("en-US"));
+    assert.ok(!(await team.locator("#changes-list").isVisible()), "folded");
+    await team.click("#changes > summary");
+    const lines = await texts("#changes-list li > span");
+    assert.equal(lines.length, total.changes.length);
+    assert.deepEqual(lines.slice(0, 5).map((t, i) => t.replace(total.changes[i].at, "")), [
+      "dave saved the map named", "<b>eve</b> excluded updates.example.com", "excluded 192.0.2.50",
+      "marked the flow 10.0.1.1 → 10.0.1.2 at 2024-05-01T12:50:00.000Z", "marked 10.0.1.9"]);
+    // What a map keeps of a mark is what it says, not who made it.
+    await team.fill("#session-name", "with marks");
+    await team.click("#session-form button");
+    await team.waitForSelector("#session-list li >> text=with marks");
+    const kept = (await (await page.request.get(`${BASE}/api/sessions?name=with%20marks`)).json()).map.marks;
+    assert.deepEqual(kept.hosts.map((h) => Object.keys(h).sort()), kept.hosts.map(() => ["ip", "note", "since", "time"]));
+    assert.deepEqual(kept.flows.map((f) => Object.keys(f).sort()), [["dport", "dst", "note", "proto", "sport", "src", "start"]]);
+    await post("sessions", "delete", { name: "with marks" });
+    // It grows with this analyst's changes and, within seconds, with the others'.
+    await accepting(team, /^Remove 192\.0\.2\.50 from /, () => team.click("#exclude-list li:has-text('192.0.2.50') button"));
+    await team.waitForSelector("#changes-list li:first-child >> text=took off the exclude list: 192.0.2.50").catch(() => {});
+    assert.match((await texts("#changes-list li:first-child > span"))[0], /took off the exclude list: 192\.0\.2\.50/);
+    await team.unroute("**/api/compromised");
+    await team.unroute("**/api/excludes");
+    await team.unroute("**/api/changes");
+    await post("compromised", "delete", { ip: "10.0.1.9" });
+    await team.waitForSelector("#changes-list li:first-child >> text=unmarked 10.0.1.9", { timeout: 8000 });
+    await post("compromised", "delete", { ip: "10.0.1.1" });
+    await post("excludes", "delete", { entry: "updates.example.com" });
+    await post("sessions", "delete", { name: "named" });
+    await team.close();
+  }
+
+  // Filters too long for an address go in the request's body.
+  {
+    await map("10.0.0.9", "in");
+    const long = (i) => `(${Array.from({ length: 22 }, (_, k) => `dport != ${20000 + 100 * i + k}`).join(" && ")})`;
+    const sent = [], had = (await listedFilters()).length;
+    page.on("request", (r) => { if (r.url().includes("/api/neighbors")) sent.push(r.method()); });
+    for (let i = 0; i < 9; i++) {
+      await page.fill("#filter", long(i));
+      await page.press("#filter", "Enter");
+      await waitStatus(new RegExp(`^Re-ran 1 of 1 query with ${had + i + 1} filter\\(s\\)`));
+    }
+    assert.equal(sent[0], "GET");
+    assert.equal(sent[8], "POST");
+    assert.ok((await ids()).includes("10.0.0.5"));
   }
 
   assert.deepEqual(errors, [], "browser console errors");

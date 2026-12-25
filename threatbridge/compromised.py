@@ -2,7 +2,7 @@
 
 The file holds {"hosts": [...], "flows": [...]}: the hosts marked themselves, each
 {"ip", "time", "since", "note"}, and the flows marked, each {"src", "dst", "start", "sport",
-"dport", "proto", "note"}. `time` is when the attacker was in by, `since` when they were active on
+"dport", "proto", "note"}; both with "by" and "at", who made the mark and when (D56). `time` is when the attacker was in by, `since` when they were active on
 the host from (ISO-8601 UTC, or None if unknown). A flow marks its two hosts too: marked_hosts()
 works out every marked host, with its mark count and its times.
 """
@@ -11,6 +11,7 @@ import json
 import logging
 
 from .analysis import Mark
+from .history import now, signed
 from .jsonstore import JsonStore
 from .query import ValidationError, fmt_time, parse_ip, parse_time
 
@@ -125,9 +126,32 @@ def reached(hosts, flows):
             for h in marked_hosts(hosts, flows)}
 
 
+def told(entry):
+    """What a mark says, apart from who made it."""
+    return {k: v for k, v in entry.items() if k not in ("by", "at")}
+
+
+def _what(entry):
+    """A mark as the log of changes names it."""
+    if "ip" not in entry:
+        return f"the flow {entry['src']} → {entry['dst']} at {entry['start']}"
+    times = [f"{word} {t}" for word, t in (("in by", entry["time"]), ("active from", entry["since"])) if t]
+    return entry["ip"] + "".join(f", {t}" for t in times)
+
+
+def _version(hosts, flows):
+    marks = [sorted(map(told, hosts), key=lambda h: h["ip"]), sorted(map(told, flows), key=flow_key)]
+    return hashlib.sha256(json.dumps(marks, sort_keys=True).encode()).hexdigest()[:16]
+
+
 class CompromisedStore:
-    def __init__(self, path):
+    def __init__(self, path, history=None):
         self.store = JsonStore(path, "hosts", "flows")
+        self.history = history
+
+    def _log(self, *change):
+        if self.history:
+            self.history.add(*change)
 
     def _valid(self, items, parse):
         """Entries in canonical form. Invalid ones (a hand edit) are skipped with a warning:
@@ -135,7 +159,7 @@ class CompromisedStore:
         out = []
         for item in items:
             try:
-                out.append(parse(item))
+                out.append({**parse(item), **signed(item)})
             except (ValidationError, AttributeError):
                 log.warning("%s: ignoring invalid entry %r", self.store.path, item)
         return out
@@ -143,69 +167,86 @@ class CompromisedStore:
     def _view(self, lists):
         hosts = sorted(self._valid(lists["hosts"], parse_host), key=lambda h: (h["time"] or "", h["ip"]))
         flows = sorted(self._valid(lists["flows"], parse_flow), key=lambda f: (f["start"], flow_key(f)))
-        version = hashlib.sha256(json.dumps([hosts, flows], sort_keys=True).encode()).hexdigest()[:16]
-        return {"hosts": marked_hosts(hosts, flows), "marked": hosts, "flows": flows,
-                "version": version}
+        return {"hosts": marked_hosts(hosts, flows), "marked": hosts, "flows": flows, "version": _version(hosts, flows)}
 
     def list(self):
         """{"hosts": every marked host (marked_hosts), "marked": the hosts marked themselves,
         "flows": the marked flows, "version": a tag that changes when any of them does}."""
         return self._view(self.store.read_all())
 
-    def _put(self, kind, entry, same, keep=()):
+    def _put(self, kind, entry, same, keep, by):
         """Add `entry` to the list `kind` ("hosts" or "flows"), in place of the one it is the
         `same` as. The fields in `keep` stay as they were in the one it replaces: a note another
-        analyst wrote meanwhile isn't lost (D37)."""
-        with self.store.locked_all() as lists:
+        analyst wrote meanwhile isn't lost (D37). A mark that says nothing new stays its maker's."""
+        was, new = [], []
+        with self.store.locked_all([lambda: self._log(by, "mark", _what(new[0]), was)]) as lists:
             replaced = self._valid([e for e in lists[kind] if same(e)], parse_host if kind == "hosts" else parse_flow)
             kept = [e for e in lists[kind] if not same(e)]
             if len(kept) >= MAX_MARKS:
                 raise ValidationError(f"at most {MAX_MARKS} marked {kind}")
             if replaced:
                 entry = dict(entry, **{k: replaced[-1][k] for k in keep})
-            lists[kind][:] = kept + [entry]
+                if told(replaced[-1]) == entry:
+                    return self._view(lists)
+            new.append(entry)
+            was += replaced
+            lists[kind][:] = kept + [dict(entry, by=by, at=now())]
             return self._view(lists)
 
-    def mark(self, ip, time=None, note=None, since=None):
+    def mark(self, ip, time=None, note=None, since=None, by=None):
         """Mark a host compromised by `time`, with the attacker active on it from `since`. A host
         marked already keeps its note if none (None) is given, and its `since` the same way."""
         entry = parse_host({"ip": ip, "time": time, "note": note, "since": since})
         return self._put("hosts", entry, lambda h: self._is(h, entry["ip"]),
-                         [k for k, v in (("note", note), ("since", since)) if v is None])
+                         [k for k, v in (("note", note), ("since", since)) if v is None], by)
 
-    def unmark(self, ip):
+    def unmark(self, ip, by=None):
         """Remove the host's own mark and every marked flow it is an end of (D15)."""
-        ip = parse_ip(ip)
-        with self.store.locked_all() as lists:
+        ip, was = parse_ip(ip), []
+
+        def tell():
+            flows = sum("src" in m for m in was)
+            self._log(by, "unmark", ip + (f", with {flows} marked flow(s)" if flows else ""), was)
+        with self.store.locked_all([tell]) as lists:
+            was += [h for h in lists["hosts"] if self._is(h, ip)] + [f for f in lists["flows"] if self._touches(f, ip)]
             lists["hosts"][:] = [h for h in lists["hosts"] if not self._is(h, ip)]
             lists["flows"][:] = [f for f in lists["flows"] if not self._touches(f, ip)]
             return self._view(lists)
 
-    def mark_flow(self, body):
+    def mark_flow(self, body, by=None):
         """Mark a flow; with no note in `body`, a flow marked already keeps its note."""
         entry = parse_flow(body)
         return self._put("flows", entry, lambda f: self._key(f) == flow_key(entry),
-                         ["note"] if body.get("note") is None else [])
+                         ["note"] if body.get("note") is None else [], by)
 
-    def unmark_flow(self, body):
-        key = flow_key(parse_flow(body))
-        with self.store.locked_all() as lists:
+    def unmark_flow(self, body, by=None):
+        flow, was = parse_flow(body), []
+        key = flow_key(flow)
+        with self.store.locked_all([lambda: self._log(by, "unmark", _what(flow), was)]) as lists:
+            was += [f for f in lists["flows"] if self._key(f) == key]
             lists["flows"][:] = [f for f in lists["flows"] if self._key(f) != key]
             return self._view(lists)
 
-    def replace(self, body, version):
+    def replace(self, body, version, by=None):
         """Replace every mark with `body` ({"hosts", "flows"}, both there, as parse_marks reads it).
-        `version` is that of the marks it is to replace: Outdated if they are others by now."""
+        `version` is that of the marks it is to replace: Outdated if they are others by now. A mark that is
+        there already as it is stays its maker's."""
         if not {"hosts", "flows"} <= set(body):
             raise ValidationError("replacing the marks needs both lists: hosts and flows")
         if not isinstance(version, str):
             raise ValidationError("replacing the marks needs the version of those it replaces")
         hosts, flows = parse_marks(body)
-        with self.store.locked_all() as lists:
-            if self._view(lists)["version"] != version:
+        was = []
+        with self.store.locked_all([lambda: self._log(by, "share", f"with {len(hosts)} host(s) and {len(flows)} flow(s)", was)]) as lists:
+            view = self._view(lists)
+            if view["version"] != version:
                 raise Outdated("the shared marks have changed since that version")
-            lists["hosts"][:] = hosts
-            lists["flows"][:] = flows
+            made, at = {json.dumps(told(m), sort_keys=True): m for m in view["marked"] + view["flows"]}, now()
+            if version == _version(hosts, flows):
+                return view
+            was += lists["hosts"] + lists["flows"]
+            for kind, marks in (("hosts", hosts), ("flows", flows)):
+                lists[kind][:] = [made.get(json.dumps(m, sort_keys=True)) or dict(m, by=by, at=at) for m in marks]
             return self._view(lists)
 
     def marks(self):

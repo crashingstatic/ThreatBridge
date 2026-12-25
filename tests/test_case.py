@@ -18,6 +18,7 @@ from threatbridge import protocols, sources
 from threatbridge import store as store_mod
 from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend, DemoBackend, ElasticBackend
+from threatbridge.compromised import told
 from threatbridge.config import Config
 from threatbridge.excludes import ExcludeStore
 from threatbridge.graph import build_graph
@@ -618,15 +619,15 @@ def test_compromised_hosts_crud(chain_client):
     r = c.post("/api/compromised", json={"ip": H, "time": "2024-05-01T12:10:00Z", "note": "EDR"},
                headers=WRITE).get_json()
     assert r["hosts"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR", "direct": True, "count": 1}]
-    assert r["marked"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR"}]
+    assert [told(m) for m in r["marked"]] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR"}]
     r = c.post("/api/compromised", json={"ip": H, "time": "2024-05-01T12:10:00Z", "since": "2024-05-01T11:00:00Z"},
                headers=WRITE).get_json()
     since = {"since": "2024-05-01T11:00:00.000Z"}
-    assert r["marked"] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "note": "EDR", **since}]
+    assert [told(m) for m in r["marked"]] == [{"ip": H, "time": "2024-05-01T12:10:00.000Z", "note": "EDR", **since}]
     r = c.post("/api/compromised", json={"ip": H, "time": ""}, headers=WRITE).get_json()
-    assert r["marked"] == [{"ip": H, "time": None, "note": "EDR", **since}]   # re-mark replaces, keeps the rest
+    assert [told(m) for m in r["marked"]] == [{"ip": H, "time": None, "note": "EDR", **since}]   # re-mark replaces, keeps the rest
     r = c.post("/api/compromised", json={"ip": H, "time": "", "since": "", "note": ""}, headers=WRITE).get_json()
-    assert r["marked"] == [{"ip": H, "time": None, "since": None, "note": ""}]    # unless given it
+    assert [told(m) for m in r["marked"]] == [{"ip": H, "time": None, "since": None, "note": ""}]    # unless given it
     assert c.post("/api/compromised", json={"ip": H, "since": "soon"}, headers=WRITE).status_code == 400
     assert c.post("/api/compromised", json={"ip": "nope"}, headers=WRITE).status_code == 400
     assert c.post("/api/compromised", json={"ip": H, "time": "soon"}, headers=WRITE).status_code == 400

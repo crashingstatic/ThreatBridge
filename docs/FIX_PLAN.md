@@ -1,6 +1,6 @@
 # Fix plan: the adversarial review of 2026-12-25
 
-**Batches 1 to 4 are done, and items 48 to 52 of batch 5; 53 is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
+**Batches 1 to 5 are done; batch 6 (item 59) is next.** The owner answered the questions below on 2026-12-25. Each answer becomes a
 requirement in `docs/REQUIREMENTS.md` when its item is built.
 
 Eight reviewers attacked the design, the readers, the analysis, the server, the map, the tests and
@@ -422,24 +422,33 @@ analyst's map". Other maps never check, and a filter change brings it back on th
 old marks and says nothing.
 - *Done (D55, SHR-3):* said over the map, with the time of the last answer.
 
-**53. Twelve idle connections block the service (high, medium).** `gunicorn.conf.py:6`. No certificate is needed: the TLS
+**53. Idle connections block the service (high, medium) — documented, 2026-12-25.** `gunicorn.conf.py:6`. No certificate is needed: the TLS
 handshake waits in a request thread. *Fix:* not now (answer 12); the documents say so.
+- *Done (D56):* measured again on the server as shipped. 32 connections that send one byte and stop block it until they close (its 32
+  threads); 64 that send nothing don't. The README says that only a trusted network may reach the port, and why.
 
-**54. No identity, history or way to revoke access (high, large; *read*).** Any certificate holder can change everything, and
+**54. No identity, history or way to revoke access (high, large; *read*) — done but for undo and revoking, 2026-12-25.** Any certificate holder can change everything, and
 nothing records who did. Certificates last 825 days. *Fix:* answer 12: names and a log. Undo and revoking can come later.
+- *Done (D56, SHR-4):* the certificate's name on every mark, excluded entry and saved map, a log of every change with what it took away (not a saved map's contents),
+  and a list of the latest in the side panel.
 
-**55. Saving isn't safe on a full or failing disk (medium, small).** `jsonstore.py:60`, `sessions.py:94`. A failed save leaves a
+**55. Saving isn't safe on a full or failing disk (medium, small) — done, 2026-12-25.** `jsonstore.py:60`, `sessions.py:94`. A failed save leaves a
 temporary file and later marks fail; nothing is flushed to disk before the rename (*read*). Two first saves of
 one name: both reported success in 33 of 60 tries.
+- *Done (D57, SHR-5):* flushed before it takes the old file's place, nothing left behind when that fails, and saves take turns.
 
-**56. Requests with no limit (medium, medium).** A 50 MB body is read whole; a 100-character accented map name gives an error page
+**56. Requests with no limit (medium, medium) — done, 2026-12-25.** A 50 MB body is read whole; a 100-character accented map name gives an error page
 and a stray file; deep JSON nesting gives a 500 (*reported*); long filter lists are refused by gunicorn because they travel in the
 address. *Fix:* limits from the largest honest request, and POST for filters.
+- *Done (D57, SEC-6):* 16 MB a request, 5,000 excludes, 50 levels in a map, names of 100 characters of any script, errors in JSON.
 
-**57. The server's log is nearly silent (medium, small).** `app.py:613`. Under gunicorn no change to marks or excludes is logged.
+**57. The server's log is nearly silent (medium, small) — done, 2026-12-25.** `app.py:613`. Under gunicorn no change to marks or excludes is logged.
+- *Done (D56):* a line for every change, with the analyst's name.
 
-**58. Certificates and releases (low, small).** `make-certs.sh client ca` destroys the certificate authority. The release
+**58. Certificates and releases (low, small) — done, 2026-12-25.** `make-certs.sh client ca` destroys the certificate authority. The release
 workflow signs a tag without running the tests (*read*).
+- *Done (D57):* `client ca` and `client server` are refused, and the release job waits for all of CI. The release workflow has not run on
+  a real tag.
 
 ---
 

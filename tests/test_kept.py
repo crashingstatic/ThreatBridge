@@ -66,7 +66,7 @@ def test_the_next_case_has_none_of_the_last_ones_work(tmp_path, start):
     assert kept(start(two.parent, case_db="two.db")) == NOTHING
     assert kept(start(one.parent, case_db="one.db")) == ALL          # its own is there still
     assert [f for f in everything(start.here) if "sessions" not in f and not f.endswith(".lock")] == [
-        "one.db", "one.db.work/compromised.json", "one.db.work/exclude.json", "two.db"]
+        "one.db", "one.db.work/changes.jsonl", "one.db.work/compromised.json", "one.db.work/exclude.json", "two.db"]
 
 
 def test_without_a_database_it_goes_with_the_evidence(tmp_path, start):
@@ -148,7 +148,8 @@ def test_files_from_before_are_named_and_not_loaded(tmp_path, start, caplog):
     for part in (str(start.here / "compromised.json") + " (2 marks)", str(start.here / "exclude.json") + " (1 exclude)",
                  str(start.here / "sessions") + " (1 saved map)", str(start.here / "case.db.work")):
         assert part in said
-    for name in ("compromised.json", "sessions"):                                   # as the message says to
+    assert str(start.here / "changes.jsonl") + " (3 logged changes)" in said
+    for name in ("compromised.json", "changes.jsonl", "sessions"):                  # as the message says to
         os.makedirs("case.db.work", exist_ok=True)
         os.rename(name, os.path.join("case.db.work", name))
     (start.here / "exclude.json").write_text("{ cut")
@@ -175,7 +176,7 @@ def test_the_start_says_what_is_kept_and_where(tmp_path, start, caplog):
     work_on(client)
     start(one.parent, case_db="case.db")
     assert said() == [f"marks, excludes and saved maps are kept in {start.here / 'case.db.work'}: "
-                      "1 mark, 1 exclude, 1 saved map"]
+                      "1 mark, 1 exclude, 1 saved map, 3 logged changes"]
     work_on(start(one.parent))
     folder, = [f for f in os.listdir(start.here) if f.startswith("threatbridge-")]
     caplog.clear()
@@ -223,10 +224,17 @@ def test_settings_that_name_a_file_go_first(tmp_path, start, caplog):
     (start.here / "exclude.json").write_text(json.dumps({"entries": ["10.1.1.1"]}))
     work_on(start(one.parent, case_db="case.db", **named))
     assert kept(start(one.parent, case_db="case.db", **named)) == ALL
-    assert {f.split(os.sep)[0] for f in everything(tmp_path / "x")} == {"e.json", "e.json.lock", "c.json", "c.json.lock", "maps"}
+    assert {f.split(os.sep)[0] for f in everything(tmp_path / "x")} == {"e.json", "e.json.lock", "c.json", "c.json.lock", "maps",
+                                                                         "changes.jsonl"}
     caplog.clear()
     assert kept(start(one.parent, case_db="case.db", exclude_file=named["exclude_file"])) == ([], ["10.9.9.9"], [])
     assert not [r for r in caplog.records if "not used" in r.getMessage()]           # the setting says what is
+    # The log is beside the marks, so it isn't an unused one from before either.
+    here = {"exclude_file": named["exclude_file"], "compromised_file": "compromised.json"}
+    work_on(start(one.parent, case_db="case.db", **here), C)
+    caplog.clear()
+    start(one.parent, case_db="case.db", **here)
+    assert (start.here / "changes.jsonl").exists() and not [r for r in caplog.records if "not used" in r.getMessage()]
 
 
 def test_the_demo_and_security_onion_are_apart_too(start):
@@ -236,7 +244,7 @@ def test_the_demo_and_security_onion_are_apart_too(start):
     assert kept(start(backend="demo", case_db="case.db")) == ALL     # TB_CASE_DB is another case's
     work_on(start(backend="elastic", work_dir="data"), B)
     assert [f for f in everything(start.here / "data") if not f.endswith(".lock") and "sessions" not in f] == [
-        "compromised.json", "exclude.json"]
+        "changes.jsonl", "compromised.json", "exclude.json"]
 
 
 def test_every_case_file_a_server_reads_is_ignored_by_git(start, tmp_path):

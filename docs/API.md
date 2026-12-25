@@ -14,6 +14,11 @@ what a schema can't say.
 
 ## Changes
 
+- **Who made it, a log, and limits (D56, D57).** Marks, marked flows and saved maps have `by` (the name in the analyst's
+  certificate; null: unknown) and `at` (saved maps: `saved`); `/api/excludes` has `added`, the same for each entry. `GET /api/changes`
+  is the log. Saving over a map takes `replaces`, the time it was saved, in place of `overwrite`, and a deletion may take `saved`; a map
+  saved again since is a 409 whose `there` says when and by whom. New limits (`limits` in `/api/config`): `excludes`, `body` (over it:
+  413) and `changes`. Part of version 2, which has not been released.
 - **Requests that can't be read, or are out of date (D55).** A body that isn't a JSON object is a 400 on every endpoint; an empty one
   used to count as `{}`. `PUT /api/compromised` needs `hosts`, `flows` and `version`, that of the marks it replaces, and is a 409 if
   they have changed since. These are part of version 2, which has not been released. `POST /api/machines` gives each host `excluded`,
@@ -156,9 +161,10 @@ what a schema can't say.
   | 401 | Local mode: no valid login token |
   | 403 | A write without the `X-ThreatBridge` header |
   | 404 | No such saved map |
-  | 409 | A map is already saved under that name; the shared marks have changed since the version sent; or a search would take more than 5 minutes (send `go_on`) |
+  | 409 | A map is already saved under that name, or was saved again since the one to replace or delete (`there` says which map is there); the shared marks have changed since the version sent; or a search would take more than 5 minutes (send `go_on`) |
+  | 413 | The body is larger than `limits.body` |
   | 421 | Local mode: the `Host` header names an address this server doesn't answer to |
-  | 500 | A shared file (exclude list, compromised hosts, saved map) is not valid JSON; it is left as it is for someone to fix |
+  | 500 | A shared file (exclude list, compromised hosts, saved map) is not valid JSON; it is left as it is for someone to fix. Or it can't be written, and nothing was changed. Or the server failed, and its log says how |
   | 501 | The endpoint needs another backend (threat lines, paths and suspect connections need the case backend; PCAP downloads need Security Onion and a SOC API client) |
   | 502 | Elasticsearch or SOC failed or answered unexpectedly |
 
@@ -210,6 +216,7 @@ Shared lists:
 | `/api/excludes` | GET, POST, DELETE | The exclude list: read it, add an entry, remove one |
 | `/api/compromised` | GET, POST, DELETE, PUT | The marks: read them, mark a host, unmark one, replace them all |
 | `/api/compromised/flows` | POST, DELETE | Mark a flow, unmark one |
+| `/api/changes` | GET | The latest changes to the shared lists and saved maps, and by whom |
 
 Saved maps:
 

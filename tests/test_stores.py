@@ -27,7 +27,8 @@ def test_json_store_shapes_and_atomic_writes(tmp_path, monkeypatch):
     path.write_text("{}")
     ExcludeStore(str(path)).add("10.0.0.1")
     assert dirs == [str(tmp_path)]                     # beside the file, so os.replace is atomic
-    assert json.loads(path.read_text()) == {"entries": ["10.0.0.1"]}
+    [entry] = json.loads(path.read_text())["entries"]
+    assert (entry["entry"], entry["by"], set(entry)) == ("10.0.0.1", None, {"entry", "by", "at"})
 
 
 def test_concurrent_writers_lose_nothing(tmp_path):
@@ -45,7 +46,7 @@ def test_adding_an_entry_twice_keeps_one(tmp_path):
     store = ExcludeStore(str(tmp_path / "ex.json"))
     store.add("10.0.0.7/24")
     assert store.add("10.0.0.0/24") == ["10.0.0.0/24"]
-    assert json.loads((tmp_path / "ex.json").read_text()) == {"entries": ["10.0.0.0/24"]}
+    assert [e["entry"] for e in json.loads((tmp_path / "ex.json").read_text())["entries"]] == ["10.0.0.0/24"]
 
 
 def test_compromised_notes_and_hand_edits(tmp_path):
@@ -68,4 +69,5 @@ def test_hand_edited_note_that_is_not_text(tmp_path):
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"hosts": [{"ip": "10.0.0.5", "time": None, "note": 7},
                                           {"ip": "10.0.0.6", "time": None}]}))
-    assert CompromisedStore(str(path)).list()["marked"] == [{"ip": "10.0.0.6", "time": None, "since": None, "note": ""}]
+    assert CompromisedStore(str(path)).list()["marked"] == [{"ip": "10.0.0.6", "time": None, "since": None, "note": "",
+                                                              "by": None, "at": None}]

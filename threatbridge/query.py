@@ -221,8 +221,11 @@ def es_filter(cfg, ip, direction, start, end, exclude, peers=None, scope=None):
         filters.append({"terms": {peer_field: list(peers)}})
     if scope is not None:
         filters.append(scope.query)
-    # term on an ip field accepts CIDR notation.
-    must_not = [{"term": {peer_field: e}} for e in exclude]
+    # The addresses as one clause, as Elasticsearch may refuse more than 1,024 (D57). A network takes a clause of
+    # its own: term on an ip field accepts CIDR notation.
+    addresses = [e for e in exclude if "/" not in e]
+    must_not = [{"terms": {peer_field: addresses}}] if addresses else []
+    must_not += [{"term": {peer_field: e}} for e in exclude if "/" in e]
     if cfg.f_conn_state and not (scope and scope.refused):     # a single port scan would swamp the map
         must_not.append(refused_records(cfg))
     return {"bool": {"filter": filters, "must_not": must_not}}

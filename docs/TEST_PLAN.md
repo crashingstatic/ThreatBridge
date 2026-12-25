@@ -536,7 +536,7 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 | 2 | Set both Range from and Range to; repeat step 1. | Only conversations inside the range (and before the IOC time). | SOC accepts `["…" TO "…"]` (README item 8). | |
 | 3 | Right-click a host → `Open host in SOC dashboard`. | Dashboards shows everything to or from that host. | Host pivot. | |
 
-### SO-07 · The shared lists and saved maps outlive a redeploy; a second workstation reaches them through SO's firewall, and sees marks as they are made (FIL-S2, INT-S2, ATK-8)
+### SO-07 · The shared lists and saved maps outlive a redeploy; a second workstation reaches them through SO's firewall, and sees marks as they are made, with who made them (FIL-S2, INT-S2, ATK-8, SHR-4)
 
 CI runs the container once, and opens the map from the machine it runs on.
 
@@ -547,8 +547,8 @@ first workstation.
 |---|---|---|---|---|
 | 1 | Add `192.0.2.77` to the exclude list; mark `192.0.2.78` compromised (time blank); save the map as `redeploy`. | All three are listed. | | |
 | 2 | On the manager, re-run `SO_CA=/etc/pki/ca.crt deploy/run.sh` (it replaces the container). Reload the page. | `192.0.2.77` is still excluded, `192.0.2.78` still compromised, and opening `redeploy` restores the map. | The state is kept in the `threatbridge-data` volume, not the container (FIL-S2, INT-S2). | |
-| 3 | On the manager, make a certificate for the second analyst: `scripts/make-certs.sh client <name>`. On the second workstation, trust `certs/ca.crt`, import `certs/<name>.p12`, and browse to `https://<manager>:5443/`. | The map opens, and shows step 1's three entries. | SO's firewall lets analysts reach port 5443, and every analyst sees the same lists and saved maps (README, *Things to verify*, item 5; FIL-S2). | |
-| 4 | On the second workstation, map a host with traffic and click an arrow; on its first flow, **Mark compromised**. | Within 5 seconds, the first workstation's side panel lists the flow under *Marked flows* and its two hosts under the compromised hosts. Nothing is hidden on either map: in Security Onion mode marks hide nothing (README). | Marks reach every analyst through the deployment (ATK-8). | |
+| 3 | On the manager, make a certificate for the second analyst: `scripts/make-certs.sh client <name>`. On the second workstation, trust `certs/ca.crt`, import `certs/<name>.p12`, and browse to `https://<manager>:5443/`. | The map opens, and shows step 1's three entries, each with *by* and the first analyst's name. | SO's firewall lets analysts reach port 5443, and every analyst sees the same lists and saved maps (README, *Things to verify*, item 5; FIL-S2). | |
+| 4 | On the second workstation, map a host with traffic and click an arrow; on its first flow, **Mark compromised**. | Within 5 seconds, the first workstation's side panel lists the flow under *Marked flows* and its two hosts under the compromised hosts. Nothing is hidden on either map: in Security Onion mode marks hide nothing (README). *by* and the second analyst's name are beside them, and *Changes to shared work* has them at the top. | Marks reach every analyst through the deployment (ATK-8), with their maker (SHR-4). | |
 | 5 | Clean up: **Remove** `192.0.2.77` and `192.0.2.78` and the marked flow from their lists; **Delete** `redeploy`. | The lists are as before step 1, on both workstations within 5 seconds. | | |
 
 ## 4. Where each requirement is tested
@@ -630,6 +630,8 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | SHR-1 Each case's own marks, excludes and saved maps (D54) | `test_kept.py` (two cases from one folder, with and without a database; evidence added; a folder moved; a database used for another case; old files; a start among the evidence; the settings) | SO-07 (kept across a redeploy) |
 | SHR-2 Marks not lost to a bad or an old request (D55) | `test_shared.py` (every endpoint that takes a body, with one that is empty, cut, not JSON, too deep or no object; replacing without a list or a version, or with an old version), `ui_marks.mjs` (*Share* while a teammate marks a host and a flow: asked again, naming them) | |
 | SHR-3 Every map in step (D55) | `ui_actions.mjs` (a teammate's network entry takes its host, and those left alone, off the map and moves nothing else; not back with a filter, an opened map or a late answer; no answer, an error and an expired login are said over the map until it is well again), `ui_marks.mjs` (marks); `test_shared.py` (which hosts are covered; lookups that fail or hang) | SO-07 (a second workstation) |
+| SHR-4 Who changed what (D56) | `test_history.py` (two analysts over mutual TLS with the server as shipped; every kind of change; what changes nothing; names that are missing or odd; lists from before there were names; a damaged log, or one that can't be written), `ui_actions.mjs` (names in the lists, *Changes to shared work*), `test_kept.py` (each case's own log) | SO-07 |
+| SHR-5 Saves whole or not at all (D57) | `test_history.py` (a disk that is full while writing, flushing or replacing; four saves of one new name at once; a map saved again before it is replaced or deleted; names of 100 letters of any script), `ui_actions.mjs` (a map a teammate saves while the question is open) | |
 | INT-S2 Save and restore sessions | `test_sessions.py`; `ui_actions.mjs` (shared and as a file; an opened map's own marks), `ui_marks.mjs` (filters, marks and queries saved; version 1 maps; Share), `ui_smoke.mjs` (the URL) | XB-01 (dialogs and files in other browsers), SO-07 (kept across a redeploy) |
 | INT-S3 Export (JSON maps, CSV) | `test_marks.py` (`/api/export`, its limit); `ui_marks.mjs` (two CSV files, quoting, no formulas); `ui_actions.mjs` (map files) | XB-01 step 7b |
 | FIL-1 IP exclude list | `test_api.py`, `test_query.py`; `ui_smoke.mjs`, `ui_actions.mjs` | SO-02 |
@@ -655,7 +657,8 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | Mutual TLS | `mtls_check.sh`, `ui_mtls.mjs` (CI Docker job) | TLS-01 (a browser's own certificate store); ENV-SO uses it |
 | SEC-1, SEC-2 Local mode: Host check, login token (D23) | `test_local.py`; the browser suites log in with the token | |
 | SEC-3, SEC-4 Locked and pinned dependencies (D24) | `test_supply_chain.py` | |
-| SEC-5 Signed releases (D24) | actionlint (CI lint job) | Not yet run on a real tag |
+| SEC-5 Signed releases (D24, D57) | actionlint (CI lint job); `test_supply_chain.py` (every check of CI comes first) | Not yet run on a real tag |
+| SEC-6 Limits on requests, errors in JSON (D57) | `test_history.py` (a body too big, sent whole and in chunks; a map too deep; a full exclude list; an unknown address, a method not allowed, a crash), `test_query.py` (5,000 excludes are one clause); `ui_actions.mjs` (long filter lists go in the body) | |
 | EVA-1 Measured on injected chains, with floors; other attackers; paths where nobody attacked | `test_detection.py` (`measure.py` on the synthetic cases; what is not found yet is an expected failure) | |
 | EVA-2 Measured on public data | `test_lanl.py` (the loader on files written in LANL's format) | DATA-01 |
 | D3 Edge click / right-click | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | XB-01 (other browsers) |

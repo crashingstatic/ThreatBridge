@@ -14,7 +14,7 @@ from openapi_spec_validator import validate
 from conftest import CALLED, OPENAPI, ROOT, schema_error
 from threatbridge import apidoc
 from threatbridge import app as app_mod
-from threatbridge import compromised, filters, sessions
+from threatbridge import compromised, excludes, filters, history, sessions
 from threatbridge.app import create_app
 from threatbridge.backends import ES_MAX_RESULTS, BackendError, CaseBackend, DemoBackend
 from threatbridge.config import Config
@@ -131,7 +131,8 @@ def test_the_limits_are_those_applied(tmp_path):
         "export_flows": app_mod.MAX_EXPORT, "marks": compromised.MAX_MARKS, "note": compromised.MAX_NOTE,
         "saved_maps": sessions.MAX_SESSIONS, "map_bytes": sessions.MAX_BYTES, "map_name": sessions.MAX_NAME,
         "contacts": app_mod.MAX_CONTACTS, "flagged": app_mod.MAX_FLAGGED, "machines": app_mod.MAX_MACHINES,
-        "unread": app_mod.MAX_UNREAD, "clocks": app_mod.MAX_CLOCKS}
+        "unread": app_mod.MAX_UNREAD, "clocks": app_mod.MAX_CLOCKS, "excludes": excludes.MAX_EXCLUDES,
+        "changes": history.MAX_CHANGES, "body": app_mod.MAX_BODY}
     elastic = Config(backend="elastic", live_dns=False, compromised_file=str(tmp_path / "c.json"))
     config = create_app(elastic).test_client().get("/api/config").get_json()
     assert config["limits"]["connection_flows"] == ES_MAX_RESULTS
@@ -216,6 +217,7 @@ def test_every_operation_answers_as_documented(tmp_path):
     assert case.delete("/api/compromised", json={"ip": A}, headers=WRITE).status_code == 200
     assert case.post("/api/excludes", json={"entry": "10.9.9.0/24"}, headers=WRITE).status_code == 200
     assert case.get("/api/excludes").status_code == 200
+    assert case.get("/api/changes").status_code == 200
     assert case.delete("/api/excludes", json={"entry": "10.9.9.0/24"}, headers=WRITE).status_code == 200
     saved = {"version": 2, "nodes": [], "edges": []}
     assert case.post("/api/sessions", json={"name": "tour", "map": saved}, headers=WRITE).status_code == 200

@@ -326,7 +326,7 @@ try {
   // Exclude a domain: it resolves to 10.0.0.77 from the capture's DNS answers.
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.77").nonempty()));
   await exclude(page, "Updates.Example.com");
-  await page.waitForFunction(() => document.querySelector("#exclude-list li"));
+  await waitStatus(/^Excluded updates\.example\.com /);          // the list shows it before the host leaves
   assert.match(await page.textContent("#exclude-list li"), /^updates\.example\.comcapture: 10\.0\.0\.77/);
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.77").empty()));
   assert.equal(await status(), "Excluded updates.example.com (1 address(es)) for everyone: 10.0.0.77 left the map");
@@ -577,7 +577,7 @@ try {
     return top >= box.top - 1 && top < box.bottom;
   });
   const folded = { "compromised-section": true, paths: true, routes: false, contacts: false, flagged: false, clocks: false, "not-read": false,
-                   sessions: false, excludes: false };
+                   sessions: false, excludes: false, changes: false };
   const fresh = async () => {
     await page.goto(`${BASE}/?ip=10.0.0.9&dir=in`);
     await waitStatus(/^10\.0\.0\.9: /);

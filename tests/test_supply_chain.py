@@ -27,8 +27,20 @@ def test_actions_are_pinned_to_commits():
             for line in text.splitlines() if re.match(r"\s*(- )?uses:", line)]
     assert len(uses) >= 10
     for name, line in uses:
+        if line == "uses: ./.github/workflows/ci.yml":           # this commit's own
+            continue
         # owner/repo@<40 hex> # vX.Y.Z: the comment says which release the commit is, for review.
         assert re.fullmatch(r"(- )?uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+(\.\d+)*", line), f"{name}: {line}"
+
+
+def test_nothing_is_signed_before_every_check_passed():
+    """The release workflow runs all of ci.yml, and its one other job waits for it (fix plan 58)."""
+    assert re.search(r"^  workflow_call:", workflows()["ci.yml"], re.M)
+    jobs = workflows()["release.yml"].split("\njobs:\n")[1]
+    assert re.findall(r"^  (\w+):$", jobs, re.M) == ["checks", "release"]
+    checks, release = jobs.split("\n  release:\n")
+    assert "\n    uses: ./.github/workflows/ci.yml\n" in checks and "\n    needs: checks\n" in release
+    assert "if:" not in jobs                                     # e.g. always(), which would not wait for them to pass
 
 
 def test_base_images_are_pinned_by_digest():

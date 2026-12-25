@@ -132,7 +132,7 @@ def test_domain_excludes_resolve_from_security_onion_dns_records(tmp_path):
     assert r["resolved"] == {"evil.test": {"capture": ["192.0.2.66"], "dns": [], "error": None}}
     c.get("/api/neighbors?ip=10.0.0.5&ts=2024-05-01T12:00:00Z")
     query = be.session.calls[-1]["query"]["bool"]
-    assert {"term": {"source.ip": "192.0.2.66"}} in query["must_not"]
+    assert {"terms": {"source.ip": ["192.0.2.66"]}} in query["must_not"]
 
 
 # ---- live lookups -------------------------------------------------------------------------
@@ -219,7 +219,9 @@ def test_domain_excludes_apply_to_maps_and_paths(tmp_path):
     q = f"/api/neighbors?ip={C}&direction=in&ts=2024-05-01T13:00:00Z"
     assert {p["peer"] for p in c.get(q).get_json()["peers"]} == {"10.0.0.5", "10.0.0.77"}
     r = c.post("/api/excludes", json={"entry": "Updates.Example.com"}, headers={"X-ThreatBridge": "1"})
-    assert r.get_json() == {"entry": "updates.example.com", "entries": ["updates.example.com"], "resolved": {
+    r = r.get_json()
+    assert list(r.pop("added")) == ["updates.example.com"]
+    assert r == {"entry": "updates.example.com", "entries": ["updates.example.com"], "resolved": {
         "updates.example.com": {"capture": ["10.0.0.77"], "dns": [], "error": None}}}
     assert {p["peer"] for p in c.get(q).get_json()["peers"]} == {"10.0.0.5"}
     r = c.get(f"/api/threatline?a=10.0.0.5&b={C}&from=2024-05-01T12:00:02Z").get_json()

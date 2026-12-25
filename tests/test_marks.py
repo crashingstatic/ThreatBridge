@@ -102,7 +102,7 @@ def test_hosts_marked_through_flows_count_and_take_the_earliest_time(tmp_path):
     hosts = {h["ip"]: h for h in view["hosts"]}
     assert hosts[A] == {"ip": A, "time": "2024-05-01T12:00:00.000Z", "since": None, "note": "EDR", "direct": True, "count": 2}
     assert hosts[E] == {"ip": E, "time": "2024-05-01T12:00:00.000Z", "since": None, "note": "", "direct": False, "count": 1}
-    assert view["flows"] == [key(STORY[0], "phish")]
+    assert list(map(comp.told, view["flows"])) == [key(STORY[0], "phish")]
     view = store.mark_flow(key(STORY[1]))
     assert {h["ip"]: h["count"] for h in view["hosts"]} == {E: 1, A: 3, X: 1}
     # In by: the latest that is known, so no earlier way in is missed. The time shown is the earliest.
@@ -123,7 +123,7 @@ def test_hosts_marked_through_flows_count_and_take_the_earliest_time(tmp_path):
 
 def test_active_from_goes_back_to_an_earlier_marked_flow(tmp_path):
     store = CompromisedStore(str(tmp_path / "c.json"))
-    assert store.mark(A, "2024-05-01T12:30:00Z", "", "2024-05-01T12:20:00Z")["marked"] == [
+    assert list(map(comp.told, store.mark(A, "2024-05-01T12:30:00Z", "", "2024-05-01T12:20:00Z")["marked"])) == [
         {"ip": A, "time": "2024-05-01T12:30:00.000Z", "since": "2024-05-01T12:20:00.000Z", "note": ""}]
     assert comp.reached(*store.marks()[0]) == {A: Mark(T + 30 * M, T + 20 * M)}
     store.mark_flow(key(STORY[1]))                  # A -> X at 12:05: they were on A then
@@ -139,7 +139,7 @@ def test_marked_flows_are_told_apart_by_all_but_the_note(tmp_path):
     store = CompromisedStore(str(tmp_path / "c.json"))
     store.mark_flow(key(STORY[0], "one"))
     view = store.mark_flow(key(STORY[0], "two"))
-    assert view["flows"] == [key(STORY[0], "two")]
+    assert list(map(comp.told, view["flows"])) == [key(STORY[0], "two")]
     other = dict(key(STORY[0]), sport=50001)
     assert len(store.mark_flow(other)["flows"]) == 2
     same_ms = dict(key(STORY[0]), start="2024-05-01T12:00:00.000999Z")    # the same millisecond
@@ -152,18 +152,18 @@ def test_marking_again_without_a_note_keeps_the_note(tmp_path, client):
     store = CompromisedStore(str(tmp_path / "c2.json"))
     store.mark(A, None, "EDR")
     view = store.mark(A, "2024-05-01T12:30:00Z")
-    assert view["marked"] == [{"ip": A, "time": "2024-05-01T12:30:00.000Z", "since": None, "note": "EDR"}]
+    assert list(map(comp.told, view["marked"])) == [{"ip": A, "time": "2024-05-01T12:30:00.000Z", "since": None, "note": "EDR"}]
     assert store.mark(A, None, "")["marked"][0]["note"] == ""
     store.mark_flow(key(STORY[0], "phish"))
     bare = {k: v for k, v in key(STORY[0]).items() if k != "note"}
-    assert store.mark_flow(bare)["flows"] == [key(STORY[0], "phish")]
-    assert store.mark_flow(dict(bare, note=None))["flows"] == [key(STORY[0], "phish")]
-    assert store.mark_flow(key(STORY[0], ""))["flows"] == [key(STORY[0])]
+    assert list(map(comp.told, store.mark_flow(bare)["flows"])) == [key(STORY[0], "phish")]
+    assert list(map(comp.told, store.mark_flow(dict(bare, note=None))["flows"])) == [key(STORY[0], "phish")]
+    assert list(map(comp.told, store.mark_flow(key(STORY[0], ""))["flows"])) == [key(STORY[0])]
     assert store.mark(B)["marked"][-1]["note"] == ""                # new: no note
     # The same over the API.
     client.post("/api/compromised", json={"ip": B, "note": "EDR"}, headers=WRITE)
     r = client.post("/api/compromised", json={"ip": B, "time": "2024-05-01T12:10:00Z"}, headers=WRITE).get_json()
-    assert r["marked"] == [{"ip": B, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR"}]
+    assert list(map(comp.told, r["marked"])) == [{"ip": B, "time": "2024-05-01T12:10:00.000Z", "since": None, "note": "EDR"}]
 
 
 @pytest.mark.parametrize("body,error", [
@@ -248,7 +248,7 @@ def test_replacing_every_mark_and_the_version(tmp_path):
     assert store.list()["version"] != first
     view = store.replace({"hosts": [{"ip": C, "time": "2024-05-01T12:15:00Z"}], "flows": [key(STORY[4])]},
                          store.list()["version"])
-    assert [h["ip"] for h in view["marked"]] == [C] and view["flows"] == [key(STORY[4])]
+    assert [h["ip"] for h in view["marked"]] == [C] and list(map(comp.told, view["flows"])) == [key(STORY[4])]
     assert {h["ip"] for h in view["hosts"]} == {B, C, F}
     assert store.replace({"hosts": [], "flows": []}, view["version"])["hosts"] == []       # both empty: every mark goes
     for bad in ([], {"hosts": {}, "flows": []}, {"hosts": [], "flows": [{"src": "x"}]}, {"flows": []}):
@@ -262,7 +262,7 @@ def test_hand_edited_flows_are_skipped_but_kept(tmp_path, caplog):
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"hosts": [], "flows": [{"src": "nope"}, key(STORY[0])]}))
     store = CompromisedStore(str(path))
-    assert store.list()["flows"] == [key(STORY[0])]
+    assert list(map(comp.told, store.list()["flows"])) == [key(STORY[0])]
     assert f"{path}: ignoring invalid entry {{'src': 'nope'}}" in caplog.text
     store.unmark(E)
     assert json.loads(path.read_text())["flows"] == [{"src": "nope"}]   # left for someone to fix
@@ -272,7 +272,7 @@ def test_the_marks_api(client):
     assert client.post("/api/compromised/flows", json=key(STORY[0])).status_code == 403   # CSRF
     assert client.put("/api/compromised", json={}).status_code == 403
     r = client.post("/api/compromised/flows", json=key(STORY[0]), headers=WRITE).get_json()
-    assert [h["ip"] for h in r["hosts"]] == [E, A] and r["flows"] == [key(STORY[0])]
+    assert [h["ip"] for h in r["hosts"]] == [E, A] and list(map(comp.told, r["flows"])) == [key(STORY[0])]
     assert client.post("/api/compromised/flows", json={"src": A}, headers=WRITE).status_code == 400
     r = client.delete("/api/compromised/flows", json=key(STORY[0]), headers=WRITE).get_json()
     assert r["hosts"] == []

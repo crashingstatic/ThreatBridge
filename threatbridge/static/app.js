@@ -232,7 +232,7 @@
         let body = null;
         try { body = await r.json(); } catch (_) { /* not JSON */ }
         throw Object.assign(new Error((body && body.error) || `HTTP ${r.status}`),
-                            { status: r.status, seconds: body && body.seconds });
+                            { status: r.status, seconds: body && body.seconds, there: body && body.there });
       }
       return await r[read]();
     } catch (err) {
@@ -255,8 +255,10 @@
       if (as.marks) body.marks = as.marks;
       return getJSON(path, { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) }, controller);
     }
-    for (const f of as.filters) params.append("filter", f);
-    return getJSON(`${path}?${params}`, undefined, controller);
+    const all = new URLSearchParams(params);
+    for (const f of as.filters) all.append("filter", f);
+    if (`${all}`.length > 4000) return ask(path, params, {}, controller, as);          // longer than servers take in an address
+    return getJSON(`${path}?${all}`, undefined, controller);
   }
 
   // The same, where only the latest answer counts: asking again gives up the request before it.
@@ -303,7 +305,7 @@
     const payload = JSON.stringify(body);
     const sent = (writing[url] || Promise.resolve()).then(() =>
       getJSON(url, { method, headers: WRITE_HEADERS, body: payload }));
-    writing[url] = sent.catch(() => {}).finally(() => { writes += 1; });
+    writing[url] = sent.catch(() => {}).finally(() => { writes += 1; refreshChanges(); });
     return sent;
   }
 
@@ -311,6 +313,18 @@
   // else in it meanwhile.
   function clearForm(ids, submitted) {
     if (ids.every((id, i) => $(id).value.trim() === submitted[i])) for (const id of ids) $(id).value = "";
+  }
+
+  // What was changed of what the analysts share, the latest first, and by whom (D56).
+  const DID = { mark: "marked", unmark: "unmarked", share: "replaced the shared marks", exclude: "excluded",
+                unexclude: "took off the exclude list:", save: "saved the map", delete: "deleted the map",
+                pcap: "fetched the packets of" };
+  function refreshChanges() {
+    getJSON("/api/changes").then((r) => {
+      count("changes", r.total);
+      $("changes-list").replaceChildren(...r.changes.map((c) => el("li", {}, el("span", {},
+        ...withTimes(`${c.by ? `${c.by} ` : ""}${DID[c.did] || c.did} ${c.what}`), el("small", { className: "resolved", textContent: c.at })))));
+    }).catch(() => {});
   }
 
   // Offer `blob` to the analyst as a file called `name`.
@@ -2240,7 +2254,8 @@
     count("excludes", r.entries.length);
     const items = r.entries.map((entry) => {
       const resolved = (r.resolved || {})[entry];
-      return listEntry(entry, resolved && resolutionText(resolved), "Remove", () => removeExclude(entry));
+      const note = [resolved && resolutionText(resolved), by((r.added || {})[entry] || {}).trim()].filter(Boolean).join(" · ");
+      return listEntry(entry, note, "Remove", () => removeExclude(entry));
     });
     keepFocus($("exclude-list"), () => $("exclude-list").replaceChildren(...items));
   }
@@ -2397,8 +2412,11 @@
     links().forEach((e) => { e.toggleClass("marked", markedPairs.has(e.id())); });
   }
 
+  const FLOW_MARK = ["src", "dst", "start", "sport", "dport", "proto", "note"];
+
   function setMarks(hosts, flows) {
-    marks = { hosts: hosts.map((h) => ({ ip: h.ip, time: h.time, since: h.since || null, note: h.note || "" })), flows: flows.slice() };
+    marks = { hosts: hosts.map((h) => ({ ip: h.ip, time: h.time, since: h.since || null, note: h.note || "" })),
+              flows: flows.map((f) => pick(f, FLOW_MARK)) };
     keepWorking();
     const rows = markedHosts(marks.hosts, marks.flows);
     compromised = new Map(rows.map((h) => [h.ip, h]));
@@ -2425,8 +2443,12 @@
     refreshHiding(theirs).catch(fail);
   }
 
+  let makers = new Map();        // address or flow key -> the shared mark, with who made it (D56)
+  const maker = (key) => (localMap ? "" : by(makers.get(key) || {}).trim());
+
   function showShared(view, quiet, theirs) {
     shared = view;
+    makers = new Map([...view.marked.map((h) => [h.ip, h]), ...view.flows.map((f) => [flowKey(f), f])]);
     marksChanged(view.marked, view.flows, quiet, theirs);
   }
 
@@ -2434,12 +2456,13 @@
     count("compromised-section", rows.length);
     const hosts = rows.map((h) => {
       const through = h.count - (h.direct ? 1 : 0);
-      return listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`,
-                       through && `${h.direct ? "marked, and " : ""}through ${through} marked flow(s)`,
+      const note = [through && `${h.direct ? "marked, and " : ""}through ${through} marked flow(s)`, h.direct && maker(h.ip)];
+      return listEntry(`${h.ip} @ ${markTimes(h.time, h.since, "time unknown")}`, note.filter(Boolean).join(" · "),
                        "Remove", () => confirmUnmark(h.ip));
     });
     const flows = marks.flows.map((f) => listEntry(
-      `${f.src} → ${f.dst} @ ${f.start}`, `${f.proto} ${f.sport} → ${f.dport}`, "Remove", () => confirmUnmarkFlow(f)));
+      `${f.src} → ${f.dst} @ ${f.start}`, [`${f.proto} ${f.sport} → ${f.dport}`, maker(flowKey(f))].filter(Boolean).join(" · "),
+      "Remove", () => confirmUnmarkFlow(f)));
     keepFocus($("compromised-list"), () => $("compromised-list").replaceChildren(...hosts));
     keepFocus($("marked-flow-list"), () => $("marked-flow-list").replaceChildren(...flows));
   }
@@ -2552,6 +2575,7 @@
       heard = new Date();
       tellLost();
       if (before !== writes) return;             // asked before this analyst's own change: the next check tells
+      if (!shared || view.version !== shared.version || !excludeList || covered(list) !== covered(excludeList)) refreshChanges();
       if (!shared || view.version !== shared.version) {
         if (localMap) shared = view; else showShared(view, true, true);
       }
@@ -3788,14 +3812,14 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     return [list(saved.hosts).filter((h) => h && isText(h.ip))
               .map((h) => ({ ip: h.ip, time: isText(h.time) ? h.time : null,
                              since: isText(h.since) ? h.since : null, note: isText(h.note) ? h.note : "" })),
-            list(saved.flows).filter(isFlow).map((f) => pick(f, ["src", "dst", "start", "sport", "dport", "proto", "note"]))];
+            list(saved.flows).filter(isFlow).map((f) => pick(f, FLOW_MARK))];
   }
 
   function renderSessions(list) {
     count("sessions", list.length);
     const ul = $("session-list");
     const items = list.map((saved) => {
-      const li = listEntry(saved.name, `saved ${saved.saved}`, "Delete", () => deleteSession(saved.name));
+      const li = listEntry(saved.name, savedText(saved), "Delete", () => deleteSession(saved));
       li.firstChild.className = "session";     // click the name to open it
       clickable(li.firstChild, () => openSession(saved.name).catch(fail));
       return li;
@@ -3803,19 +3827,21 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     keepFocus(ul, () => ul.replaceChildren(...items));
   }
 
-  // Saved for everyone; a name already taken is replaced only once the analyst agrees.
-  async function saveSession(name, overwrite) {
+  const by = (made) => (made.by ? ` by ${made.by}` : "");
+  const savedText = (map) => `saved ${map.saved}${by(map)}`;
+
+  // Saved for everyone; a name already taken is replaced only once the analyst agrees. If someone saves under it
+  // meanwhile, the question comes again (D56).
+  async function saveSession(name, there) {
     try {
-      const r = await write("/api/sessions", "POST", { name, map: mapDocument(), overwrite: !!overwrite });
+      const r = await write("/api/sessions", "POST", Object.assign({ name, map: mapDocument() }, there ? { replaces: there.saved } : {}));
       renderSessions(r.sessions);
-      setStatus(`${overwrite ? "Replaced" : "Saved"} the map "${r.name}" for everyone`);
+      setStatus(`${there ? "Replaced" : "Saved"} the map "${r.name}" for everyone`);
     } catch (err) {
-      if (err.status === 409 && !overwrite && confirm(`Replace the saved map "${name}"?`)) {
-        return saveSession(name, true);
-      }
-      throw err;
+      if (err.status !== 409 || !err.there) throw err;
+      if (!confirm(`Replace the saved map "${name}", ${savedText(err.there)}?`)) throw err;
+      await saveSession(name, err.there);
     }
-    return null;
   }
 
   async function openSession(name) {
@@ -3825,11 +3851,17 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     await openMap(r.map, `"${r.name}" (saved ${r.saved})`);
   }
 
-  async function deleteSession(name) {
-    if (!confirm(`Delete the saved map "${name}" for everyone?`)) return;
-    const r = await write("/api/sessions", "DELETE", { name });
-    renderSessions(r.sessions);
-    setStatus(`Deleted the saved map "${name}"`);
+  async function deleteSession(map, again = "") {
+    const { name, saved } = map;
+    if (!confirm(`${again}Delete the saved map "${name}", ${savedText(map)}, for everyone?`)) return;
+    try {
+      const r = await write("/api/sessions", "DELETE", { name, saved });
+      renderSessions(r.sessions);
+      setStatus(`Deleted the saved map "${name}"`);
+    } catch (err) {
+      if (err.status !== 409) throw err;
+      await deleteSession(err.there, "It has been saved again meanwhile. ");
+    }
   }
 
   $("session-form").addEventListener("submit", (e) => {
@@ -3868,6 +3900,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     try { showShared(await getJSON("/api/compromised"), true); } catch (_) { /* none */ }
     setInterval(pollShared, pollEvery());
     getJSON("/api/sessions").then((r) => renderSessions(r.sessions)).catch(() => {});
+    refreshChanges();
     if (!(await restoreWorking().catch((e) => { fail(e); return false; }))) openLinked();
   })();
 

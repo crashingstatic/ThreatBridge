@@ -378,7 +378,7 @@ try {
   await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/compromised") && r.request().method() === "POST"),
                      page.click("#compromised-form button")]);
   assert.equal(unused(), 1, "nothing to ask about");
-  assert.deepEqual((await shared()).marked, [{ ip: B, time: null, since: null, note: '=1+1, "x"' }]);
+  assert.deepEqual((await shared()).marked.map(({ by, at, ...mark }) => mark), [{ ip: B, time: null, since: null, note: '=1+1, "x"' }]);
 
   // Another analyst's marks appear within seconds, and what they hide (ATK-8).
   const other = await ctx.newPage();
