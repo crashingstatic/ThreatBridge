@@ -14,6 +14,8 @@ what a schema can't say.
 
 ## Changes
 
+- **What a result was worked out with (D31).** The answers of `/api/paths`, `/api/threatline`, `/api/suspect` and `/api/export`
+  have `made_with`: the Window, hop limit, time range, filters and exclude list used. An addition, so `api_version` stays 2.
 - **When connections were active, names, bytes (D47).** `POST /api/activity`, an addition. Connections in `/api/neighbors`,
   `/api/edges`, `/api/threatline` and `/api/suspect` have `bytes`. `POST /api/machines` gives each host's `names` and whether
   it is `outside`, and answers with every backend (501 before without a case). Additions, so `api_version` stays 2.

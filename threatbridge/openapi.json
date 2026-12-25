@@ -3152,10 +3152,14 @@
        "$ref": "#/components/schemas/PairPaths"
       },
       "type": "array"
+     },
+     "made_with": {
+      "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
-     "pairs"
+     "pairs",
+     "made_with"
     ],
     "type": "object"
    },
@@ -4430,12 +4434,16 @@
      "truncated": {
       "description": "there were more than limits.export_flows flows",
       "type": "boolean"
+     },
+     "made_with": {
+      "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
      "hosts",
      "flows",
-     "truncated"
+     "truncated",
+     "made_with"
     ],
     "type": "object"
    },
@@ -6362,6 +6370,62 @@
     ],
     "type": "object"
    },
+   "MadeWith": {
+    "additionalProperties": false,
+    "description": "The settings an answer was worked out with (D31).",
+    "properties": {
+     "window": {
+      "type": "string"
+     },
+     "hops": {
+      "type": "integer"
+     },
+     "range_from": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "range_to": {
+      "anyOf": [
+       {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "filters": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "excludes": {
+      "description": "the shared exclude list then",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "window",
+     "hops",
+     "range_from",
+     "range_to",
+     "filters",
+     "excludes"
+    ],
+    "type": "object"
+   },
    "MapDocument": {
     "additionalProperties": false,
     "description": "A saved map (D19, D22): its hosts where they were, its connections with their counts as drawn,\nthe highlights (classes), the view, the toolbar, the filters, its own marks and the queries it was\nbuilt from, in order. The map reads only what it understands and leaves out what is malformed.",
@@ -7296,13 +7360,17 @@
      "truncated": {
       "description": "there are more than listed",
       "type": "boolean"
+     },
+     "made_with": {
+      "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
      "src",
      "dst",
      "paths",
-     "truncated"
+     "truncated",
+     "made_with"
     ],
     "type": "object"
    },
@@ -7835,10 +7903,14 @@
        ]
       },
       "type": "array"
+     },
+     "made_with": {
+      "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
-     "edges"
+     "edges",
+     "made_with"
     ],
     "type": "object"
    },
@@ -7866,6 +7938,9 @@
      "truncated": {
       "description": "a direction stopped at limits.threat_line_hosts hosts",
       "type": "boolean"
+     },
+     "made_with": {
+      "$ref": "#/components/schemas/MadeWith"
      }
     },
     "required": [
@@ -7873,7 +7948,8 @@
      "b",
      "nodes",
      "edges",
-     "truncated"
+     "truncated",
+     "made_with"
     ],
     "type": "object"
    },

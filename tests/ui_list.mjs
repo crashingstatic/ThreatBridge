@@ -6,6 +6,7 @@
 //   TB_MAX_PATHS=11 python -m threatbridge --case DIR --port 5056
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_list.mjs [screenshot-dir]
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { accepting, checkpoint, clickMap, finish, launch } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
@@ -293,6 +294,32 @@ try {
     return a.top >= b.top && a.bottom <= b.bottom + 1;
   });
   assert.ok(inSight, "scrolled to the row of the connection selected");
+  // The picture in the report of a map this large (item 41): at most 4,000 pixels a side, its hosts
+  // drawn, and a legend of what is on it.
+  await cyEval(() => window.threatbridge.cy.$(":selected").unselect());
+  const files = [], take = (d) => files.push(d);
+  page.on("download", take);
+  await page.click("#report");
+  await waitStatus(/^Saved the report: /);
+  for (let i = 0; i < 100 && files.length < 3; i++) await page.waitForTimeout(50);
+  page.off("download", take);
+  const picture = await readFile(await files.find((d) => d.suggestedFilename().endsWith(".png")).path(), "base64");
+  const drawn = await cyEval(async (base64) => {
+    const map = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: "image/png" }));
+    const canvas = Object.assign(document.createElement("canvas"), { width: map.width, height: map.height }), g = canvas.getContext("2d");
+    g.drawImage(map, 0, 0);
+    const pixels = g.getImageData(0, 0, map.width, map.height).data;
+    // In each third of the picture's height: how many pixels are a host's grey, the IOC host's blue.
+    const seen = [0, 1, 2].map(() => ({ host: 0, root: 0 }));
+    for (let i = 0; i < pixels.length; i += 4) {
+      const third = seen[Math.floor((3 * i) / pixels.length)], colour = `${pixels[i]},${pixels[i + 1]},${pixels[i + 2]}`;
+      if (colour === "154,167,189") third.host += 1; else if (colour === "71,164,255") third.root += 1;
+    }
+    return { width: map.width, height: map.height, seen };
+  }, picture);
+  assert.ok(Math.max(drawn.width, drawn.height) <= 4000 && Math.max(drawn.width, drawn.height) > 3000, JSON.stringify(drawn));
+  assert.ok(drawn.seen.every((t) => t.host > 2000), JSON.stringify(drawn));
+  assert.ok(drawn.seen[0].root === 0 && drawn.seen[1].root > 50 && drawn.seen[2].root > 200, `the IOC host, and its legend: ${JSON.stringify(drawn)}`);
   await page.unroute("**/api/neighbors?*");
 
   // 10. Its size: dragged, by keys, closed; the map gets the rest and stays in view. All of it is

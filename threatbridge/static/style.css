@@ -175,6 +175,7 @@ ol.flows .actions button { padding: 0 6px; font-size: 11px; }
 .sw.beacon, .sw.long { width: 8px; height: 8px; border-radius: 0; background: var(--mark); }
 .sw.beacon { transform: rotate(45deg); }
 .sw.up { background: var(--up); } .sw.down { background: var(--down); }
+.legend-picture { position: fixed; left: -100px; top: 0; width: 50px; height: 50px; }     /* drawn for the report, never seen */
 .menu { position: fixed; z-index: 10; margin: 0; padding: 4px 0; list-style: none; min-width: 260px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px #0008; }
 .menu li { padding: 7px 14px; cursor: pointer; }

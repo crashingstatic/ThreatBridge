@@ -60,6 +60,23 @@ def client(tmp_path):
     return create_app(cfg, CaseBackend(cfg, flows=STORY), ExcludeStore(str(tmp_path / "ex.json"))).test_client()
 
 
+# ---- what an answer was worked out with (D31) ---------------------------------------------
+
+def test_answers_say_what_they_were_worked_out_with(client):
+    assert client.post("/api/excludes", headers=WRITE, json={"entry": "192.0.2.0/24"}).status_code == 200
+    at = {"a": A, "b": X, "from": iso(T + 5 * M)}
+    defaults = {"window": "24h", "hops": 6, "range_from": None, "range_to": None, "filters": [], "excludes": ["192.0.2.0/24"]}
+    asked = {"window": "90m", "hops": 3, "range_from": "2024-05-01T12:00:00Z", "range_to": iso(T + 6000),
+             "filters": ["SMB || TLS", "NOT DNS"]}
+    said = {**defaults, **asked, "range_from": iso(T)}
+    for path, body in (("/api/paths", {}), ("/api/paths", {"src": E, "dst": B}), ("/api/threatline", at),
+                       ("/api/suspect", {"edges": EDGES}), ("/api/export", {"edges": EDGES})):
+        assert client.post(path, json=body, headers=WRITE).json["made_with"] == defaults, path
+        assert client.post(path, json=dict(body, **asked), headers=WRITE).json["made_with"] == said, path
+    r = client.get("/api/paths", query_string=dict(filter=["SMB"], window="1h")).json
+    assert r["made_with"] == dict(defaults, filters=["SMB"], window="1h")
+
+
 # ---- the shared marks ---------------------------------------------------------------------
 
 def test_hosts_marked_through_flows_count_and_take_the_earliest_time(tmp_path):
@@ -724,8 +741,8 @@ def test_exports(client):
                              "community_id": community_id(E, A, "tcp", 50000, 443),
                              "accounts": [], "status": "suspect"}
     assert r["truncated"] is False
-    assert client.post("/api/export", json={"edges": EDGES, "window": "1h", "marks": {"hosts": [], "flows": []}},
-                       headers=WRITE).get_json() == {"hosts": [], "flows": [], "truncated": False}
+    r = client.post("/api/export", json={"edges": EDGES, "window": "1h", "marks": {"hosts": [], "flows": []}}, headers=WRITE).json
+    assert (r["hosts"], r["flows"], r["truncated"]) == ([], [], False)
 
 
 def test_exports_stop_at_the_limit():

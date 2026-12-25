@@ -918,6 +918,7 @@ try {
   await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('10.0.0.20') button"));
   await accepting(page, /^Unmark /, () => page.click("#compromised-list li:has-text('203.0.113.66') button"));
   await page.waitForSelector("#compromised-list li", { state: "detached" });
+  await settled();                                             // the paths' status is told before the next
   // Names and hosts from saved maps and files are shown as text, never run as HTML.
   const markup = '<img src=x onerror="window.injected=1">';
   await page.fill("#session-name", markup);

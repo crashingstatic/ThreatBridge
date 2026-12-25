@@ -355,7 +355,7 @@ answers arrive, so Cancel or a server error leaves it empty. A failure is report
 **40. Hosts added from the beacon list expand around today (high, small) — done, 2026-12-25.** `static/app.js:584`, `:674`. They have no time,
 so a 2024 case is searched in December 2026 and finds nothing.
 
-**41. The report can be wrong, and buries its conclusion (high, medium).** `static/app.js:1961`, `:2088`.
+**41. The report can be wrong, and buries its conclusion (high, medium) — done, 2026-12-25.** `static/app.js:1961`, `:2088`.
 - It gave a 1-minute Window for a path with an 11-minute gap, and "Shared exclude list: None" when there was one.
   It doesn't mention hidden connections.
 - The picture ignores its 4,000 px limit (43,876 px at 200 hosts) and came out empty at 400.

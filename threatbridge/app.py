@@ -221,6 +221,14 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
             raise ValidationError(f"hops must be between 1 and {MAX_HOPS}")
         return hops
 
+    def made_with():
+        """The settings an answer was worked out with, for whoever keeps it (D31)."""
+        lo, hi = range_arg()
+        texts = json_body().get("filters") if request.method == "POST" else request.args.getlist("filter")
+        return {"window": (args().get("window") or "").strip() or cfg.default_window, "hops": hops_arg(),
+                "range_from": fmt_time(lo) if lo else None, "range_to": fmt_time(hi) if hi else None,
+                "filters": texts or [], "excludes": excludes.list()}
+
     def require(method):
         if not hasattr(backend, method):
             raise NotSupported(f"not available with the {cfg.backend} backend; "
@@ -599,7 +607,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         res = backend.threat_line(a, b, first, last, window_arg(args().get("window")),
                                   hops_arg(), exclusions(), cfg.threat_max_hosts, bounds,
                                   scope=scope_arg(), marks=reached(*marks_arg()))
-        return jsonify(a=a, b=b, **res)
+        return jsonify(a=a, b=b, **res, made_with=made_with())
 
     @app.route("/api/paths", methods=["GET", "POST"])
     def api_paths():
@@ -613,13 +621,13 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         work.current().patient = flag_arg("go_on")
         if not (a.get("src") or a.get("dst")):
             return jsonify(**backend.attack_paths(reached(*marks_arg()), window, hops, exclusions(),
-                                                  bounds, PATHS_PER_PAIR, scope=scope))
+                                                  bounds, PATHS_PER_PAIR, scope=scope), made_with=made_with())
         src, dst = parse_ip(a.get("src")), parse_ip(a.get("dst"))
         if src == dst:
             raise ValidationError("src and dst are the same host")
         res = backend.paths_between(src, dst, time_arg("src_time"), time_arg("dst_time"), window, hops,
                                     exclusions(), bounds, cfg.max_paths, scope=scope, marks=reached(*marks_arg()))
-        return jsonify(src=src, dst=dst, **res)
+        return jsonify(src=src, dst=dst, **res, made_with=made_with())
 
     @app.post("/api/suspect")
     def api_suspect():
@@ -627,7 +635,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         require("suspects")
         hosts, flows = marks_arg()
         return jsonify(**backend.suspects(edges_arg(), hosts, flows, window_arg(args().get("window")),
-                                          hops_arg(), exclusions(), range_arg(), scope=scope_arg()))
+                                          hops_arg(), exclusions(), range_arg(), scope=scope_arg()),
+                       made_with=made_with())
 
     @app.post("/api/joining")
     def api_joining():
@@ -643,7 +652,8 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         hosts, flows = marks_arg()
         return jsonify(**backend.export(edges_arg(), hosts, flows, MAX_EXPORT,
                                         window=window_arg(args().get("window")), max_hops=hops_arg(),
-                                        exclude=exclusions(), bounds=range_arg(), scope=scope_arg()))
+                                        exclude=exclusions(), bounds=range_arg(), scope=scope_arg()),
+                       made_with=made_with())
 
     @app.post("/api/pcap")
     def api_pcap():

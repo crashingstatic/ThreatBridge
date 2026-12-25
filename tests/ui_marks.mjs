@@ -253,7 +253,10 @@ try {
   // evidence files' SHA-256. What it shows from evidence and analysts stays text: a note with
   // markup is neither drawn nor run, and Markdown escapes it.
   const NOTE = '<img src=x onerror="window.pwned=1"> | *x* [y](z)';
+  const noted = page.waitForResponse(async (r) => r.url().endsWith("/api/compromised") && r.ok() && (await r.text()).includes("onerror"));
   await page.request.post(`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip: B, note: NOTE } });
+  await noted;                                                 // this page has it, and is done with it
+  await settled();
   // Hashing projected to take more than 5 minutes asks first, with the estimate (D37): Cancel
   // saves nothing.
   await page.route("**/api/evidence/estimate", (route) => route.fulfill({ json: { total: 48e9, seconds: 1500 } }));
@@ -269,7 +272,12 @@ try {
     for (const f of evidence.files) if (f.path.endsWith("chain.pcap")) f.state = "changed";
     return route.fulfill({ response, json: evidence });
   });
+  // It says what each result was worked out with (item 41): not what is typed since, nor what another
+  // analyst has excluded since. The paths are those listed.
   await page.fill("#range-from", "2024-05-01T00:00:00Z");
+  await page.fill("#window", "1m");
+  const shareExclude = (method) => page.request[method](`${BASE}/api/excludes`, { headers: { "X-ThreatBridge": "1" }, data: { entry: "192.0.2.0/24" } });
+  await shareExclude("post");
   const reportFiles = [];
   const take = (d) => reportFiles.push(d);
   page.on("download", take);
@@ -280,6 +288,8 @@ try {
   await page.unroute("**/api/evidence");
   await page.unroute("**/api/export*");
   await page.fill("#range-from", "");
+  await page.fill("#window", "1h");
+  await shareExclude("delete");
   const report = Object.fromEntries(reportFiles.map((d) => [d.suggestedFilename().replace(`threatbridge-${A}-`, ""), d]));
   assert.deepEqual(Object.keys(report).sort(), ["map.png", "report.html", "report.md"]);
   assert.equal(await status(), `Saved the report: threatbridge-${A}-report.html, threatbridge-${A}-report.md and ` +
@@ -294,6 +304,7 @@ try {
     title: document.title,
     csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]').content,
     styled: getComputedStyle(document.querySelector("th")).borderTopStyle,
+    h1: [...document.querySelectorAll("h1")].map((h) => h.textContent),
     h2: [...document.querySelectorAll("h2")].map((h) => h.textContent),
     images: [...document.images].map((i) => i.src.slice(0, 22)),
     pwned: window.pwned === 1,
@@ -308,13 +319,30 @@ try {
   await view.close();
   assert.equal(read.title, `ThreatBridge report: ${A}`);
   assert.equal(read.csp, "default-src 'none'; img-src data:; style-src 'unsafe-inline'");
-  for (const title of ["Case", "Evidence files", "Map", "Marked hosts", "Marked and suspect flows", "Attack paths",
-                       "Filters and excludes", "Settings"]) assert.ok(read.h2.includes(title), title);
+  // The findings first, what they rest on in the appendix.
+  assert.deepEqual(read.h1, [`ThreatBridge report: ${A}`, "Appendix"]);
+  assert.deepEqual(read.h2, ["Marked hosts", "Attack paths", "Paths between two hosts", "Map", "Case", "Filters and excludes",
+                             "Paths, hop by hop", "Marked and suspect flows", "Hosts on the map", "Queries the map was built from", "Evidence files", "Clocks", "Not read", "Settings"]);
+  assert.ok(read.text.indexOf("\nAppendix\n") > read.text.indexOf("\nFilters and excludes\n") &&
+            read.text.indexOf("\nAppendix\n") < read.text.indexOf("\nMarked and suspect flows\n"));
   assert.equal(read.styled, "solid", "its own style applies");
   assert.deepEqual(read.images, ["data:image/png;base64,"]);
   assert.ok(!read.pwned, "a note's markup doesn't run");
-  assert.deepEqual(read.tables["Marked hosts"], [["Host", "In by", "Active from", "Note", "Marked", "Marked flows"],
-                                                      [B, "—", "—", NOTE, "direct", "1"]]);
+  assert.deepEqual(read.tables["Marked hosts"], [["Host", "Name", "In by", "Active from", "Note", "Marked itself", "Marked flows"],
+                                                      [B, "—", "—", "—", NOTE, "yes", "0"]]);
+  assert.deepEqual(read.tables["Paths between two hosts"], [["", "Path", "First hop", "Last hop", "Over"],
+    ["B1", "10.9.1.1 → 10.9.1.2", "2024-05-01T12:08:20.000Z", "2024-05-01T12:08:20.000Z", "SMB 445"]]);
+  assert.ok(read.text.includes("\nB1. Path 10.9.1.1 → 10.9.1.2\n"), "hop by hop in the appendix");
+  const with1h = "Window 1h · at most 6 hops · ";
+  assert.deepEqual(read.text.match(/Window \d.*/g), [`${with1h}excluded then: nothing`, `${with1h}excluded then: nothing`,
+    `${with1h}excluded then: nothing`, `${with1h}without what the exclude list names`]);      // paths, paths, hidden; flows, just asked for
+  assert.match(read.text, /\n2 connection\(s\) hidden: on no line in time to or from a marked host\. Window 1h/);
+  assert.deepEqual(read.tables["Queries the map was built from"], [["Query", "Window", "Time searched", "Found"],
+    [`${A}: outbound, future`, "1h", "2024-05-01T12:00:00.000Z → 2024-05-01T13:00:00.000Z", "2 of 2 peer(s), most connections first"],
+    [`Threat line through ${A} → ${X}`, "1h", "2024-05-01T12:06:40.000Z → 2024-05-01T12:06:40.001Z", "6 host(s)"],
+    ["Paths 10.9.1.1 → 10.9.1.2", "1h", "—", "1 path(s)"]]);
+  assert.ok(!read.text.includes("Window 1m"), read.text);
+  assert.deepEqual(read.tables["Filters and excludes"], [["Entry"], ["192.0.2.0/24"]]);
   const files = read.tables["Evidence files"];
   assert.deepEqual(files[0], ["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"]);
   assert.deepEqual(files.slice(1).map((r) => r[0].split("/").pop()).sort(),
@@ -331,15 +359,13 @@ try {
     ["notes.txt", "not a pcap, pcapng, nfcapd, Zeek log, DHCP log or Windows event log file"],
     ["chain.pcap", "1 damaged part(s), 100 bytes, skipped"]]);
   assert.ok(read.text.includes("The first 4 only."), "a cut list of flows says so");
-  assert.deepEqual(read.tables.Settings.filter((r) => r[0].startsWith("Range")),
-                   [["Range from", "2024-05-01T00:00:00Z"], ["Range to", "—"]]);
   assert.equal(read.tables["Marked and suspect flows"].length, 5);                 // the header and 4 flows
   assert.deepEqual(read.tables.Settings.filter((r) => r[0].startsWith("TB_DHCP") || r[0].startsWith("TB_LOGON")),
                    [["TB_DHCP_TIMEZONE", "UTC"], ["TB_LOGON_TOLERANCE", "2m"]]);
   const mdText = await readFile(await report["report.md"].path(), "utf8");
   assert.ok(mdText.startsWith(`# ThreatBridge report: ${A}\n`));
-  assert.ok(mdText.includes(`\n## Marked hosts\n\n| Host | In by | Active from | Note | Marked | Marked flows |\n|---|---|---|---|---|---|\n` +
-                            `| ${A === B ? "" : B} | — | — | \\<img src=x onerror="window.pwned=1"\\> \\| \\*x\\* \\[y\\](z) | direct | 1 |\n`),
+  assert.ok(mdText.includes(`\n## Marked hosts\n\n| Host | Name | In by | Active from | Note | Marked itself | Marked flows |\n|---|---|---|---|---|---|---|\n` +
+                            `| ${B} | — | — | — | \\<img src=x onerror="window.pwned=1"\\> \\| \\*x\\* \\[y\\](z) | yes | 0 |\n`),
             mdText);
   assert.ok(mdText.includes(`![The map](threatbridge-${A}-map.png)`));
   assert.ok(mdText.includes("The first 4 only.") && /\| changed \|/.test(mdText));

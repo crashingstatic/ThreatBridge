@@ -494,12 +494,23 @@ class LineEdge(Edge):
     accounts: list[str] = Field(None, description="case backend with Windows events: the accounts on those flows (D28)")
 
 
+class MadeWith(Shape):
+    """The settings an answer was worked out with (D31)."""
+    window: str
+    hops: int
+    range_from: Optional[Time]
+    range_to: Optional[Time]
+    filters: list[str]
+    excludes: list[str] = Field(description="the shared exclude list then")
+
+
 class ThreatLine(Shape):
     a: str
     b: str
     nodes: list[LineNode]
     edges: list[LineEdge]
     truncated: bool = Field(description="a direction stopped at limits.threat_line_hosts hosts")
+    made_with: MadeWith
 
 
 class Hop(Shape):
@@ -530,6 +541,7 @@ class PathsBetween(Shape):
     dst: str
     paths: list[Path] = Field(description="shortest first")
     truncated: bool = Field(description="there are more than listed")
+    made_with: MadeWith
 
 
 class PairPaths(Shape):
@@ -541,6 +553,7 @@ class PairPaths(Shape):
 
 class AttackPaths(Shape):
     pairs: list[PairPaths] = Field(description="each pair of marked hosts with a path between them")
+    made_with: MadeWith
 
 
 class DrawnEdge(Shape):
@@ -573,6 +586,7 @@ class KeptEdge(Edge):
 
 class Suspects(Shape):
     edges: list[Union[KeptEdge, OtherEdge]] = Field(description="one per connection sent")
+    made_with: MadeWith
 
 
 class Joined(Shape):
@@ -619,6 +633,7 @@ class Export(Shape):
     hosts: list[ExportHost] = Field(description="every marked host")
     flows: list[ExportFlow] = Field(description="each marked or suspect flow on the connections sent")
     truncated: bool = Field(description="there were more than limits.export_flows flows")
+    made_with: MadeWith
 
 
 # ---- shared lists ----------------------------------------------------------------------------

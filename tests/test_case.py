@@ -411,7 +411,7 @@ def test_an_empty_case_works_end_to_end(tmp_path):
     assert c.get(f"/api/resolve?ip={H}&direction=in").status_code == 200
     assert c.get(f"/api/neighbors?ip={H}&ts=2024-05-01T12:00:00Z").get_json()["peers"] == []
     assert c.get(f"/api/flows?src=10.0.0.1&dst={H}&from=2024-05-01T12:00:00Z").get_json()["total"] == 0
-    assert c.get("/api/paths").get_json() == {"pairs": []}
+    assert c.get("/api/paths").get_json()["pairs"] == []
     assert c.get(f"/api/paths?src=10.0.0.1&dst={H}").get_json()["paths"] == []
     assert c.get(f"/api/threatline?a=10.0.0.1&b={H}&from=2024-05-01T12:00:00Z").status_code == 400
 
@@ -532,7 +532,7 @@ def test_compromised_hosts_crud(chain_client):
 
 def test_attack_paths_update_with_marked_hosts(chain_client):
     c = chain_client
-    assert c.get("/api/paths").get_json() == {"pairs": []}
+    assert c.get("/api/paths").get_json()["pairs"] == []
     c.post("/api/compromised", json={"ip": "203.0.113.66"}, headers=WRITE)
     c.post("/api/compromised", json={"ip": "10.0.0.20", "time": "2024-05-01T13:00:00Z"}, headers=WRITE)
     [pair] = c.get("/api/paths").get_json()["pairs"]
@@ -544,7 +544,7 @@ def test_attack_paths_update_with_marked_hosts(chain_client):
     assert p["hops"][2]["start"] == "2024-05-01T12:20:00.000Z"     # earliest arrival
     # Marked compromised before the chain reached it: no path any more.
     c.post("/api/compromised", json={"ip": "10.0.0.20", "time": "2024-05-01T12:15:00Z"}, headers=WRITE)
-    assert c.get("/api/paths").get_json() == {"pairs": []}
+    assert c.get("/api/paths").get_json()["pairs"] == []
 
 
 def test_attack_paths_preview_ten_per_pair(tmp_path):
@@ -573,7 +573,7 @@ def test_time_range_limits_threat_lines_and_attack_paths(chain_client):
     c.post("/api/compromised", json={"ip": "203.0.113.66"}, headers=WRITE)
     c.post("/api/compromised", json={"ip": "10.0.0.20", "time": "2024-05-01T13:00:00Z"}, headers=WRITE)
     assert len(c.get("/api/paths").get_json()["pairs"]) == 1
-    assert c.get("/api/paths?range_from=2024-05-01T12:05:00Z").get_json() == {"pairs": []}
+    assert c.get("/api/paths?range_from=2024-05-01T12:05:00Z").get_json()["pairs"] == []
     assert len(c.get("/api/paths?range_to=2024-05-01T12:20:00Z").get_json()["pairs"]) == 1
 
 

@@ -22,7 +22,6 @@
   let shownPaths = null;       // the attack paths listed: /api/paths' pairs (for the report, D31)
   let shownRoutes = null;      // the paths between two hosts listed: /api/paths' answer
   let shownLine = null;        // the threat line highlighted: /api/threatline's answer
-  let shownExcludes = [];      // the shared exclude list, as last read
   const FLOW_PAGE = 50;
   const WRITE_HEADERS = { "Content-Type": "application/json", "X-ThreatBridge": "1" };
   // Each colour says one thing (D47). Every pair that can meet is told apart by colour-blind
@@ -31,80 +30,76 @@
                    up: "#9152ff", down: "#10d0a8", attack: "#ff7f57", compromised: "#d42a2a",
                    outline: "#ff8a8a", route: "#f5a3f7", protocol: "#ffe066", selected: "#ffffff", mark: "#d8dee9" };
 
-  const cy = cytoscape({
-    container: $("cy"),
-    wheelSensitivity: 0.3,
-    maxZoom: 1.6,
-    style: [
-      // Labels are sized with the map: they shrink as it zooms out, and are never hidden (D34).
-      { selector: "node", style: {
-          "background-color": COLORS.node, label: "data(label)", color: "#d8dee9", "text-wrap": "wrap",
-          "font-size": 12, "text-valign": "bottom", "text-margin-y": 4, width: 18, height: 18,
-          "text-background-color": "#11151c", "text-background-opacity": 0.7, "text-background-padding": 1 } },
-      { selector: "node[?outside]", style: { "background-color": COLORS.outside, shape: "round-rectangle" } },
-      // The IOC host: a diamond with a white border, not only its blue (D34); an
-      // expanded host's border, below, still says how it was expanded.
-      // (round-diamond: this Cytoscape misses a click at the centre of a plain diamond.)
-      { selector: "node[?root]", style: { "background-color": COLORS.root, shape: "round-diamond", width: 32, height: 32,
-                                          "border-width": 2, "border-color": "#fff" } },
-      { selector: "node[?expandedIn], node[?expandedOut]", style: { "border-width": 2, "border-color": COLORS.mark } },
-      { selector: "node[?expandedIn][?expandedOut]", style: { "border-width": 3, "border-color": "#fff" } },
-      // A connection is as wide as its bytes are many, from 100 to 10 GB (D47).
-      { selector: "edge", style: {
-          width: "mapData(logBytes, 2, 10, 1, 8)", "curve-style": "bezier",
-          "line-color": COLORS.edge, "target-arrow-color": COLORS.edge, "source-arrow-color": COLORS.edge,
-          "target-arrow-shape": "triangle", "arrow-scale": 0.9, label: "data(label)",
-          "font-size": 8, color: "#8a94a6", "text-rotation": "autorotate", "text-background-color": "#11151c",
-          "text-background-opacity": 0.8, "text-background-padding": 1 } },
-      { selector: "node[?compromised]", style: {
-          "background-color": COLORS.compromised, "border-width": 3, "border-color": COLORS.outline } },
-      // Marked connections are solid, suspect ones dashed (D16). Marked ones, and those on a path
-      // between compromised hosts (D45), are dark red, outlined light red. An attack path or a path
-      // between two hosts keeps its own colour, dashed or solid as above.
-      { selector: "edge.marked, edge.joining", style: {
-          width: "mapData(logBytes, 2, 10, 3, 8)", "line-color": COLORS.compromised,
-          "target-arrow-color": COLORS.compromised, "source-arrow-color": COLORS.compromised,
-          "line-outline-width": 1.5, "line-outline-color": COLORS.outline, "z-index": 9 } },
-      { selector: "edge.suspect", style: { "line-style": "dashed", "line-dash-pattern": [10, 6] } },
-      { selector: "edge.marked", style: { "line-style": "solid" } },
-      // One that is there because its source called a compromised host: a hollow arrow back to it (D16).
-      { selector: "edge.called-back, edge.attack-back, edge.route-back", style: {
-          "source-arrow-shape": "triangle", "source-arrow-fill": "hollow" } },
-      // Attack paths, paths between two hosts, and the threat line through a clicked edge.
-      { selector: "edge.attack", style: {
-          "line-color": COLORS.attack, "target-arrow-color": COLORS.attack, "source-arrow-color": COLORS.attack,
-          width: 6, "z-index": 10 } },
-      { selector: "edge.route", style: {
-          "line-color": COLORS.route, "target-arrow-color": COLORS.route, "source-arrow-color": COLORS.route,
-          width: 6, "z-index": 10 } },
-      { selector: "edge.up", style: {
-          "line-color": COLORS.up, "target-arrow-color": COLORS.up, width: 5, "z-index": 11 } },
-      { selector: "edge.down", style: {
-          "line-color": COLORS.down, "target-arrow-color": COLORS.down, width: 5, "z-index": 11 } },
-      { selector: "edge.line-selected", style: {
-          "line-color": COLORS.selected, "target-arrow-color": COLORS.selected, width: 6, "z-index": 12 } },
-      { selector: "node.up", style: { "border-width": 4, "border-color": COLORS.up } },
-      { selector: "node.down", style: { "border-width": 4, "border-color": COLORS.down } },
-      { selector: ".faded", style: { opacity: 0.15 } },
-      // The protocol filter (toolbar): edges carrying the chosen protocol glow, the rest fade.
-      { selector: "edge.proto-dim", style: { opacity: 0.2 } },
-      { selector: "edge.proto-hit", style: {
-          opacity: 1, "underlay-color": COLORS.protocol, "underlay-opacity": 0.55, "underlay-padding": 4,
-          "z-index": 20 } },
-      // An address more than one machine held in the time range (D27): a dashed outline, outside
-      // the border, which says whether the host was expanded.
-      { selector: "node[?shared]", style: { "outline-width": 2, "outline-style": "dashed", "outline-color": COLORS.mark,
-                                            "outline-offset": 2 } },
-      // Beacons and long connections (ATK-12): a marker halfway along.
-      { selector: "edge[?long]", style: { "mid-target-arrow-shape": "square", "mid-target-arrow-color": COLORS.mark } },
-      { selector: "edge[?beacon]", style: { "mid-target-arrow-shape": "diamond", "mid-target-arrow-color": COLORS.mark } },
-      // Hidden by the marks: restored when they change (D16). Hiding comes before any dimming.
-      { selector: ".mark-hidden", style: { display: "none" } },
-      { selector: ":selected", style: { "overlay-color": "#fff", "overlay-opacity": 0.15 } },
-      // The connection of the row pointed at in the list under the map, and its hosts (D47).
-      { selector: ".pointed", style: { opacity: 1, "overlay-color": "#fff", "overlay-opacity": 0.3, "z-index": 30 } },
-    ],
-  });
+  const STYLE = [
+    // Labels are sized with the map: they shrink as it zooms out, and are never hidden (D34).
+    { selector: "node", style: {
+        "background-color": COLORS.node, label: "data(label)", color: "#d8dee9", "text-wrap": "wrap",
+        "font-size": 12, "text-valign": "bottom", "text-margin-y": 4, width: 18, height: 18,
+        "text-background-color": "#11151c", "text-background-opacity": 0.7, "text-background-padding": 1 } },
+    { selector: "node[?outside]", style: { "background-color": COLORS.outside, shape: "round-rectangle" } },
+    // The IOC host: a diamond with a white border, not only its blue (D34); an
+    // expanded host's border, below, still says how it was expanded.
+    // (round-diamond: this Cytoscape misses a click at the centre of a plain diamond.)
+    { selector: "node[?root]", style: { "background-color": COLORS.root, shape: "round-diamond", width: 32, height: 32,
+                                        "border-width": 2, "border-color": "#fff" } },
+    { selector: "node[?expandedIn], node[?expandedOut]", style: { "border-width": 2, "border-color": COLORS.mark } },
+    { selector: "node[?expandedIn][?expandedOut]", style: { "border-width": 3, "border-color": "#fff" } },
+    // A connection is as wide as its bytes are many, from 100 to 10 GB (D47).
+    { selector: "edge", style: {
+        width: "mapData(logBytes, 2, 10, 1, 8)", "curve-style": "bezier",
+        "line-color": COLORS.edge, "target-arrow-color": COLORS.edge, "source-arrow-color": COLORS.edge,
+        "target-arrow-shape": "triangle", "arrow-scale": 0.9, label: "data(label)",
+        "font-size": 8, color: "#8a94a6", "text-rotation": "autorotate", "text-background-color": "#11151c",
+        "text-background-opacity": 0.8, "text-background-padding": 1 } },
+    { selector: "node[?compromised]", style: {
+        "background-color": COLORS.compromised, "border-width": 3, "border-color": COLORS.outline } },
+    // Marked connections are solid, suspect ones dashed (D16). Marked ones, and those on a path
+    // between compromised hosts (D45), are dark red, outlined light red. An attack path or a path
+    // between two hosts keeps its own colour, dashed or solid as above.
+    { selector: "edge.marked, edge.joining", style: {
+        width: "mapData(logBytes, 2, 10, 3, 8)", "line-color": COLORS.compromised,
+        "target-arrow-color": COLORS.compromised, "source-arrow-color": COLORS.compromised,
+        "line-outline-width": 1.5, "line-outline-color": COLORS.outline, "z-index": 9 } },
+    { selector: "edge.suspect", style: { "line-style": "dashed", "line-dash-pattern": [10, 6] } },
+    { selector: "edge.marked", style: { "line-style": "solid" } },
+    // One that is there because its source called a compromised host: a hollow arrow back to it (D16).
+    { selector: "edge.called-back, edge.attack-back, edge.route-back", style: {
+        "source-arrow-shape": "triangle", "source-arrow-fill": "hollow" } },
+    // Attack paths, paths between two hosts, and the threat line through a clicked edge.
+    { selector: "edge.attack", style: {
+        "line-color": COLORS.attack, "target-arrow-color": COLORS.attack, "source-arrow-color": COLORS.attack,
+        width: 6, "z-index": 10 } },
+    { selector: "edge.route", style: {
+        "line-color": COLORS.route, "target-arrow-color": COLORS.route, "source-arrow-color": COLORS.route,
+        width: 6, "z-index": 10 } },
+    { selector: "edge.up", style: {
+        "line-color": COLORS.up, "target-arrow-color": COLORS.up, width: 5, "z-index": 11 } },
+    { selector: "edge.down", style: {
+        "line-color": COLORS.down, "target-arrow-color": COLORS.down, width: 5, "z-index": 11 } },
+    { selector: "edge.line-selected", style: {
+        "line-color": COLORS.selected, "target-arrow-color": COLORS.selected, width: 6, "z-index": 12 } },
+    { selector: "node.up", style: { "border-width": 4, "border-color": COLORS.up } },
+    { selector: "node.down", style: { "border-width": 4, "border-color": COLORS.down } },
+    { selector: ".faded", style: { opacity: 0.15 } },
+    // The protocol filter (toolbar): edges carrying the chosen protocol glow, the rest fade.
+    { selector: "edge.proto-dim", style: { opacity: 0.2 } },
+    { selector: "edge.proto-hit", style: {
+        opacity: 1, "underlay-color": COLORS.protocol, "underlay-opacity": 0.55, "underlay-padding": 4,
+        "z-index": 20 } },
+    // An address more than one machine held in the time range (D27): a dashed outline, outside
+    // the border, which says whether the host was expanded.
+    { selector: "node[?shared]", style: { "outline-width": 2, "outline-style": "dashed", "outline-color": COLORS.mark,
+                                          "outline-offset": 2 } },
+    // Beacons and long connections (ATK-12): a marker halfway along.
+    { selector: "edge[?long]", style: { "mid-target-arrow-shape": "square", "mid-target-arrow-color": COLORS.mark } },
+    { selector: "edge[?beacon]", style: { "mid-target-arrow-shape": "diamond", "mid-target-arrow-color": COLORS.mark } },
+    // Hidden by the marks: restored when they change (D16). Hiding comes before any dimming.
+    { selector: ".mark-hidden", style: { display: "none" } },
+    { selector: ":selected", style: { "overlay-color": "#fff", "overlay-opacity": 0.15 } },
+    // The connection of the row pointed at in the list under the map, and its hosts (D47).
+    { selector: ".pointed", style: { opacity: 1, "overlay-color": "#fff", "overlay-opacity": 0.3, "z-index": 30 } },
+  ];
+  const cy = cytoscape({ container: $("cy"), wheelSensitivity: 0.3, maxZoom: 1.6, style: STYLE });
 
   window.threatbridge = { cy }; // handle for debugging / UI tests
 
@@ -615,27 +610,29 @@
   // part: "dc01" of dc01.corp.example. An outside host's keeps its end, which says whose it is:
   // login.microsoft.com.evil.example isn't Microsoft's.
   const NAME_SHOWN = 22;
-  function shortName(n) {
-    const names = n.data("names") || [];
-    if (!names.length) return "";
-    const full = names[0].name, name = n.data("outside") || /^[\d.]+$/.test(full) ? full : full.split(".")[0];
+  function shorten({ names, outside }) {
+    if (!names || !names.length) return "";
+    const full = names[0].name, name = outside || /^[\d.]+$/.test(full) ? full : full.split(".")[0];
     if (name.length <= NAME_SHOWN) return name;
-    return n.data("outside") ? `…${name.slice(1 - NAME_SHOWN)}` : `${name.slice(0, NAME_SHOWN - 1)}…`;
+    return outside ? `…${name.slice(1 - NAME_SHOWN)}` : `${name.slice(0, NAME_SHOWN - 1)}…`;
   }
+  const shortName = (n) => shorten(n.data());
   // Names in evidence may be an attacker's choice: the address is always there, too.
   const hostLabel = (n) => [shortName(n), n.id()].filter((t) => t).join("\n");
 
+  // What /api/machines says of hosts [{ip, time}].
+  async function machinesOf(hosts) {
+    const body = Object.assign({ hosts }, Object.fromEntries(withRange(new URLSearchParams())));
+    return (await getJSON("/api/machines", { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) })).hosts;
+  }
+
   async function refreshMachines() {
     const asked = ++machinesAsked;
-    const hosts = cy.nodes().map((n) => ({ ip: n.id(), time: n.data("anchor") || null }));
-    const body = { hosts };
-    if ($("range-from").value.trim()) body.range_from = $("range-from").value.trim();
-    if ($("range-to").value.trim()) body.range_to = $("range-to").value.trim();
-    const r = await getJSON("/api/machines", { method: "POST", headers: WRITE_HEADERS, body: JSON.stringify(body) });
+    const found = await machinesOf(cy.nodes().map((n) => ({ ip: n.id(), time: n.data("anchor") || null })));
     if (asked !== machinesAsked) return;          // the map changed meanwhile: a newer answer comes
     const whole = allInView();
     cy.batch(() => {
-      for (const h of r.hosts) {
+      for (const h of found) {
         const n = cy.getElementById(h.ip);
         if (n.empty()) continue;
         n.data({ machine: h.machine, shared: h.machines > 1, names: h.names, outside: h.outside });
@@ -843,7 +840,9 @@
   }
 
   // Put a query's answer on the map.
+  const answered = new WeakMap();        // what the queries drawn were answered, for the report (D31)
   function draw(q, r) {
+    answered.set(q, r);
     if (q.op === "routes") { showRoutes(r); return; }
     cy.batch(() => {
       switch (q.op) {
@@ -1792,7 +1791,6 @@
   }
 
   function renderExcludes(r) {
-    shownExcludes = r.entries;
     $("exclude-list").replaceChildren(...r.entries.map((entry) => {
       const resolved = (r.resolved || {})[entry];
       return listEntry(entry, resolved && resolutionText(resolved), "Remove", () => removeExclude(entry));
@@ -2105,19 +2103,21 @@
   cy.on("add remove", "edge", () => { if (cfg.suspects) hidingDue(); });
   cy.on("add", "edge", (evt) => { evt.target.toggleClass("marked", markedPairs.has(evt.target.id())); });
 
+  let hiddenWith = null;         // the settings that what is hidden was worked out with
   async function refreshHiding() {
     if (!cfg.suspects) return;
     const asked = ++hidingAsked;
     const edges = cy.edges();
     giveUp("suspect"); giveUp("joining");
     const marked = cy.nodes().filter((n) => compromised.has(n.id())).length;
-    if (edges.empty() || !marked) { applyHiding(null); applyJoining([]); return; }
+    if (edges.empty() || !marked) { applyHiding(null); hiddenWith = null; applyJoining([]); return; }
     hidingBusy += 1;
     try {
       const sent = { edges: drawn(edges) };
       const r = await askLatest("suspect", "/api/suspect", windowParams(), sent);
       if (asked !== hidingAsked) return;
       applyHiding(r.edges);
+      hiddenWith = r.made_with;
       if (marked > 1) await refreshJoining(sent, () => asked === hidingAsked); else applyJoining([]);
     } catch (err) {
       if (asked === hidingAsked) throw err;            // else a newer request took its place
@@ -2359,6 +2359,7 @@
   // paths in red. The server sends the first few paths per pair of hosts; "Show all" lists the rest.
   let pathsBusy = null;     // the search under way (a promise), until its answer is shown
   let pathsMissing = null;  // why the list isn't the answer; null if it is
+  let pathsWith = null;     // the settings it was worked out with
   async function refreshPaths(quiet, goOn) {
     if (!cfg.analysis) return;
     giveUp("paths");
@@ -2392,7 +2393,7 @@
 
   // No list of paths, and why; with a button that searches, however long it takes.
   function noPaths(why, again) {
-    shownPaths = null;
+    shownPaths = pathsWith = null;
     pathsMissing = why;
     drawPaths([], "attack");
     const li = hintItem(why);
@@ -2402,6 +2403,7 @@
 
   function showPaths(r, quiet) {
     shownPaths = r.pairs;
+    pathsWith = r.made_with;
     pathsMissing = null;
     const paths = r.pairs.flatMap((pair) => pair.paths);
     drawPaths(paths, "attack");
@@ -2659,7 +2661,7 @@ table { border-collapse: collapse; margin: 6px 0 12px; } th, td { border: 1px so
 text-align: left; vertical-align: top; } th { background: #eee; } td { overflow-wrap: break-word; }
 td.whole { white-space: nowrap; } td.long { overflow-wrap: anywhere; }
 code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
-@media print { body { margin: 0; } table { font-size: 10px; } h2 { break-after: avoid; } tr { break-inside: avoid; } }`;
+@media print { body { margin: 0; } table { font-size: 10px; } h2, h3 { break-after: avoid; } .appendix { break-before: page; } tr { break-inside: avoid; } }`;
   const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
   const LONG_TASK = 300;     // seconds: a task projected to take longer asks first (D37)
   const sizeText = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB`
@@ -2676,48 +2678,171 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     }
   }
 
-  // The report's sections: [{title, parts: [{text} | {table: {columns, rows}} | {heading} | {image}]}].
-  function reportSections(evidence, exported, image) {
+  // The map as a picture, its legend below it, at most PICTURE pixels a side: {blob, url}.
+  const PICTURE = 4000, LEGEND_ROOM = 440;
+  async function mapPicture() {
+    const box = cy.elements().boundingBox(), scale = Math.min(2, (PICTURE - 40) / box.w, (PICTURE - LEGEND_ROOM) / box.h);
+    const map = await createImageBitmap(cy.png({ full: true, scale, output: "blob" }));
+    const legend = await createImageBitmap(legendPicture(Math.max(map.width, 1360) / 2));
+    const canvas = document.createElement("canvas"), g = canvas.getContext("2d");
+    canvas.width = Math.min(PICTURE, Math.max(map.width, legend.width) + 40);
+    canvas.height = Math.min(PICTURE, map.height + legend.height + 60);
+    g.fillStyle = "#11151c";
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(map, Math.round((canvas.width - map.width) / 2), 20);
+    g.drawImage(legend, 20, map.height + 40);
+    return { url: canvas.toDataURL("image/png"), blob: await new Promise((done) => canvas.toBlob(done, "image/png")) };
+  }
+
+  // What the page's legend explains: which elements of the map it is there for, and the sample drawn
+  // for it, a host's or a connection's [data, classes]. A path's or a threat line's colour covers the marks'.
+  const COVERED = ".attack, .route, .up, .down, .line-selected";
+  const LEGEND = {
+    root: ["node[?root]", "node", { root: true }], outside: ["node[?outside][!root][!compromised]", "node", { outside: true }],
+    compromised: ["node[?compromised]", "node", { compromised: true }], shared: ["node[?shared]", "node", { shared: true }],
+    wider: ["edge", "edge", { logBytes: 9 }], "marked-line": ["edge.marked", "edge", {}, "marked"],
+    "joining-line": ["edge.joining", "edge", {}, "joining suspect"], "suspect-line": ["edge.suspect", "edge", {}, "suspect"],
+    "called-line": ["edge.called-back", "edge", {}, "suspect called-back"], attack: ["edge.attack", "edge", {}, "attack"],
+    route: ["edge.route", "edge", {}, "route"], beacon: ["edge[?beacon]", "edge", { beacon: true }],
+    long: ["edge[?long]", "edge", { long: true }], up: ["edge.up", "edge", {}, "up"], down: ["edge.down", "edge", {}, "down"],
+  };
+
+  // The legend of what is on the map, `width` wide: drawn as the map is, by the same styles.
+  function legendPicture(width) {
+    const elements = [], pen = document.createElement("canvas").getContext("2d"), LINE = 26, SAMPLE = 44;
+    pen.font = "12px sans-serif";
+    let x = 0, y = 0;
+    const put = (id, at, data, classes) => elements.push({ data: Object.assign({ id, label: "" }, data), classes, position: { x: at, y } });
+    for (const entry of document.querySelectorAll(".legend > span")) {
+      const kind = entry.querySelector(".sw").classList[1], text = entry.textContent.trim();
+      const [selector, group, data, classes] = LEGEND[kind], wide = SAMPLE + pen.measureText(text).width + 24;
+      const there = cy.elements(selector).not(".mark-hidden");
+      if (there.not(kind.endsWith("-line") ? COVERED : null).empty()) continue;
+      if (kind === "root") data.compromised = there[0].data("compromised");
+      if (x && x + wide > width) { x = 0; y += LINE; }
+      if (group === "node") put(kind, x + SAMPLE / 2, data, classes);
+      else {
+        put(`${kind}-from`, x, {}, "end");
+        put(`${kind}-to`, x + SAMPLE - 8, {}, "end");
+        elements.push({ data: Object.assign({ id: kind, source: `${kind}-from`, target: `${kind}-to`, label: "", logBytes: 5 }, data), classes });
+      }
+      put(`${kind}-text`, x + SAMPLE, { label: text }, "text");
+      x += wide;
+    }
+    const container = el("div", { className: "legend-picture" });
+    document.body.append(container);
+    const key = cytoscape({ container, elements, layout: { name: "preset" }, style: [...STYLE,
+      { selector: "node[?root]", style: { width: 22, height: 22 } },
+      { selector: ".end, .text", style: { "background-opacity": 0, width: 1, height: 1 } },
+      { selector: ".text", style: { "text-halign": "right", "text-valign": "center", "text-margin-y": 0 } }] });
+    const picture = key.png({ full: true, scale: 2, output: "blob" });
+    key.destroy();
+    container.remove();
+    return picture;
+  }
+
+  // The settings a result was worked out with; `excludes`: the exclude list as the report prints it.
+  function withText(w, excludes) {
+    const range = w.range_from || w.range_to;
+    return [`Window ${w.window}`, `at most ${w.hops} hops`, range && `${w.range_from || "…"} → ${w.range_to || "…"}`,
+            w.filters.length && `filters: ${w.filters.join(" AND ")}`,
+            JSON.stringify(w.excludes) !== JSON.stringify(excludes) ? `excluded then: ${w.excludes.join(", ") || "nothing"}`
+              : excludes.length && "without what the exclude list names"].filter((t) => t).join(" · ");
+  }
+
+  // A query the map was built from: [what was asked, its Window, the time searched, what it found].
+  function queryRow(q) {
+    const r = answered.get(q) || {}, span = (from, to) => (from ? `${from} → ${to || from}` : null);
+    switch (q.op) {
+      case "root": case "expand": {
+        const found = r.peers && (r.distinct_peers == null ? `${r.peers.length} peer(s)` : `${r.peers.length} of ${r.distinct_peers} peer(s)`);
+        return [`${q.ip}: ${q.direction === "in" ? "inbound" : "outbound"}, ${(q.time || defaultTime(q.direction)) === "before" ? "past" : "future"}`,
+                q.window, span(r.start, r.end), found && `${found}, ${q.order === "bottom" ? "rarest" : "most connections"} first`];
+      }
+      case "threatline": return [`Threat line through ${q.a} → ${q.b}`, q.window, span(q.from, q.to), r.nodes && `${r.nodes.length} host(s)`];
+      case "routes": return [`Paths ${q.src} → ${q.dst}`, q.window,
+                             q.src_time || q.dst_time ? span(q.src_time || "…", q.dst_time || "…") : null, r.paths && `${r.paths.length} path(s)`];
+      case "contacts": return [`Who talked to ${q.target}`, null, null, r.hosts && `${r.hosts.length} host(s)`];
+      case "edge": return [`Connection ${q.source} → ${q.target}`, null, span(q.from, q.to), r.count != null ? `${r.count} flow(s)` : null];
+      case "remove": return [`${q.ip} removed from the map`, null, null, null];
+      default: return null;
+    }
+  }
+
+  // The report's sections: [{title, parts: [{text} | {table: {columns, rows}} | {heading} | {image}], appendix}].
+  // The findings come first; what they rest on is in the appendix.
+  function reportSections({ evidence, exported, excludes, names, image }) {
     const dash = (v) => (v == null || v === "" ? "—" : v);
     const table = (columns, rows) => ({ table: { columns, rows } });
     const none = { text: "None." };
-    const c = cfg.case;
-    const sections = [];
+    const c = cfg.case, sections = [], appendix = [];
+    const host = (ip) => (names.get(ip) ? `${ip} (${names.get(ip)})` : ip);
+    const made = (w) => (w ? [{ text: withText(w, excludes) }] : []);
+
+    sections.push({ title: "Marked hosts", parts: [exported.hosts.length
+      ? table(["Host", "Name", "In by", "Active from", "Note", "Marked itself", "Marked flows"],
+              exported.hosts.map((h) => [h.ip, dash(names.get(h.ip)), dash(h.time), dash(h.since), h.note,
+                                         h.marked === "flows" ? "no" : "yes", h.marked === "flows" ? h.count : h.count - 1]))
+      : none] });
+    // Each path in one row; hop by hop in the appendix, under its number.
+    const hops = [];
+    const pathTable = (paths, letter, what) => {
+      const labelled = paths.some((p) => p.hops.some((h) => accountNames(h.accounts).length));
+      const over = (h) => [h.protocols.map(protocolName).join("/") || h.proto, h.dport, h.called_back && "called back"].filter((t) => t).join(" ");
+      return table(["", "Path", "First hop", "Last hop", "Over", ...(labelled ? ["Accounts"] : [])], paths.map((p, i) => {
+        const t = pathTimeline(p, what), id = `${letter}${i + 1}`;
+        hops.push({ heading: `${id}. ${t.title}` }, table(t.columns, t.rows.map((r) => r.cells)));
+        return [id, [p.hops[0].source, ...p.hops.map((h) => h.target)].map(host).join(" → "), p.hops[0].time, p.hops[p.hops.length - 1].time,
+                p.hops.map(over).join(" → "),
+                ...(labelled ? [p.hops.map((h) => accountNames(h.accounts).join("/") || "?").join(" → ")] : [])];
+      }));
+    };
+    const attack = (shownPaths || []).filter((pair) => pair.paths.length);
+    if (cfg.analysis) {
+      sections.push({ title: "Attack paths", parts: attack.length ? [...attack.flatMap((pair, i) => [
+        { heading: `${host(pair.from)} → ${host(pair.to)}: ${pair.truncated ? `the first ${pair.paths.length} paths` : `${pair.paths.length} path(s)`}` },
+        pathTable(pair.paths, attack.length > 1 ? `A${i + 1}.` : "A", "Attack path")]), ...made(pathsWith)]
+        : [pathsMissing ? { text: pathsMissing } : none, ...made(pathsWith)] });
+    }
+    if (shownRoutes && shownRoutes.paths.length) {
+      sections.push({ title: "Paths between two hosts", parts: [
+        { heading: `${host(shownRoutes.src)} → ${host(shownRoutes.dst)}: ` + (shownRoutes.truncated
+          ? `the first ${shownRoutes.paths.length} paths` : `${shownRoutes.paths.length} path(s)`) },
+        pathTable(shownRoutes.paths, "B", "Path"), ...made(shownRoutes.made_with)] });
+    }
+    if (shownLine) {
+      const t = lineTimeline(shownLine);
+      sections.push({ title: "Threat line", parts: [{ heading: t.title }, table(t.columns, t.rows.map((r) => r.cells)),
+        ...(shownLine.truncated ? [{ text: "Stopped at the host limit: the line is incomplete." }] : []), ...made(shownLine.made_with)] });
+    }
+
+    const shown = cy.elements().not(".mark-hidden"), hidden = cy.edges(".mark-hidden").length, drawnCut = queries.flatMap((q) => {
+      const r = answered.get(q);
+      return r && r.peers && r.distinct_peers > r.peers.length ? [`${queryRow(q)[0]}: ${queryRow(q)[3]}.`] : [];
+    });
+    const root = cy.nodes("[?root]").map((n) => n.id())[0];
+    sections.push({ title: "Map", parts: [{ image },
+      { text: `${shown.nodes().length} host(s), ${shown.edges().length} connection(s).${root ? ` IOC host ${host(root)}${iocTime ? `, ${iocTime}` : ""}.` : ""}` },
+      ...(hidden ? [{ text: `${hidden} connection(s) hidden: on no line in time to or from a marked host. ${withText(hiddenWith, excludes)}` }] : []),
+      ...drawnCut.map((text) => ({ text }))] });
+
     const caseRows = [["Source", cfg.backend === "case" ? "Evidence files (post-mortem mode)" : "Security Onion"]];
     if (c) {
       caseRows.push(["First flow", dash(c.start)], ["Last flow", dash(c.end)], ["Flows", c.flows],
                     ["Refused connections, not counted", c.refused], ["Denied connections, not counted", c.denied],
                     ["Hosts", c.hosts],
-                    ["Names in DNS answers", c.dns_names], ["DHCP holdings", c.leases], ["Flows with an account", c.logons]);
+                    ["Names in DNS answers", c.dns_names], ["DHCP holdings", c.leases], ["Flows with an account", c.logons],
+                    ["Files not read, whole or in part", c.unread.total]);
       if (c.dhcp_read_as_utc.length) {
         caseRows.push(["DHCP logs whose local times were read as UTC", c.dhcp_read_as_utc.join(", ")]);
       }
     }
     sections.push({ title: "Case", parts: [table(["", ""], caseRows)] });
-    if (evidence) {
-      sections.push({ title: "Evidence files", parts: [evidence.files.length
-        ? table(["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"],
-                evidence.files.map((f) => [f.path, f.size, f.modified, dash(f.sha256), f.state]))
-        : { text: "None: the flows were given directly." }] });
-    }
-    if (c && c.clocks.total) {
-      sections.push({ title: "Clocks", parts: [
-        table(["Source", "Clock"], c.clocks.list.map((k) => [clockName(k), dash(clockText(k, c.clocks.list))])),
-        ...(c.clocks.total > c.clocks.list.length ? [{ text: `${c.clocks.total - c.clocks.list.length} more.` }] : []),
-        { text: `Tolerance: ${c.clocks.tolerance} s.` }] });
-    }
-    if (c) {
-      sections.push({ title: "Not read", parts: c.unread.total
-        ? [table(["File", "What"], c.unread.list.map((i) => [i.file, notReadReason(i)])),
-           ...(c.unread.total > c.unread.list.length ? [{ text: `${c.unread.total - c.unread.list.length} more.` }] : [])]
-        : [none] });
-    }
-    sections.push({ title: "Map", parts: [{ image }, { text: `${cy.nodes().not(".mark-hidden").length} host(s), ` +
-                                                             `${cy.edges().not(".mark-hidden").length} connection(s).` }] });
-    sections.push({ title: "Marked hosts", parts: [exported.hosts.length
-      ? table(["Host", "In by", "Active from", "Note", "Marked", "Marked flows"],
-              exported.hosts.map((h) => [h.ip, dash(h.time), dash(h.since), h.note, h.marked, h.count]))
-      : none] });
+    sections.push({ title: "Filters and excludes", parts: [
+      { heading: "Filters" }, filters.length ? table(["Filter"], filters.map((f) => [f])) : none,
+      { heading: "Shared exclude list" }, excludes.length ? table(["Entry"], excludes.map((e) => [e])) : none] });
+
+    if (hops.length) appendix.push({ title: "Paths, hop by hop", parts: hops });
     const flowColumns = ["start", "end", "src", "sport", "dst", "dport", "proto", "protocols", "packets", "bytes",
                          "bytes_sent", "bytes_received", "community_id", "accounts", "status"];
     const flowParts = [exported.flows.length
@@ -2728,38 +2853,39 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
                   : Array.isArray(f[k]) ? f[k].join(", ") : f[k]))))
       : none];
     if (exported.truncated) flowParts.push({ text: `The first ${exported.flows.length} only.` });
-    sections.push({ title: "Marked and suspect flows", parts: flowParts });
-    const pathParts = (paths, what) => paths.flatMap((p, i) => {
-      const t = pathTimeline(p, what);
-      return [{ heading: `${i + 1}. ${t.title}` }, table(t.columns, t.rows.map((r) => r.cells))];
-    });
-    const attack = (shownPaths || []).filter((pair) => pair.paths.length);
-    sections.push({ title: "Attack paths", parts: attack.length ? attack.flatMap((pair) => [
-      { text: `${pair.from} → ${pair.to}: ` + (pair.truncated ? `the first ${pair.paths.length} paths` : `${pair.paths.length} path(s)`) },
-      ...pathParts(pair.paths, "Attack path")]) : [pathsMissing ? { text: pathsMissing } : none] });
-    if (shownRoutes && shownRoutes.paths.length) {
-      sections.push({ title: "Paths between two hosts", parts: [
-        { text: `${shownRoutes.src} → ${shownRoutes.dst}: ` + (shownRoutes.truncated
-          ? `the first ${shownRoutes.paths.length} paths` : `${shownRoutes.paths.length} path(s)`) },
-        ...pathParts(shownRoutes.paths, "Path")] });
+    appendix.push({ title: "Marked and suspect flows", parts: [...flowParts, ...made(exported.made_with)] });
+    appendix.push({ title: "Hosts on the map", parts: shown.nodes().empty() ? [none] : [table(
+      ["Host", "Names", "Outside", "First contact", ...(hasLeases() ? ["Machine"] : [])],
+      shown.nodes().sort((a, b) => a.id().localeCompare(b.id(), "en", { numeric: true })).map((n) => [
+        n.id(), dash((n.data("names") || []).map((x) => `${x.name} (${x.source})`).join(", ")), n.data("outside") ? "yes" : "no",
+        dash(n.data("anchor")), ...(hasLeases() ? [machineText(n.data("machine"))] : [])]))] });
+    const asked = queries.map(queryRow).filter((row) => row);
+    appendix.push({ title: "Queries the map was built from", parts: asked.length
+      ? [table(["Query", "Window", "Time searched", "Found"], asked.map((row) => row.map(dash)))] : [none] });
+    if (evidence) {
+      appendix.push({ title: "Evidence files", parts: [evidence.files.length
+        ? table(["File", "Bytes", "Modified (UTC)", "SHA-256", "Since the case was built"],
+                evidence.files.map((f) => [f.path, f.size, f.modified, dash(f.sha256), f.state]))
+        : { text: "None: the flows were given directly." }] });
     }
-    if (shownLine) {
-      const t = lineTimeline(shownLine);
-      sections.push({ title: "Threat line", parts: [{ heading: t.title }, table(t.columns, t.rows.map((r) => r.cells))] });
+    if (c && c.clocks.total) {
+      appendix.push({ title: "Clocks", parts: [
+        table(["Source", "Clock"], c.clocks.list.map((k) => [clockName(k), dash(clockText(k, c.clocks.list))])),
+        ...(c.clocks.total > c.clocks.list.length ? [{ text: `${c.clocks.total - c.clocks.list.length} more.` }] : []),
+        { text: `Tolerance: ${c.clocks.tolerance} s.` }] });
     }
-    sections.push({ title: "Filters and excludes", parts: [
-      { heading: "Filters" }, filters.length ? table(["Filter"], filters.map((f) => [f])) : none,
-      { heading: "Shared exclude list" }, shownExcludes.length ? table(["Entry"], shownExcludes.map((e) => [e])) : none] });
-    const toolbar = [["IOC host", $("ip").value.trim()], ["IOC time", iocTime], ["Direction", $("direction").selectedOptions[0]?.text],
-                     ["Window", $("window").value.trim()], ["Range from", $("range-from").value.trim()],
-                     ["Range to", $("range-to").value.trim()], ["Peers", $("order").selectedOptions[0]?.text],
-                     ["N", $("limit").value.trim()]];
-    const server = [["Hop limit (TB_THREAT_HOPS)", cfg.threat_hops], ["Inside networks (TB_INTERNAL_NETS)", (cfg.internal_nets || []).join(", ")],
+    if (c) {
+      appendix.push({ title: "Not read", parts: c.unread.total
+        ? [table(["File", "What"], c.unread.list.map((i) => [i.file, notReadReason(i)])),
+           ...(c.unread.total > c.unread.list.length ? [{ text: `${c.unread.total - c.unread.list.length} more.` }] : [])]
+        : [none] });
+    }
+    const server = [["Inside networks (TB_INTERNAL_NETS)", (cfg.internal_nets || []).join(", ")],
                     ["Beacon score (TB_BEACON_SCORE)", cfg.beacon_score], ["Beacon flows (TB_BEACON_MIN)", cfg.beacon_min],
                     ["Long connection, seconds (TB_LONG_CONNECTION)", cfg.long_connection],
-                    ...Object.entries((evidence && evidence.settings) || {}).map(([k, v]) => [k, v])];
-    sections.push({ title: "Settings", parts: [table(["", ""], [...toolbar, ...server].map(([k, v]) => [k, dash(v)]))] });
-    return sections;
+                    ...Object.entries((evidence && evidence.settings) || {})];
+    appendix.push({ title: "Settings", parts: [table(["", ""], server.map(([k, v]) => [k, dash(v)]))] });
+    return [...sections, ...appendix.map((s) => Object.assign(s, { appendix: true }))];
   }
 
   function reportHtml(title, generated, sections) {
@@ -2773,7 +2899,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     charset.setAttribute("charset", "utf-8");
     doc.head.prepend(charset, mk("meta", { httpEquiv: "Content-Security-Policy", content: REPORT_CSP }));
     doc.body.append(mk("h1", { textContent: title }), mk("p", { textContent: generated }));
-    for (const s of sections) {
+    for (const [i, s] of sections.entries()) {
+      if (s.appendix && !sections[i - 1].appendix) doc.body.append(mk("h1", { textContent: "Appendix", className: "appendix" }));
       doc.body.append(mk("h2", { textContent: s.title }));
       for (const part of s.parts) {
         if (part.text) doc.body.append(mk("p", { textContent: part.text }));
@@ -2802,7 +2929,8 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
 
   function reportMarkdown(title, generated, sections, imageFile) {
     const out = [`# ${md(title)}`, "", md(generated), ""];
-    for (const s of sections) {
+    for (const [i, s] of sections.entries()) {
+      if (s.appendix && !sections[i - 1].appendix) out.push("# Appendix", "");
       out.push(`## ${md(s.title)}`, "");
       for (const part of s.parts) {
         if (part.text) out.push(md(part.text), "");
@@ -2838,15 +2966,19 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
       if (pathsBusy) setStatus("Finding the attack paths for the report…");
       while (pathsBusy) await pathsBusy.catch(() => {});
       setStatus("Writing the report…");
-      const exported = await ask("/api/export", windowParams(), { edges: drawn(cy.edges()) });
+      // The flows of what is shown: with the settings that was worked out with, if the toolbar's changed since.
+      const as = new URLSearchParams(hiddenWith ? Object.entries(hiddenWith).filter(([k, v]) => v && ["window", "range_from", "range_to"].includes(k))
+        : windowParams());
+      const exported = await ask("/api/export", as, { edges: drawn(cy.edges()) });
+      const { entries: excludes } = await getJSON("/api/excludes");
+      const names = new Map(cy.nodes().map((n) => [n.id(), shortName(n)]));
+      const elsewhere = exported.hosts.filter((h) => !names.has(h.ip)).map((h) => ({ ip: h.ip, time: h.time }));     // marked, not on the map
+      if (elsewhere.length) for (const h of await machinesOf(elsewhere)) names.set(h.ip, shorten(h));
       const stem = fileStem();
-      const shown = cy.elements().not(".mark-hidden");
-      const picture = { full: true, scale: 2, maxWidth: 4000, maxHeight: 4000, bg: "#11151c" };
-      const png = shown.nonempty() ? cy.png(Object.assign({ output: "blob" }, picture)) : null;
-      const image = shown.nonempty() ? cy.png(picture) : "";
+      const { url: image, blob: png } = cy.elements().not(".mark-hidden").nonempty() ? await mapPicture() : { url: "", blob: null };
       const title = `ThreatBridge report: ${$("session-name").value.trim() || $("ip").value.trim() || "map"}`;
       const generated = `Generated ${new Date().toISOString()} by ThreatBridge ${cfg.version || "?"}.`;
-      const sections = reportSections(evidence, exported, image);
+      const sections = reportSections({ evidence, exported, excludes, names, image });
       const imageFile = `threatbridge-${stem}-map.png`;
       saveFile(new Blob([reportHtml(title, generated, sections)], { type: "text/html" }), `threatbridge-${stem}-report.html`);
       saveFile(new Blob([reportMarkdown(title, generated, sections, imageFile)], { type: "text/markdown" }),
