@@ -24,8 +24,7 @@ class ExcludeStore:
         return list(dict.fromkeys(e for e in map(self._canonical, entries) if e))
 
     def list(self):
-        with self.store.locked() as entries:
-            return self._valid(entries)
+        return self._valid(self.store.read_all()["entries"])
 
     def add(self, value):
         entry = parse_exclude(value)

@@ -144,8 +144,7 @@ class CompromisedStore:
     def list(self):
         """{"hosts": every marked host (marked_hosts), "marked": the hosts marked themselves,
         "flows": the marked flows, "version": a tag that changes when any of them does}."""
-        with self.store.locked_all() as lists:
-            return self._view(lists)
+        return self._view(self.store.read_all())
 
     def _put(self, kind, entry, same, keep=()):
         """Add `entry` to the list `kind` ("hosts" or "flows"), in place of the one it is the

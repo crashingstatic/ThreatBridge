@@ -19,6 +19,9 @@ compromised.json.lock
 sessions/
 *.db
 *.db.lock
+*.db.new
+*.db.work/
+threatbridge-demo.work/
 
 # mutmut working copy
 mutants/

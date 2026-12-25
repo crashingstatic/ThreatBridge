@@ -19,9 +19,7 @@ COPY gunicorn.conf.py .
 COPY threatbridge ./threatbridge
 
 ENV PATH=/app/.venv/bin:$PATH \
-    TB_EXCLUDE_FILE=/data/exclude.json \
-    TB_COMPROMISED_FILE=/data/compromised.json \
-    TB_SESSIONS_DIR=/data/sessions \
+    TB_WORK_DIR=/data \
     TB_PORT=5443 \
     PYTHONUNBUFFERED=1
 USER threatbridge

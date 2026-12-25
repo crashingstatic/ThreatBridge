@@ -78,12 +78,14 @@ class Config:
     # Bottom-N (rarest peers) scans every distinct peer exactly, up to this many.
     rare_scan_cap: int = 10000
 
-    # Shared exclude list (IPs, CIDRs, domain names), editable in the UI.
-    exclude_file: str = "exclude.json"
-    # Hosts marked as compromised, editable in the UI.
-    compromised_file: str = "compromised.json"
-    # Saved maps, one JSON file each, shared by all analysts.
-    sessions_dir: str = "sessions"
+    # What the analysts keep (kept.py, D54): with case files, beside the case's database; if that is
+    # temporary, and in Security Onion mode, in this folder.
+    work_dir: str = "."
+    # Files to use instead, whatever the case: the exclude list (IPs, CIDRs, domain names), the hosts
+    # and flows marked as compromised, and the folder of saved maps.
+    exclude_file: str = None
+    compromised_file: str = None
+    sessions_dir: str = None
     # Domain names on the exclude list are also looked up live (system resolver), cached for
     # dns_ttl seconds. Answers seen in the capture are always used.
     live_dns: bool = True

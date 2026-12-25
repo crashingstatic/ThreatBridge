@@ -7,6 +7,9 @@ node_modules
 __pycache__
 *.db
 *.db.lock
+*.db.new
+*.db.work
+threatbridge-demo.work
 exclude.json*
 compromised.json*
 sessions

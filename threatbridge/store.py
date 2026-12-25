@@ -267,6 +267,15 @@ class FlowStore:
             return False
         return version == (VERSION,) and sorted(built) == sorted(map(tuple, evidence))
 
+    def made_from(self):
+        """The evidence manifest of the case in the file, whichever version made it; [] if it holds none."""
+        if not os.path.exists(self.path):
+            return []
+        try:
+            return self.evidence()
+        except sqlite3.DatabaseError:
+            return []
+
     # ---- reading ----------------------------------------------------------------------
 
     def pairs(self, where=None):

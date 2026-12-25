@@ -75,7 +75,7 @@ Deterministic fake data.
 ```bash
 export W=$(mktemp -d)
 TB_BACKEND=demo TB_SOC_URL=https://so.example \
-TB_EXCLUDE_FILE=$W/exclude.json TB_COMPROMISED_FILE=$W/compromised.json TB_SESSIONS_DIR=$W/sessions \
+TB_WORK_DIR=$W \
 python -m threatbridge --port 5055
 # open the address it prints (http://127.0.0.1:5055/?token=...) once; the browser stays logged in until the server restarts
 ```
@@ -86,7 +86,7 @@ python -m threatbridge --port 5055
 export W=$(mktemp -d)
 python tests/make_case.py $W/case
 TB_LIVE_DNS=false TB_MAX_PATHS=11 \
-TB_EXCLUDE_FILE=$W/exclude.json TB_COMPROMISED_FILE=$W/compromised.json TB_SESSIONS_DIR=$W/sessions \
+TB_WORK_DIR=$W \
 python -m threatbridge --case $W/case --port 5056
 # open the address it prints (http://127.0.0.1:5056/?token=...) once; the browser stays logged in until the server restarts
 ```
@@ -133,7 +133,7 @@ if __name__ == "__main__":
     cfg.backend = "case"
     create_app(cfg, CaseBackend(cfg, flows=busy_week())).run(port=5065)
 EOF
-TB_LIVE_DNS=false TB_EXCLUDE_FILE=$W/exclude.json TB_COMPROMISED_FILE=$W/compromised.json TB_SESSIONS_DIR=$W/sessions \
+TB_LIVE_DNS=false TB_WORK_DIR=$W \
 python $W/busy.py
 # browse to http://127.0.0.1:5065/ (about 15 s to build; Chrome refuses port 5060)
 ```
@@ -182,7 +182,7 @@ sudo tcpdump -i <interface> -s 0 -w $W/real.pcap          # Ctrl+C after 10-15 m
 sudo chown $USER $W/real.pcap
 docker run --rm -v $W:/w -w /w zeek/zeek zeek -C -r real.pcap     # writes conn.log, dns.log, ... into $W
 zc() { docker run --rm -i -v $W:/w -w /w zeek/zeek zeek-cut "$@"; }   # zeek-cut, e.g. zc ts < $W/conn.log
-TB_LIVE_DNS=false TB_EXCLUDE_FILE=$W/exclude.json TB_COMPROMISED_FILE=$W/compromised.json TB_SESSIONS_DIR=$W/sessions \
+TB_LIVE_DNS=false TB_WORK_DIR=$W \
 python -m threatbridge --case $W/real.pcap --port 5056
 # open the address it prints (http://127.0.0.1:5056/?token=...) once; the browser stays logged in until the server restarts
 ```
@@ -209,8 +209,7 @@ copy `C:\Windows\System32\dhcp\DhcpSrvLog-*.log`; put the files in `$W/case`. No
 zone (`tzutil /g`) as an IANA name, e.g. `Europe/Berlin` for *W. Europe Standard Time*.
 
 ```bash
-TB_DHCP_TIMEZONE=<DC01's zone> TB_LIVE_DNS=false TB_EXCLUDE_FILE=$W/exclude.json \
-TB_COMPROMISED_FILE=$W/compromised.json TB_SESSIONS_DIR=$W/sessions \
+TB_DHCP_TIMEZONE=<DC01's zone> TB_LIVE_DNS=false TB_WORK_DIR=$W \
 python -m threatbridge --case $W/case --port 5058
 ```
 
@@ -340,7 +339,7 @@ the analysts use.
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
-| 1 | Make the window about 40 columns wide. Run `TB_LIVE_DNS=false TB_EXCLUDE_FILE=$W/exclude.json TB_COMPROMISED_FILE=$W/compromised.json TB_SESSIONS_DIR=$W/sessions python -m threatbridge --case $W/bulk.pcap --port 5059`. While `Reading 1 evidence file(s)` runs, widen and narrow the window a few times. | At any steady width the updating line fits on one row, cut short with `…`, and leaves no trail of partial lines as it updates. Each narrowing may leave behind one row of the line that was on screen (a terminal that reflows wraps it); after that the line again stays on one row. Each stage (`Reading 1 evidence file(s)`, `Saving the flows`, `Indexing the flows`, `Building the graph`) ends with a complete `…: done in N s` line, which may wrap. | Progress in narrow and resized terminals. | |
+| 1 | Make the window about 40 columns wide. Run `TB_LIVE_DNS=false TB_WORK_DIR=$W python -m threatbridge --case $W/bulk.pcap --port 5059`. While `Reading 1 evidence file(s)` runs, widen and narrow the window a few times. | At any steady width the updating line fits on one row, cut short with `…`, and leaves no trail of partial lines as it updates. Each narrowing may leave behind one row of the line that was on screen (a terminal that reflows wraps it); after that the line again stays on one row. Each stage (`Reading 1 evidence file(s)`, `Saving the flows`, `Indexing the flows`, `Building the graph`) ends with a complete `…: done in N s` line, which may wrap. | Progress in narrow and resized terminals. | |
 
 ### REAL-01 · A real capture is read as Zeek reads it: connections, orientation, packets, bytes, DNS answers, protocols (ING-1, ING-4, GRA-S3, D7, FIL-2, D14)
 
@@ -390,7 +389,7 @@ capture's.
 
 **Environment:** ENV-REAL. **Starting state:** REAL-01 done (Zeek has written `conn.log` and
 `dns.log` into `$W`). The logs served on another port, and `http://127.0.0.1:5058/` open:
-`mkdir $W/zeek && cp $W/conn.log $W/dns.log $W/zeek/ && TB_LIVE_DNS=false TB_EXCLUDE_FILE=$W/ex3.json TB_COMPROMISED_FILE=$W/c3.json TB_SESSIONS_DIR=$W/s3 python -m threatbridge --case $W/zeek --port 5058`
+`mkdir $W/zeek && cp $W/conn.log $W/dns.log $W/zeek/ && TB_LIVE_DNS=false TB_WORK_DIR=$W python -m threatbridge --case $W/zeek --port 5058`
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
@@ -418,7 +417,7 @@ lengths.
 
 **Environment:** ENV-REAL. **Starting state:** REAL-01 done, and its pair listing at hand. The
 NetFlow served on another port, and `http://127.0.0.1:5057/` open:
-`TB_LIVE_DNS=false TB_EXCLUDE_FILE=$W/ex2.json TB_COMPROMISED_FILE=$W/c2.json TB_SESSIONS_DIR=$W/s2 python -m threatbridge --case $W/nf --port 5057`
+`TB_LIVE_DNS=false TB_WORK_DIR=$W python -m threatbridge --case $W/nf --port 5057`
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
@@ -628,6 +627,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | INT-17 Why nothing was found | As D48 | |
 | INT-18 A short side panel | As D49 | |
 | INT-19 The map stays still for others' changes | As D51 | |
+| SHR-1 Each case's own marks, excludes and saved maps (D54) | `test_kept.py` (two cases from one folder, with and without a database; evidence added; a folder moved; a database used for another case; old files; a start among the evidence; the settings) | SO-07 (kept across a redeploy) |
 | INT-S2 Save and restore sessions | `test_sessions.py`; `ui_actions.mjs` (shared and as a file; an opened map's own marks), `ui_marks.mjs` (filters, marks and queries saved; version 1 maps; Share), `ui_smoke.mjs` (the URL) | XB-01 (dialogs and files in other browsers), SO-07 (kept across a redeploy) |
 | INT-S3 Export (JSON maps, CSV) | `test_marks.py` (`/api/export`, its limit); `ui_marks.mjs` (two CSV files, quoting, no formulas); `ui_actions.mjs` (map files) | XB-01 step 7b |
 | FIL-1 IP exclude list | `test_api.py`, `test_query.py`; `ui_smoke.mjs`, `ui_actions.mjs` | SO-02 |

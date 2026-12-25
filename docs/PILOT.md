@@ -30,13 +30,12 @@ each by its content and skips anything else.
 
 ```bash
 TB_CASE_DB=/path/to/work/case.db TB_DHCP_TIMEZONE=<the DHCP server's zone> \
-TB_EXCLUDE_FILE=/path/to/work/exclude.json TB_COMPROMISED_FILE=/path/to/work/compromised.json \
-TB_SESSIONS_DIR=/path/to/work/maps \
 uv run python -m threatbridge --case /path/to/evidence
 ```
 
 Open the address it prints. Building the case shows its progress; with `TB_CASE_DB` set, a
-second start on the same evidence opens at once. Keep the work directory outside the evidence
+second start on the same evidence opens at once. Your marks, excludes and saved maps are kept
+beside it, in `case.db.work`. Keep the work directory outside the evidence
 directory, and on the analyst's machine.
 
 ## 3. Work the case again

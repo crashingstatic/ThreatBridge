@@ -15,6 +15,11 @@ class JsonStore:
         self.path = path
         self.keys = keys          # the top-level lists in the file, e.g. {"entries": [...]}
 
+    def read_all(self):
+        """{key: list} for every list the file holds, for reading: it takes no lock, as the file is
+        replaced in one step, and writes nothing."""
+        return self._load()
+
     @contextlib.contextmanager
     def locked(self):
         """Yield the (first) list; if the block changes it in place, it is written back."""
@@ -27,6 +32,7 @@ class JsonStore:
         back together."""
         # flock on a file opened for each call: it excludes gunicorn's other worker processes
         # and this process's other threads alike.
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         with open(self.path + ".lock", "a") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:

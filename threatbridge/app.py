@@ -12,7 +12,7 @@ from flask import Flask, Response, g, jsonify, request, send_from_directory
 
 from . import __version__
 from . import compromised as compromised_mod
-from . import filters, protocols, sessions as sessions_mod, work
+from . import filters, kept, protocols, sessions as sessions_mod, work
 from .backends import ES_MAX_RESULTS, MAX_CLOCKS, MAX_UNREAD, BackendError, CaseBackend, Networks, Scope, Stopped, make_backend
 from .communityid import community_id
 from .compromised import CompromisedStore, parse_marks, reached
@@ -80,9 +80,11 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
     # login token instead (D23).
     cfg = cfg or Config.from_env()
     backend = backend or make_backend(cfg)
-    excludes = excludes or ExcludeStore(cfg.exclude_file)
-    compromised = compromised or CompromisedStore(cfg.compromised_file)
-    sessions = sessions or SessionStore(cfg.sessions_dir)
+    if not (excludes and compromised and sessions):
+        places = kept.places(cfg, lambda: backend.evidence_tag())
+        excludes = excludes or ExcludeStore(places.exclude_file)
+        compromised = compromised or CompromisedStore(places.compromised_file)
+        sessions = sessions or SessionStore(places.sessions_dir)
     resolver = resolver or DomainResolver(getattr(backend, "dns", None), live=cfg.live_dns,
                                           ttl=cfg.dns_ttl, timeout=cfg.dns_timeout,
                                           answers=getattr(backend, "dns_answers", None))
@@ -705,7 +707,8 @@ def main():
                    help="post-mortem mode: evidence files or directories (pcap, pcapng, nfcapd, Zeek, DHCP and Windows event logs)")
     p.add_argument("--db", metavar="FILE",
                    help="keep the case's flows in this SQLite file and reuse it next time "
-                        "while the evidence is unchanged (default: temporary)")
+                        "while the evidence is unchanged (default: temporary); marks, excludes and "
+                        "saved maps are kept beside it, in FILE.work")
     p.add_argument("--yes", action="store_true",
                    help="build the case without asking, even when it will take more than 5 minutes")
     p.add_argument("--skip-unreadable", action="store_true",

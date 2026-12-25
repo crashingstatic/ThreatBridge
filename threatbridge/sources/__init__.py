@@ -67,10 +67,10 @@ def _looked_at(path):
     return kind, head, problem
 
 
-def _files(paths, unread):
+def _files(paths, unread, own=()):
     """(path, named itself) for each file, walking folders, and folders linked to, each once
-    (hidden files and folders left out)."""
-    walked = set()
+    (hidden files and folders left out, and the paths in `own`, which aren't evidence)."""
+    walked, own = set(), {os.path.realpath(p) for p in own}
 
     def failed(error):
         unread.failed(error.filename, error)
@@ -86,9 +86,9 @@ def _files(paths, unread):
                 inside.clear()
                 continue
             walked.add(real)
-            inside[:] = sorted(d for d in inside if not d.startswith("."))
+            inside[:] = sorted(d for d in inside if not d.startswith(".") and os.path.join(real, d) not in own)
             for name in sorted(names):
-                if not name.startswith("."):
+                if not name.startswith(".") and os.path.join(real, name) not in own:
                     yield os.path.join(folder, name), False
 
 
@@ -99,14 +99,14 @@ def _not_a_file(path):
     return "a pipe, socket or device, not a file" if os.path.exists(path) else "a link to nothing"
 
 
-def find(paths, unread=None):
+def find(paths, unread=None, own=()):
     """{kind: [path, ...]} for each of KINDS: the evidence files under `paths`, each once however
     many times it is named (directly, through its folder, or through a link), or copied.
     What can't be read goes in `unread` (unread.py); without it, that is an error (SourceError)
-    where the analyst would have been asked."""
+    where the analyst would have been asked. `own` are paths in the folders that aren't evidence."""
     unread = Unread(strict=True) if unread is None else unread
     found, seen, heads = {kind: [] for kind in KINDS}, set(), {}
-    for path, explicit in _files(paths, unread):
+    for path, explicit in _files(paths, unread, own):
         real = os.path.realpath(path)
         if real in seen:
             continue

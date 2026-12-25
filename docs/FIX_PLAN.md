@@ -395,9 +395,13 @@ third order beside most and rarest.
 
 ## Batch 5. Shared work and the server
 
-**48. One client's data carries over to the next (high, medium).** `config.py:79`. Client B's case, started from the same
+**48. One client's data carries over to the next (high, medium) — done, 2026-12-25.** `config.py:79`. Client B's case, started from the same
 folder, gets client A's excludes, marks and saved maps.
 - *Fix:* answer 8. Old files in the start folder are named at start-up and not loaded.
+- *Done (D54, SHR-1):* also closed: the same database file used for another client's evidence would have carried
+  the work over, so that is refused; without `--db` the work goes with the evidence itself instead of being lost;
+  and a server started inside the evidence folder wrote its lists there, so it now refuses.
+- *Found on the way:* with `--db` inside the evidence folder, the case asked about its own lock file as damaged evidence.
 
 **49. An unreadable request wipes every mark (high, small).** `app.py:108`, `:476`. `PUT /api/compromised` with an empty, cut
 or non-JSON body deletes all marks and answers 200.

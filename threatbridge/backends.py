@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from .communityid import community_id
-from . import analysis, filters, hashing, protocols, sources
+from . import analysis, filters, hashing, kept, protocols, sources
 from .compromised import flow_key, marked_hosts, reached
 from .graph import build_graph, count_open, first_open, last_open
 from .model import STATES, Stopped
@@ -667,9 +667,15 @@ class CaseBackend:
         tolerance = parse_window(self.cfg.logon_tolerance).total_seconds()
         return lambda *flows: logons.match(claims, names, *flows, tolerance)
 
+    def _files(self, evidence):
+        """(path, size) of the evidence files in a manifest, without the settings and the hosts file."""
+        names = self.cfg.hosts_file and os.path.abspath(self.cfg.hosts_file)
+        return [(p, size) for p, size, _ in evidence if not p.startswith(hashing.SETTING) and p != names]
+
     def _load(self, paths, workers):
+        kept.check_place(self.cfg)
         unread = sources.Unread()
-        found = sources.find(paths, unread)
+        found = sources.find(paths, unread, kept.own_files(self.cfg))
         files = sources.manifest(found)
         evidence = list(files)
         if self.cfg.hosts_file:                    # a changed hosts file rebuilds the case too
@@ -696,6 +702,8 @@ class CaseBackend:
             log.info("reusing %s: the evidence files are unchanged", self.store.path)
             self.dns = self.store.dns()
         else:
+            if self.cfg.case_db:
+                kept.check_case(self.cfg, self._files(self.store.made_from()), self._files(evidence))
             self._ask(unread.to_ask())
             looked = len(unread.items)
             self.dns, observations, claims, found_clocks = {}, [], [], []
@@ -784,9 +792,7 @@ class CaseBackend:
     def evidence_tag(self):
         """Another for any other file, but the same wherever the files are: a map is of the case still when
         it is opened on another machine."""
-        names = self.cfg.hosts_file and os.path.abspath(self.cfg.hosts_file)
-        files = sorted((os.path.basename(p), size) for p, size, _ in self.store.evidence()
-                       if not p.startswith(hashing.SETTING) and p != names)
+        files = sorted((os.path.basename(p), size) for p, size in self._files(self.store.evidence()))
         return _tag(files or [self.flow_count, *map(fmt_time, self.span or ())])
 
     def summary(self):
