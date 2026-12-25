@@ -32,7 +32,7 @@ that list:
 - One commit (or a few) per item, pushed to `claude/hopeful-brahmagupta-53h6a6`. CI must be
   green before the next item starts.
 - Before every push: the unit tests, pyflakes, bandit, the browser suites, and the OpenAPI
-  document regenerated after any API change (see `docs/REVIEW_HANDOFF.md`, "How to work in this
+  document regenerated after any API change (see `docs/FIX_PLAN.md`, "How to work in this
   repository").
 - The status table at the end is kept up to date.
 
