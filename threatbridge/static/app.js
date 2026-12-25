@@ -960,9 +960,10 @@
   function peersText(r, both) {
     if (r.start > r.end) return "the window is outside the time range";
     if (!r.peers.length) return nobodyText(r, `, ${r.start} → ${r.end}`, both);
-    return `${r.order === "top" ? "top" : "rarest"} ${r.peers.length}` +
+    return `${r.order === "bottom" ? "rarest" : "top"} ${r.peers.length}${r.order === "bytes" ? " by volume" : ""}` +
       (r.distinct_peers != null ? ` of ${r.distinct_peers} distinct peer(s)` : "") + `, ${r.start} → ${r.end}` +
-      (r.truncated ? " — WARNING: scan hit the peer cap; rarest list may be incomplete" : "");
+      (r.unknown_bytes ? `, volume not known of ${r.unknown_bytes}` : "") +
+      (r.truncated ? " — WARNING: scan hit the peer cap; the list may be incomplete" : "");
   }
 
   // Why a search for a host's peers found nobody (D48). `when`: the time searched, as text.
@@ -2995,7 +2996,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     switch (q.op) {
       case "root": case "expand": {
         const found = r.peers && (r.distinct_peers == null ? `${r.peers.length} peer(s)` : `${r.peers.length} of ${r.distinct_peers} peer(s)`);
-        const order = `${q.order === "bottom" ? "rarest" : "most connections"} first`;
+        const order = `${{ bottom: "rarest", bytes: "most bytes" }[q.order] || "most connections"} first`;
         return [`${q.ip}: ${q.direction === "in" ? "inbound" : "outbound"}, ${(q.time || defaultTime(q.direction)) === "before" ? "past" : "future"}`,
                 q.window, span(r.start, r.end),
                 found && (r.peers.length ? `${found}, ${order}` : r.nothing && !r.nothing.seen ? "not in the evidence" : nobodyText(r, ""))];
@@ -3567,7 +3568,7 @@ code { font-size: 12px; } img { max-width: 100%; border: 1px solid #bbb; }
     for (const [param, id] of Object.entries(fields)) if (q.get(param)) $(id).value = q.get(param);
     if (["both", "in", "out"].includes(q.get("dir"))) $("direction").value = q.get("dir");
     showBlankTime();
-    if (["top", "bottom"].includes(q.get("order"))) $("order").value = q.get("order");
+    if (["top", "bottom", "bytes"].includes(q.get("order"))) $("order").value = q.get("order");
     // Looking back both ways from the end of what there was: no time was typed, so none is shown.
     const back = q.get("dir") === "both" && q.get("time") === "before" && q.get("ts");
     if (back) $("ts").value = "";

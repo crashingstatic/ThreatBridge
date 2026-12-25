@@ -574,6 +574,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | D49 The side panel | `ui_case.mjs` (what is open at first, what is remembered and what isn't, counts, a part asked for comes into view, details first and gone with their map, no hints, the legend), `ui_actions.mjs` (three paths, then all; the flow list keeps its place) | |
 | D50 Which evidence a map is from | `test_case.py` (the tag: files moved, added, other settings; no files; Security Onion); `ui_actions.mjs` (a reload over other evidence, the button, the map document, the report) | |
 | D51 Whose change moves the map | `ui_marks.mjs` (another analyst's marks, seen zoomed in, with the whole map in view, with what is hidden found last, with longer names, and after a failed search; the note and its button; the analyst's own marks; a removed host on an attack path) | |
+| D52 Peers by volume | `test_case.py` (few connections with many bytes, unknown bytes, filters, both ways), `test_backends.py` (Elasticsearch: every peer's bytes over several pages, the cap, no byte fields; the demo), `ui_smoke.mjs` (the map and its status), `ui_actions.mjs` (saved maps, the report), `test_perf.py` | |
 | ING-4 Addresses, ports, times, protocol | `test_sources.py`, `test_case.py`, `test_backends.py` (Elasticsearch fields, configurable); flow lines in `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 (field names on a live install) |
 | ING-5 FTP data connections, as Zeek names them | `test_sources.py` (control messages; active, passive and EPSV transfers; a non-FTP greeting, the wrong side, too late, used once; read in worker processes) | REAL-01 step 5, REAL-02 step 4 (a real FTP session against Zeek) |
 | ING-6 pcapng | `test_pcapng.py` (files written byte by byte; files written by Wireshark's `editcap` and `mergecap`) | |
@@ -589,6 +590,7 @@ generated case) and `ui_mtls.mjs` (the container). *Manual* names the tests abov
 | GRA-4 Interactive, clickable | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` (clicks, menus, details) | VIS-01, XB-01 (other browsers) |
 | GRA-5 Readable maps | `ui_case.mjs` (the IOC host's shape and border; labels never hidden, a label's height shrinking with the zoom; timestamps on one line), `test_colours.py` (contrast; colours told apart by colour-blind analysts) | VIS-01 (how it looks) |
 | GRA-6 Names, outside addresses, volume | `test_names.py`; `ui_list.mjs` (labels drawn whole, an outside name's end, widths) | VIS-01 |
+| GRA-7 Which peers are shown | As D52, and *Bottom N exact* below | |
 | GRA-S2 Time-range filtering | `test_case.py`, `test_api.py`; `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | |
 | GRA-S3 Connection metadata | `test_sources.py`, `test_backends.py`; `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 |
 | Bottom N exact (README, *Peer selection*) | `test_backends.py` (the paged scan, the cap), `test_case.py`; `ui_smoke.mjs` (rarest and the cap warning in the status) | SO-02 steps 6, 7 |

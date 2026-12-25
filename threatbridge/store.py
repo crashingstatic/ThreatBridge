@@ -60,6 +60,10 @@ _DETAILS = ("SELECT f.{peer}, min(f.start_ts), max(f.start_ts), {volume}, f.dpor
             "AND ({where}) "
             "GROUP BY f.{peer}, f.dport, f.proto, f.service")
 
+# Only their bytes.
+_VOLUMES = ("SELECT f.{peer}, {volume} FROM flow AS f WHERE f.{host} = ? AND f.{peer} IN (SELECT value FROM json_each(?)) "
+            "AND f.start_ts <= ? AND f.end_ts >= ? AND ({where}) GROUP BY f.{peer}")
+
 # Count, first/last start, last end, bytes, destination ports and protocols of the flows src -> dst that
 # were open at some time in a JSON array of [end of the one before, lo, hi] intervals (_intervals).
 # A flow counts in the first interval it was open in: it had started by the end of that one, not
@@ -376,6 +380,14 @@ class FlowStore:
                        sum(r[2] or 0 for r in found) if any(r[2] is not None for r in found) else None,
                        *_ports_and_protocols(r[3:] for r in found))
                 for peer, found in rows.items() if found}
+
+    def volumes(self, host, direction, peers, lo, hi, where=None):
+        """{peer: bytes (None: not known)} for flows into ("in") or out of ("out") `host` from/to the given peers,
+        open in [lo, hi]."""
+        sql, params = _where(where)
+        host_col, peer_col = ("dst", "src") if direction == "in" else ("src", "dst")
+        query = _VOLUMES.format(host=host_col, peer=peer_col, volume=_VOLUME, where=sql)
+        return dict(self._db().execute(query, (host, json.dumps(list(peers)), hi, lo, *params)))
 
     def edge(self, src, dst, intervals, where=None):
         """(count, first start, last start, last end, bytes (None: not known), {dport: count} of

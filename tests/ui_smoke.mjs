@@ -246,6 +246,27 @@ try {
   assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams), {
     ip: IOC, ts: "2024-05-01T12:00:00.000Z", dir: "in", window: "48h", order: "top",
     range_to: "2024-05-01T11:00:00Z"});
+  // By volume (D52), with the peers whose bytes the evidence doesn't give.
+  const volumes = () => page.evaluate(() => window.threatbridge.cy.edges().map((e) => e.data("bytes")).sort((a, b) => b - a));
+  await page.fill("#limit", "50");
+  await clickMap(page);
+  await waitStatus(/^10\.0\.0\.5: showing top 5 of 5 distinct peer/);
+  const every = await volumes();
+  await page.goto(`${BASE}/?ip=${IOC}&ts=${IOC_TIME}&dir=in&window=48h&order=bytes&range_to=2024-05-01T11:00:00Z`);
+  await waitStatus(/by volume/);
+  assert.equal(await page.inputValue("#order"), "bytes");
+  await page.fill("#limit", "3");
+  await clickMap(page);
+  await waitStatus(/^10\.0\.0\.5: showing top 3 by volume of 5 distinct peer\(s\), 2024-04-29T12:00:00\.000Z → 2024-05-01T11:00:00\.000Z$/);
+  assert.deepEqual(await volumes(), every.slice(0, 3));
+  await page.route("**/api/neighbors?*", async (route) => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, json: Object.assign(await r.json(), { unknown_bytes: 2 }) });
+  });
+  await clickMap(page);
+  await waitStatus(/2024-05-01T11:00:00\.000Z, volume not known of 2$/);
+  await page.unroute("**/api/neighbors?*");
+  await page.selectOption("#order", "top");
   await page.fill("#limit", "50");
   await page.fill("#window", "24h");
   await page.fill("#range-to", "");
@@ -259,7 +280,7 @@ try {
   await clickMap(page);
   await waitStatus(/WARNING/);
   assert.equal(await status(), "10.0.0.5: showing top 5, 2024-04-30T12:00:00.000Z → 2024-05-01T12:00:00.000Z" +
-                               " — WARNING: scan hit the peer cap; rarest list may be incomplete");
+                               " — WARNING: scan hit the peer cap; the list may be incomplete");
   assert.ok(await statusIs("warn"));
   await page.unroute("**/api/neighbors?*");
   await page.route("**/api/neighbors?*", (route) => route.fulfill(

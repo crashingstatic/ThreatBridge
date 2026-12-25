@@ -44,7 +44,7 @@ Time = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3
 Backend = Literal["elastic", "case", "demo"]
 Direction = Literal["in", "out"]
 TimeSide = Literal["before", "after"]
-Order = Literal["top", "bottom"]
+Order = Literal["top", "bottom", "bytes"]
 Protocols = Annotated[list[str], Field(description=(
     "every protocol the flows carry, sorted: named as Zeek names its services (`dns`, `http`, `smb`, `ssl` "
     "for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; "
@@ -344,7 +344,7 @@ class Neighbors(Shape):
         "peers": [{"peer": "10.0.0.5", "count": 1, "first_seen": "2024-05-01T12:10:00.000Z",
                    "last_seen": "2024-05-01T12:10:00.000Z", "open_from": "2024-05-01T12:10:00.000Z",
                    "open_to": "2024-05-01T12:10:00.001Z", "bytes": 120, "ports": [445], "protocols": ["smb"]}],
-        "distinct_peers": 2, "truncated": False, "nothing": None})
+        "distinct_peers": 2, "truncated": False, "unknown_bytes": None, "nothing": None})
     ip: str
     direction: Direction
     time: TimeSide = Field(description="whether the window is before or after the anchor")
@@ -355,7 +355,9 @@ class Neighbors(Shape):
     peers: list[Peer]
     distinct_peers: Optional[int] = Field(description="null: Elasticsearch's estimate is unavailable")
     truncated: bool = Field(description=(
-        "the rarest scan stopped at rare_scan_cap distinct peers, so the bottom list may be incomplete"))
+        "the scan of every peer stopped at rare_scan_cap of them, so the bottom or bytes list may be incomplete"))
+    unknown_bytes: Optional[int] = Field(description=(
+        "with order bytes, how many of the distinct peers have no byte counts in the evidence: they come last; else null"))
     nothing: Optional[Nothing] = Field(description=(
         "why there are no peers; null when there are, when nothing was searched (start after end), or when "
         "Elasticsearch didn't answer this"))
@@ -1021,7 +1023,8 @@ class NeighborsQuery(BaseModel):
                                            "ends then, the window after runs on from it")
     window: Window = None
     limit: int = Field(None, description="peers to return, 1 to max_limit (larger values are capped); default default_limit")
-    order: Order = Field(None, description="top (most connections, the default) or bottom (rarest)")
+    order: Order = Field(None, description=(
+        "top (most connections, the default), bottom (rarest) or bytes (most bytes, both ways)"))
     range_from: RangeFrom = None
     range_to: RangeTo = None
     filter: Filter = None

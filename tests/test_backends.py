@@ -182,6 +182,41 @@ def test_rarest_truncates_at_cap():
     assert res["truncated"] is True and res["distinct_peers"] == 1500
 
 
+def test_elastic_by_volume_sums_every_peer():
+    """D52: Elasticsearch's own ranking by a sum is a guess when the index has several shards, so every peer is asked for."""
+    page = lambda rows, after=None: {"aggregations": {"scan": {"buckets": [                                    # noqa: E731
+        {"key": {"peer": p}, "doc_count": n, "bytes0": {"value": a}, "bytes1": {"value": b}} for p, n, a, b in rows],
+        **({"after_key": {"peer": after}} if after else {})}}}
+    detail = lambda p, n, a, b: {"key": p, "doc_count": n, "bytes0": {"value": a}, "bytes1": {"value": b}}    # noqa: E731
+    be = ElasticBackend(Config())
+    be.session = SequenceES([page([("10.0.0.7", 900, 10.0, 20.0), ("10.0.0.8", 1, 4e9, 7e8)], "10.0.0.8"),
+                             page([("10.0.0.9", 5, 0.0, 0.0), ("10.0.0.5", 2, 0.0, 40.0)], "10.0.0.5"), page([]),
+                             {"aggregations": {"peers": {"buckets": [detail("10.0.0.5", 2, 0.0, 40.0), detail("10.0.0.8", 1, 4e9, 7e8)]}}}])
+    r = be.neighbors("10.9.9.9", "in", T0, T1, 2, "bytes", ["10.200.0.0/16"])
+    assert [(p["peer"], p["bytes"]) for p in r["peers"]] == [("10.0.0.8", 4_700_000_000), ("10.0.0.5", 40)]
+    assert (r["distinct_peers"], r["truncated"], r["unknown_bytes"]) == (4, False, 1)
+    first, second, _, details = (c["json"] for c in be.session.calls)
+    sums = {"bytes0": {"sum": {"field": "client.ip_bytes"}}, "bytes1": {"sum": {"field": "server.ip_bytes"}}}
+    plain = q.es_scan_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.200.0.0/16"], 1000)
+    assert first["aggs"]["scan"].pop("aggs") == sums and first == plain
+    assert second["aggs"]["scan"]["composite"]["after"] == {"peer": "10.0.0.8"}
+    assert details == q.es_details_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.0.0.8", "10.0.0.5"], ["10.200.0.0/16"])
+    # At the cap it says so; without byte fields every peer's bytes are unknown, and the most connections come first.
+    be = ElasticBackend(Config(rare_scan_cap=2, f_bytes=[]))
+    be.session = SequenceES([page([("10.0.0.7", 3, None, None), ("10.0.0.8", 9, None, None)], "10.0.0.8"),
+                             {"aggregations": {"peers": {"buckets": [detail("10.0.0.7", 3, None, None), detail("10.0.0.8", 9, None, None)]}}}])
+    r = be.neighbors("10.9.9.9", "in", T0, T1, 2, "bytes", [])
+    assert ([p["peer"] for p in r["peers"]], r["truncated"], r["unknown_bytes"]) == (["10.0.0.8", "10.0.0.7"], True, 2)
+
+
+def test_the_demo_by_volume():
+    be = DemoBackend(Config(backend="demo"))
+    r = be.neighbors("10.0.0.5", "in", T0, T1, 50, "bytes", [])
+    volumes = [p["bytes"] for p in r["peers"]]
+    assert len(volumes) > 2 and volumes == sorted(volumes, reverse=True) and r["unknown_bytes"] == 0
+    assert volumes != [p["bytes"] for p in be.neighbors("10.0.0.5", "in", T0, T1, 50, "top", [])["peers"]]
+
+
 def test_rarest_asks_about_the_right_host_and_direction():
     be = _elastic({"10.0.0.7": 3, "10.0.0.8": 1})
     be.neighbors("10.9.9.9", "in", T0, T1, 1, "bottom", ["10.200.0.0/16"])
@@ -191,7 +226,7 @@ def test_rarest_asks_about_the_right_host_and_direction():
     assert details == q.es_details_body(be.cfg, "10.9.9.9", "in", T0, T1, ["10.0.0.8"], ["10.200.0.0/16"])
 
 
-@pytest.mark.parametrize("order", ["top", "bottom"])
+@pytest.mark.parametrize("order", ["top", "bottom", "bytes"])
 def test_elastic_says_why_nobody_was_found(tmp_path, order):
     """D48: one more search, asked only when there is nobody to show; the answer stands without it."""
     at = lambda s: {"value": 1.0, "value_as_string": s}                                                     # noqa: E731
@@ -254,7 +289,7 @@ def test_rarest_details_answer_without_peers():
         "peers": [], "distinct_peers": 1, "truncated": False}
 
 
-@pytest.mark.parametrize("order", ["top", "bottom"])
+@pytest.mark.parametrize("order", ["top", "bottom", "bytes"])
 def test_elastic_answers_with_parts_missing(order):
     be = ElasticBackend(Config())
     be.session = RecordingES({})                                  # no aggregations at all

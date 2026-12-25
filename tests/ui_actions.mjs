@@ -1236,6 +1236,7 @@ try {
     await waitStatus(/^Saved the report: /);
     for (let i = 0; i < 100 && files.length < 3; i++) await sleep(50);
     page.off("download", take);
+    assert.equal(files.length, 3, `${await status()}: ${files.map((d) => d.suggestedFilename())}`);
     return readFile(await files.find((d) => d.suggestedFilename().endsWith(".md")).path(), "utf8");
   };
   const ofOther = await mapSaved();
@@ -1325,6 +1326,18 @@ try {
     const r = n.renderedPosition(), cy = window.threatbridge.cy;
     return r.x >= 0 && r.y >= 0 && r.x <= cy.width() && r.y <= cy.height();
   })), "Fit from the map's menu");
+
+  // The report says in which order the peers were taken, kept with the map as saved (D52).
+  for (const [order, text] of [["bytes", "most bytes first"], ["bottom", "rarest first"], ["top", "most connections first"]]) {
+    await page.selectOption("#order", order);
+    await map("10.0.0.9", "in");
+    assert.match(await status(), { bytes: /showing top \d+ by volume of/, bottom: /showing rarest \d+ of/, top: /showing top \d+ of/ }[order]);
+    const saved = await mapSaved();
+    assert.deepEqual([saved.settings.order, saved.queries[0].order], [order, order]);
+    if (order === "bytes") keepMap("by-volume", saved);
+    assert.ok((await reportText()).includes(text), order);
+    await sleep(1000);                                      // Chromium drops more than some 10 downloads a second
+  }
 
   // 13e. The map from the keyboard, and to a screen reader (D33): the arrows select the nearest host that
   // way, what is selected is told, and Escape is a click beside it. Hidden hosts are passed over.

@@ -86,6 +86,7 @@ def test_interactive_queries_stay_fast_on_a_busy_case():
         return result
     timed("expand busiest host", lambda: backend.neighbors(busiest, "in", start, end, 50, "top", []))
     timed("expand rarest", lambda: backend.neighbors(busiest, "out", start, end, 50, "bottom", []))
+    timed("expand by volume", lambda: backend.neighbors("10.0.0.80", "in", start, end, 50, "bytes", []))
     timed("flow list, last page", lambda: backend.flows(a, b, start, end, 99_950, 50))
     line = timed("threat line, busiest connection", lambda: backend.threat_line(a, b, first, last, day, 6, [], 300))
     pairs = timed("attack paths, 10 busy hosts", lambda: backend.attack_paths(

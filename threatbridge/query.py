@@ -105,13 +105,19 @@ def clip(start, end, bounds):
     return (max(start, lo) if lo else start), (min(end, hi) if hi else end)
 
 
-ORDERS = ("top", "bottom")
+ORDERS = ("top", "bottom", "bytes")
+
+
+def by_volume(peer, count, volume):
+    """The sort key of a peer in the "bytes" order (D52): the most bytes first, then those whose bytes the
+    evidence doesn't give; the more connections first where that leaves it open."""
+    return volume is None, -(volume or 0), -count, peer
 
 
 def parse_order(value):
     value = (value or "top").strip().lower()
     if value not in ORDERS:
-        raise ValidationError("order must be 'top' or 'bottom'")
+        raise ValidationError("order must be 'top', 'bottom' or 'bytes'")
     return value
 
 
@@ -213,11 +219,15 @@ def _detail_aggs(cfg):
         "first_seen": {"min": {"field": cfg.f_ts}},
         "last_seen": {"max": {"field": cfg.f_ts}},
         "ports": {"terms": {"field": cfg.f_dport, "size": 5}},
-        **{f"bytes{i}": {"sum": {"field": f}} for i, f in enumerate(cfg.f_bytes)},
+        **_byte_sums(cfg),
     }
     if cfg.f_service:
         aggs["protocols"] = _protocol_aggs(cfg, 20)
     return aggs
+
+
+def _byte_sums(cfg):
+    return {f"bytes{i}": {"sum": {"field": f}} for i, f in enumerate(cfg.f_bytes)}
 
 
 def _protocol_aggs(cfg, size):
@@ -243,13 +253,14 @@ def es_top_body(cfg, ip, direction, start, end, limit, exclude, scope=None):
         "distinct": {"cardinality": {"field": peer_field}}})
 
 
-def es_scan_body(cfg, ip, direction, start, end, exclude, page_size, after=None, scope=None):
-    """One page of an exact per-peer count scan (composite aggregation)."""
+def es_scan_body(cfg, ip, direction, start, end, exclude, page_size, after=None, scope=None, volumes=False):
+    """One page of an exact per-peer count scan (composite aggregation); with `volumes`, their bytes too."""
     _, peer_field = peer_fields(cfg, direction)
     comp = {"size": page_size, "sources": [{"peer": {"terms": {"field": peer_field}}}]}
     if after:
         comp["after"] = after
-    return _aggs_only(es_filter(cfg, ip, direction, start, end, exclude, scope=scope), {"scan": {"composite": comp}})
+    return _aggs_only(es_filter(cfg, ip, direction, start, end, exclude, scope=scope), {
+        "scan": {"composite": comp, **({"aggs": _byte_sums(cfg)} if volumes and cfg.f_bytes else {})}})
 
 
 def es_details_body(cfg, ip, direction, start, end, peers, exclude, scope=None):

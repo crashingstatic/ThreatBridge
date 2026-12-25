@@ -19,7 +19,7 @@ Data sources: Zeek `conn` records in Security Onion's Elasticsearch (`event.data
 | | |
 |---|---|
 | Launch from SOC | Two SOC actions on an IP value: *inbound (past)* and *outbound (future)*. You can switch direction on the map. |
-| Peer selection | **Top N** (most connections) or **Bottom N** (rarest). Default N = 50. Bottom N is **exact**: it counts every distinct peer, up to 10,000 (`TB_RARE_SCAN_CAP`). Beyond that the map shows a warning that the list may be incomplete. |
+| Peer selection | **Top N** (most connections), **Bottom N** (rarest) or **Volume** (most bytes, both ways). Default N = 50. Bottom N and Volume are **exact**: they count every distinct peer, up to 10,000 (`TB_RARE_SCAN_CAP`). Beyond that the map shows a warning that the list may be incomplete. |
 | Exclude list | Shared across all analysts and editable in the UI (side panel, or right-click a host). Takes IPs, CIDRs or domain names (see [Domain names](#domain-names-on-the-exclude-list)). Applied to both Top and Bottom. Stored in `/data/exclude.json`. No audit trail. Invalid entries from a hand edit are skipped with a warning; a file that is not valid JSON is reported and never overwritten. |
 | Placement | A new map has the IOC host in the middle and the hosts connected to it in rings around it. New hosts go in free space next to the host they came from, on the side away from its other connections. After every change you make the hosts even out, about the same distance apart, and the view takes in the whole map; a host you dragged stays where you put it. Another analyst's marks move nothing on your map: hosts they bring outside the view are counted over it. *Tidy* (toolbar, or right-click the map's background) lays the whole map out again, asking first if you placed hosts by hand. *Fit* in the same menu brings the map back into view after you pan or zoom. Labels shrink as the map zooms out. The IOC host is a blue diamond, and addresses outside your networks (`TB_INTERNAL_NETS`) are yellow squares. The more bytes a connection carried, the wider it is. In post-mortem mode a host's name is above its address; a long outside name is cut at its front, so its real domain shows, but a name in evidence can still be the attacker's choice. Saved maps keep places, and which hosts you dragged. |
 | List of connections | Under the map: every connection drawn, by first contact, with when it was active, its flows and its volume. A click on a column's title sorts by it, *Volume* with the most first. Selecting a host on the map limits the list to its connections (*All hosts* ends that); clicking a row is clicking the connection. Point at a bar to read its time and flows. Drag the list's upper edge to resize it, or close it with *Connections*; the browser remembers both. The first 500 are listed until you choose *Show all*. |
@@ -300,7 +300,7 @@ Deployment on a live Security Onion install has **not been tested**. These point
 | `TB_PIVOT_TIME_CLAUSE` | `true` | bound pivots at the IOC time and the time range |
 | `TB_WINDOW` / `TB_MAX_WINDOW` | `24h` / `30d` | |
 | `TB_LIMIT` / `TB_MAX_LIMIT` | `50` / `200` | |
-| `TB_RARE_SCAN_CAP` | `10000` | exact Bottom-N scan limit |
+| `TB_RARE_SCAN_CAP` | `10000` | most peers counted for Bottom N and Volume (Security Onion) |
 | `TB_EXCLUDE_FILE` | `/data/exclude.json` (container) | |
 | `TB_LIVE_DNS` / `TB_DNS_TTL` / `TB_DNS_TIMEOUT` | `true` / `300` / `2` | live lookups of domain names on the exclude list |
 | `TB_COMPROMISED_FILE` | `/data/compromised.json` (container) | hosts marked compromised |

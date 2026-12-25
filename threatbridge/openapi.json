@@ -1515,11 +1515,12 @@
      {
       "name": "order",
       "in": "query",
-      "description": "top (most connections, the default) or bottom (rarest)",
+      "description": "top (most connections, the default), bottom (rarest) or bytes (most bytes, both ways)",
       "schema": {
        "enum": [
         "top",
-        "bottom"
+        "bottom",
+        "bytes"
        ],
        "type": "string"
       }
@@ -3500,7 +3501,8 @@
       "items": {
        "enum": [
         "top",
-        "bottom"
+        "bottom",
+        "bytes"
        ],
        "type": "string"
       },
@@ -7049,7 +7051,8 @@
       ],
       "start": "2024-04-30T13:00:00.000Z",
       "time": "before",
-      "truncated": false
+      "truncated": false,
+      "unknown_bytes": null
      }
     ],
     "properties": {
@@ -7074,7 +7077,8 @@
      "order": {
       "enum": [
        "top",
-       "bottom"
+       "bottom",
+       "bytes"
       ],
       "type": "string"
      },
@@ -7109,8 +7113,19 @@
       "description": "null: Elasticsearch's estimate is unavailable"
      },
      "truncated": {
-      "description": "the rarest scan stopped at rare_scan_cap distinct peers, so the bottom list may be incomplete",
+      "description": "the scan of every peer stopped at rare_scan_cap of them, so the bottom or bytes list may be incomplete",
       "type": "boolean"
+     },
+     "unknown_bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "with order bytes, how many of the distinct peers have no byte counts in the evidence: they come last; else null"
      },
      "nothing": {
       "anyOf": [
@@ -7135,6 +7150,7 @@
      "peers",
      "distinct_peers",
      "truncated",
+     "unknown_bytes",
      "nothing"
     ],
     "type": "object"

@@ -45,7 +45,7 @@ from .graph import build_graph, count_open, first_open, last_open
 from .model import STATES, Stopped
 from .progress import Progress, _duration, counted
 from .names import HostNames
-from .query import (ACTIVITY_PAIRS, Clause, ValidationError, bytes_each_way, es_activity_body, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
+from .query import (ACTIVITY_PAIRS, Clause, ValidationError, by_volume, bytes_each_way, es_activity_body, es_details_body, es_dns_body, es_flows_body, es_protocols_body,
                     es_nothing_body, es_scan_body, es_top_body, fmt_time, parse_time, parse_window, soc_pcap_url)
 from .sources import clocks, dhcp, logons, netflow
 from .sources.unread import named
@@ -206,33 +206,35 @@ class ElasticBackend:
             peers = [self._bucket(b) for b in aggs.get("peers", {}).get("buckets", [])]
             return {"peers": peers, "distinct_peers": aggs.get("distinct", {}).get("value"),
                     "truncated": False}
-        return self._rarest(ip, direction, start, end, limit, exclude, clause)
+        return self._scanned(ip, direction, start, end, limit, order, exclude, clause)
 
-    def _rarest(self, ip, direction, start, end, limit, exclude, clause=None):
-        """Exact bottom-N: count every distinct peer (up to the cap), a page of a composite
-        aggregation at a time, sort ascending, then get the details of the rarest."""
-        cap = self.cfg.rare_scan_cap
+    def _scanned(self, ip, direction, start, end, limit, order, exclude, clause):
+        """The rarest N, or the N with the most bytes, exactly: count every distinct peer (up to the cap), a page
+        of a composite aggregation at a time, sort them, then get the details of the first."""
+        cap, volumes = self.cfg.rare_scan_cap, order == "bytes"
+        place = by_volume if volumes else (lambda peer, count, _: (count, peer))
         counts, after, truncated = [], None, False
         while True:
             body = es_scan_body(self.cfg, ip, direction, start, end, exclude,
-                                min(SCAN_PAGE, cap - len(counts)), after, clause)
+                                min(SCAN_PAGE, cap - len(counts)), after, clause, volumes)
             scan = self._search(body).get("scan", {})
             buckets = scan.get("buckets", [])
-            counts.extend((b["key"]["peer"], b["doc_count"]) for b in buckets)
+            counts.extend((b["key"]["peer"], b["doc_count"], self._agg_bytes(b)) for b in buckets)
             after = scan.get("after_key")
             if not buckets or not after:
                 break
             if len(counts) >= cap:
                 truncated = True
                 break
-        counts.sort(key=lambda kv: (kv[1], kv[0]))
-        chosen = [peer for peer, _ in counts[:limit]]
+        counts.sort(key=lambda c: place(*c))
+        chosen = [peer for peer, *_ in counts[:limit]]
         peers = []
         if chosen:
             aggs = self._search(es_details_body(self.cfg, ip, direction, start, end, chosen, exclude, clause))
             peers = [self._bucket(b) for b in aggs.get("peers", {}).get("buckets", [])]
-            peers.sort(key=lambda p: (p["count"], p["peer"]))
-        return {"peers": peers, "distinct_peers": len(counts), "truncated": truncated}
+            peers.sort(key=lambda p: place(p["peer"], p["count"], p["bytes"]))
+        return {"peers": peers, "distinct_peers": len(counts), "truncated": truncated,
+                **({"unknown_bytes": sum(c[2] is None for c in counts)} if volumes else {})}
 
     def nothing(self, ip, direction, start, end, exclude, scope=None):
         """Why neighbors() found nobody (D48), as CaseBackend.nothing says it; None if it can't be asked."""
@@ -428,8 +430,12 @@ class DemoBackend:
         peers = [p for p in seen.values() if p["peer"] not in excluded]
         if scope is not None:     # count only the flows that pass, as the other backends do
             peers = [p for p in (self._scoped(ip, p, direction, scope) for p in peers) if p]
-        peers.sort(key=lambda p: (-p["count"] if order == "top" else p["count"], p["peer"]))
-        return {"peers": peers[:limit], "distinct_peers": len(peers), "truncated": False}
+        if order == "bytes":
+            peers.sort(key=lambda p: by_volume(p["peer"], p["count"], p["bytes"]))
+        else:
+            peers.sort(key=lambda p: (-p["count"] if order == "top" else p["count"], p["peer"]))
+        return {"peers": peers[:limit], "distinct_peers": len(peers), "truncated": False,
+                **({"unknown_bytes": 0} if order == "bytes" else {})}
 
     def nothing(self, ip, direction, start, end, exclude, scope=None):
         """Why neighbors() found nobody (D48): every made-up address has peers, so the filters or the
@@ -863,8 +869,12 @@ class CaseBackend:
         # Counts and spans come from the graph's times per pair; only the first and last start and the
         # ports of the peers shown need the flows themselves.
         peers = self._peers(g, ip, direction, lo, hi, Networks(exclude))
-        sign = -1 if order == "top" else 1
-        ranked = sorted(peers.items(), key=lambda kv: (sign * kv[1], kv[0]))[:limit]
+        if order == "bytes":
+            volumes = self.store.volumes(ip, direction, peers, lo, hi, where)
+            ranked = sorted(peers.items(), key=lambda kv: by_volume(*kv, volumes[kv[0]]))[:limit]
+        else:
+            sign = -1 if order == "top" else 1
+            ranked = sorted(peers.items(), key=lambda kv: (sign * kv[1], kv[0]))[:limit]
         details = self.store.details(ip, direction, [peer for peer, _ in ranked], lo, hi, where)
         shown = []
         for peer, n in ranked:
@@ -877,6 +887,7 @@ class CaseBackend:
             "peers": shown,
             "distinct_peers": len(peers),
             "truncated": False,
+            **({"unknown_bytes": sum(v is None for v in volumes.values())} if order == "bytes" else {}),
         }
 
     def nothing(self, ip, direction, start, end, exclude, scope=None):

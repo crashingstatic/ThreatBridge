@@ -14,6 +14,8 @@ what a schema can't say.
 
 ## Changes
 
+- **Peers by volume (D52).** `/api/neighbors` takes `order=bytes`, the peers with the most bytes, and answers with `unknown_bytes`:
+  with that order, how many peers have no byte counts in the evidence, else null. Additions, so `api_version` stays 2.
 - **Which evidence a map is from (D50).** `/api/config` has `evidence`, a tag that is another for any other evidence, and the map
   document may have the one it was made from. Additions, so `api_version` stays 2.
 - **Which marks a result was worked out with (D31).** `made_with` has `marks`, the `version` `/api/compromised` gave the shared

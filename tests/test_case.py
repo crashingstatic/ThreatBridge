@@ -331,6 +331,39 @@ def test_neighbor_ties_are_ordered_by_address():
         assert [p["peer"] for p in res["peers"]] == sorted(p["peer"] for p in res["peers"])
 
 
+def test_neighbors_by_volume(tmp_path):
+    """D52: the one that read the most is first, however few its connections; those whose bytes the evidence
+    doesn't give come last, and are counted."""
+    def some(peer, n, size, at=0, **more):
+        return [replace(flow(peer, H, 445, T + at + i), bytes=size, **more) for i in range(n)]
+    flows = [*some("10.0.0.1", 10, 100), *some("10.0.0.2", 1, 4_700_000_000), *some("10.0.0.3", 3, 200),
+             *some("10.0.0.4", 2, 0), *some("10.0.0.5", 5, 0), *some("10.0.0.6", 1, 0, bytes_sent=0, bytes_received=0),
+             *some("10.0.0.7", 1, 9_000_000_000, at=7200), *some("10.0.0.3", 1, 8_000_000_000, state="refused"),
+             *some("10.2.0.1", 1, 1000), *some("10.0.0.8", 1, 600)]
+    be = CaseBackend(Config(backend="case"), flows=flows)
+    ask = lambda n, **k: be.neighbors(H, "in", utc(T), utc(T + 3600), n, "bytes", ["10.2.0.0/16"], **k)     # noqa: E731
+    every = ask(50)
+    assert [(p["peer"], p["bytes"], p["count"]) for p in every["peers"]] == [
+        ("10.0.0.2", 4_700_000_000, 1), ("10.0.0.1", 1000, 10), ("10.0.0.3", 600, 3), ("10.0.0.8", 600, 1), ("10.0.0.6", 0, 1),
+        ("10.0.0.5", None, 5), ("10.0.0.4", None, 2)]
+    assert (every["distinct_peers"], every["truncated"], every["unknown_bytes"]) == (7, False, 2)
+    two = ask(2)
+    assert ([p["peer"] for p in two["peers"]], two["distinct_peers"], two["unknown_bytes"]) == (["10.0.0.2", "10.0.0.1"], 7, 2)
+    assert "10.0.0.2" not in [p["peer"] for p in be.neighbors(H, "in", utc(T), utc(T + 3600), 3, "top", ["10.2.0.0/16"])["peers"]]
+    # Only what passes the filters counts.
+    c = case_client(tmp_path, [*some("10.0.0.1", 1, 9000), *some("10.0.0.2", 1, 100), *some("10.0.0.2", 2, 300, at=60),
+                               *some("10.0.0.1", 2, 200, at=60)])
+    r = c.get("/api/neighbors", query_string={"ip": H, "ts": iso(T + 3000), "window": "1h", "order": "bytes", "filter": "bytes < 1000"}).json
+    assert [(p["peer"], p["bytes"]) for p in r["peers"]] == [("10.0.0.2", 700), ("10.0.0.1", 400)] and r["order"] == "bytes"
+    r = c.get("/api/neighbors", query_string={"ip": H, "ts": iso(T + 3000), "window": "1h", "order": "top"}).json
+    assert r["unknown_bytes"] is None
+    # The other way, too; and nobody at all.
+    out = CaseBackend(Config(backend="case"), flows=[replace(flow(H, f"10.0.0.{i}", 445, T), bytes=i) for i in (3, 8, 5)])
+    assert [p["bytes"] for p in out.neighbors(H, "out", utc(T), utc(T + 60), 2, "bytes", [])["peers"]] == [8, 5]
+    assert out.neighbors(H, "in", utc(T), utc(T + 60), 2, "bytes", []) == {
+        "peers": [], "distinct_peers": 0, "truncated": False, "unknown_bytes": 0}
+
+
 def test_case_window_math_matches_flow_starts(backend):
     # A flow starting exactly at the window edge is included (same as the Elasticsearch range).
     res = backend.neighbors(H, "in", utc(T + 10), utc(T + 10), 10, "top", [])

@@ -85,7 +85,7 @@ def test_domain_length_limit():
     (lambda: q.parse_ip(5), "invalid IP address: 5"),
     (lambda: q.parse_ip("fe80::1%eth0"), "IPv6 scope not allowed"),
     (lambda: q.parse_direction("up"), "direction must be 'in' or 'out'"),
-    (lambda: q.parse_order("middle"), "order must be 'top' or 'bottom'"),
+    (lambda: q.parse_order("middle"), "order must be 'top', 'bottom' or 'bytes'"),
     (lambda: q.parse_window("soon"), "invalid window 'soon'; use e.g. 30m, 24h, 7d"),
     (lambda: q.parse_window(None), "invalid window None"),
     (lambda: q.parse_window("99999999999d"), "window '99999999999d' is too large"),

@@ -375,7 +375,7 @@ def create_app(cfg=None, backend=None, excludes=None, compromised=None, resolver
         why = (backend.nothing(ip, direction, start, end, exclusions(), scope_arg())
                if start <= end and not res["peers"] else None)
         return jsonify(ip=ip, direction=direction, time=side, order=order, anchor=fmt_time(anchor),
-                       start=fmt_time(start), end=fmt_time(end), **res, nothing=why)
+                       start=fmt_time(start), end=fmt_time(end), **dict({"unknown_bytes": None}, **res), nothing=why)
 
     @app.route("/api/contacts", methods=["GET", "POST"])
     def api_contacts():
