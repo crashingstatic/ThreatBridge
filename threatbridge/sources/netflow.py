@@ -20,18 +20,20 @@ from .workers import in_order
 log = logging.getLogger(__name__)
 
 # nfdump's custom output format: start|end|proto|src|sport|dst|dport|TCP flags|packets|bytes|
-# reverse packets|reverse bytes|firewall event|forwarding status, each padded with spaces. Times are epoch seconds, unaffected by
-# the local time zone (unlike "csv" and "json"); -N prints plain numbers (protocol, packets,
+# reverse packets|reverse bytes|event|extended event|forwarding status, each padded with spaces.
+# Times are epoch seconds, unaffected by the local time zone (unlike "csv" and "json"); -N prints plain numbers (protocol, packets,
 # bytes); -6 prints IPv6 addresses in full (otherwise they are shortened, losing digits). The
 # reverse ("out") counts are those of the other direction in a two-way record, 0 otherwise. The
-# event is a firewall's (NetFlow Secure Event Logging: ADD, DELETE, DENIED, ...; INVALID for other
-# records), the status a router's (RFC 7270: 128 to 191, dropped; 0, not said).
+# event is a firewall's (NetFlow Secure Event Logging). nfdump 1.7.3 names it (ADD, DELETE, DENIED,
+# ...; INVALID for other records); from 1.7.5 on, -N gives its number, which can also be a NAT
+# event's: then the extended event is <no-evt>. The status is a router's (RFC 7270: 128 to 191,
+# dropped; 0, not said).
 # "-o pipe", read before, is not in nfdump 1.7.6.
-FORMAT = "fmt:%tsr|%ter|%pr|%sa|%sp|%da|%dp|%flg|%pkt|%byt|%opkt|%obyt|%evt|%fwd"
+FORMAT = "fmt:%tsr|%ter|%pr|%sa|%sp|%da|%dp|%flg|%pkt|%byt|%opkt|%obyt|%evt|%xevt|%fwd"
 FIELDS = FORMAT.count("|") + 1
-TESTED = "tested with nfdump 1.7.3"
-FIREWALL_EVENTS = {"ADD", "CREATE", "DELETE", "DENIED", "DENY", "ALERT", "UPDATE"}
-DENIED_EVENTS = {"DENIED", "DENY"}
+TESTED = "tested with nfdump 1.7.3 and 1.7.6"
+FIREWALL_EVENTS = {"ADD", "CREATE", "DELETE", "DENIED", "DENY", "ALERT", "UPDATE", "1", "2", "3", "4", "5"}
+DENIED_EVENTS = {"DENIED", "DENY", "3"}
 DROPPED = range(128, 192)
 TCP_FLAG_LETTERS = "CEUAPRSF"      # bits 7 to 0, as nfdump prints them ("." for a flag not set)
 
@@ -79,10 +81,12 @@ def parse_line(line):
         else:
             sport, dport, flags = int(f[4]), int(f[6]), _tcp_flags(f[7])
         back_packets, back_bytes, event = int(f[10]), int(f[11]), f[12].upper()
+        if f[13] == "<no-evt>":                    # a NAT event's number, or none
+            event = ""
         two_way = back_packets or back_bytes or event in FIREWALL_EVENTS
         return Record(float(f[0]), float(f[1]), proto, str(ipaddress.ip_address(f[3])), sport,
                       str(ipaddress.ip_address(f[5])), dport, int(f[8]) + back_packets, int(f[9]), flags,
-                      back_bytes if two_way else None, event in DENIED_EVENTS or int(f[13]) in DROPPED)
+                      back_bytes if two_way else None, event in DENIED_EVENTS or int(f[14]) in DROPPED)
     except ValueError as e:
         raise SourceError(f"unexpected nfdump output ({e}); {TESTED}")
 

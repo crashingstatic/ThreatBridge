@@ -70,7 +70,7 @@ Local mode serves plain HTTP, so it guards itself (D23):
   - Directories are searched recursively; other files are skipped. A file named more than once (directly, through its directory, or through a symlink) is read once.
   - A capture cut off mid-packet (tcpdump killed) is read up to its last whole packet.
   - Packets cut by the snap length (`tcpdump -s`) still count, as long as the ports were captured. IPv4 and IPv6 fragments after the first are skipped.
-  - nfcapd files are read with the `nfdump` binary (tested with 1.7.3; with 1.7.6 before firewall events were read). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is skipped.
+  - nfcapd files are read with the `nfdump` binary (tested with 1.7.3 and 1.7.6). Set `TB_NFDUMP` if it is not on `PATH`. The file nfcapd is still writing (`nfcapd.current.*`) is skipped.
   - Most NetFlow records are one-way, and the two halves of a connection are joined. A two-way record (an IPFIX biflow, RFC 5103, or a Cisco NSEL record) counts both directions; it is taken as a whole connection, from the side the exporter put first.
 - **One edge per connection,** from initiator to responder, like a Zeek conn record.
   - A TCP connection ends at a RST, at a new SYN after a FIN, or after 5 minutes idle. For 5 seconds after a RST, as in Zeek, whatever isn't a new SYN still belongs to it: data that was on its way, and further resets. UDP and ICMP end after 1 minute idle.

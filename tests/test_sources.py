@@ -468,20 +468,20 @@ def test_only_port_53_answers_count(tmp_path):
 # `nfdump -q -N -6 -o FORMAT` output from nfdump 1.7.3 (times and addresses changed): TCP, UDP
 # and an ICMP echo request from NetFlow v5, and a two-way TCP record from IPFIX (RFC 5103).
 NF_TCP = ("1792437101.250|1792437111.000|6    |                               10.0.0.5| 50000|"
-          "                               10.0.0.9|   445|...AP.SF|      10|    1500|       0|       0|INVALID|  0")
+          "                               10.0.0.9|   445|...AP.SF|      10|    1500|       0|       0|INVALID| Ignore|  0")
 NF_UDP = ("1792437151.000|1792437151.000|17   |                               10.0.0.5| 53000|"
-          "                                8.8.8.8|    53|........|       1|      70|       0|       0|INVALID|  0")
+          "                                8.8.8.8|    53|........|       1|      70|       0|       0|INVALID| Ignore|  0")
 NF_ICMP = ("1792437161.000|1792437161.000|1    |                               10.0.0.5|     0|"
-           "                                8.8.8.8|   8.0|........|       1|      84|       0|       0|INVALID|  0")
+           "                                8.8.8.8|   8.0|........|       1|      84|       0|       0|INVALID| Ignore|  0")
 NF_TWO_WAY = ("1792437101.250|1792437111.000|6    |                               10.0.0.5| 50000|"
-              "                               10.0.0.9|   445|...AP.SF|      10|    1500|       8|    9000|INVALID|  0")
+              "                               10.0.0.9|   445|...AP.SF|      10|    1500|       8|    9000|INVALID| Ignore|  0")
 
 
 def nf_line(start=1792437101.25, end=1792437111.0, sport=50000, proto=6, src=C, dst=S, dport="445",
-            flags="...AP.SF", back=(0, 0), event="INVALID", status=0):
+            flags="...AP.SF", back=(0, 0), event="INVALID", extended="Ignore", status=0):
     """A line as nfdump prints it, with each field's padding (as NF_TCP by default)."""
     return (f"{start:.3f}|{end:.3f}|{proto:<5}|{src:>39}|{sport:>6}|{dst:>39}|{dport:>6}|{flags:>8}|"
-            f"{10:>8}|{1500:>8}|{back[0]:>8}|{back[1]:>8}|{event:>7}|{status:>3}")
+            f"{10:>8}|{1500:>8}|{back[0]:>8}|{back[1]:>8}|{event:>7}|{extended:>7}|{status:>3}")
 
 
 def test_parse_nfdump_lines():
@@ -496,6 +496,9 @@ def test_parse_nfdump_lines():
     said = lambda **kw: (parse_line(nf_line(**kw)).back, parse_line(nf_line(**kw)).denied)  # noqa: E731
     assert said(event="ADD") == (0, False) and said(event="DELETE", back=(0, 7)) == (7, False)
     assert said(event="DENIED") == (0, True) and said(event="UNKNOWN") == (None, False)
+    # From nfdump 1.7.5 on its number, and the extended event tells it from a NAT event's.
+    assert said(event="1") == (0, False) and said(event="3", extended="I-ACL") == (0, True)
+    assert said(event="0") == (None, False) and said(event="3", extended="<no-evt>") == (None, False)
     assert [said(status=s)[1] for s in (64, 127, 128, 191, 192)] == [False, False, True, True, False]
     assert nf_line(back=(8, 9000)) == NF_TWO_WAY
     assert parse_line(nf_line(back=(0, 40))).back == 40                 # bytes alone say so too
@@ -510,10 +513,10 @@ def test_parse_nfdump_lines():
 
 
 @pytest.mark.parametrize("line, why", [
-    ("1792437101.250|1792437111.000|6", "3 fields, expected 14"),
+    ("1792437101.250|1792437111.000|6", "3 fields, expected 15"),
     ("2|1792437101000|1792437111000|6|0|0|0|167772165|50000|0|0|0|167772169|445|0|0|0|0|27|0|10|1500",
-     "22 fields, expected 14"),                                         # the old "-o pipe" output
-    (NF_TCP.rsplit("|", 4)[0], "10 fields, expected 14"),              # before the reverse counts
+     "22 fields, expected 15"),                                         # the old "-o pipe" output
+    (NF_TCP.rsplit("|", 5)[0], "10 fields, expected 15"),              # before the reverse counts
     (NF_TCP[:-1] + "x", "invalid literal"),
     (NF_TCP.replace("1792437101.250", "x"), "could not convert"),
     (nf_line(flags="...AP.SX"), "TCP flags '...AP.SX'"),
