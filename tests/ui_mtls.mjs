@@ -31,6 +31,7 @@ try {
   assert.equal(opened.status(), 200, "the certificate is accepted");
   await page.waitForFunction(() => window.threatbridge.cy.edges().length > 0);
   assert.match(await page.textContent("#status"), /^10\.0\.0\.5: showing top \d+ of \d+ distinct peer/);
+  await page.click("#excludes > summary");                     // folded at first (D49)
   await page.fill("#exclude-input", "192.0.2.99");
   await page.click("#exclude-form button");
   await page.waitForSelector("#exclude-list li >> text=192.0.2.99");
