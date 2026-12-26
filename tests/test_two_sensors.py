@@ -193,6 +193,12 @@ def test_only_another_sensor_s_log_tells_that_it_is_one_connection(case):
     assert seen(read(case)) == [(50000, 0, 10, 40, 6000, "smb"), (50000, 5, 15, 12, 1800, "smb")]
 
 
+def test_a_long_zeek_connection_goes_on_after_a_short_one_inside_it(case):
+    conn(case, "core", [(T, 20, 50000, 20, "smb", False), (T + 2, 1, 50000, 1, "smb", False)])
+    conn(case, "edge", [(T + 1, 9, 50000, 3, "smb", False), (T + 15, 3, 50000, 4, "smb", False)])     # split it
+    assert seen(read(case)) == [(50000, 0, 20, 40, 6000, "smb"), (50000, 2, 20, 2, 300, "smb")]
+
+
 def test_zeek_sensors_that_disagree_who_started_it_keep_both(case):
     conn(case, "core", [(T, 10, 50000, 20, "smb", False)])
     conn(case, "edge", [(T, 10, 50000, 20, "smb", True)])

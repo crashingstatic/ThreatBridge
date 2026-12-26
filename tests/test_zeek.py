@@ -144,6 +144,80 @@ def test_dns_log_answers(tmp_path):
         assert (len(found), left) == (added, {} if added else {"DNS answer(s) with too many names and addresses": 1})
 
 
+def answers_of(tmp_path, *records):
+    path, found, left = tmp_path / "answers.json", {}, {}
+    path.write_text("".join(json.dumps({"id.orig_h": "10.0.0.5", "query": "a.example", "rcode_name": "NOERROR", **r}) + "\n"
+                            for r in records))
+    zeek.dns_answers(str(path), found, left)
+    return found, left
+
+
+def test_dns_log_answers_in_every_form(tmp_path):
+    """What an answer means doesn't depend on how the record says it, and one that says nothing costs only itself."""
+    one = {"10.0.0.80": [100.0, 100.0]}
+    assert answers_of(tmp_path, {"ts": 100, "answers": "b.example.,10.0.0.80"}) == ({"a.example": one, "b.example": one}, {})
+    path = tmp_path / "coded.json"                       # the answer's code as a number, without its name
+    for rcode, names in ((0, ["a.example"]), (3, []), ("NOERROR", ["a.example"])):
+        path.write_text(json.dumps({"id.orig_h": "10.0.0.5", "query": "a.example", "ts": 100, "answers": ["10.0.0.80"],
+                                    "rcode": rcode}))
+        found = {}
+        zeek.dns_answers(str(path), found, {})
+        assert list(found) == names, rcode
+
+
+def test_dns_log_records_that_say_nothing_cost_only_themselves(tmp_path):
+    good = {"ts": 100, "answers": ["10.0.0.80"]}
+    nothing = [{"ts": 1, "answers": [], "query": "b.example"}, {"ts": 1, "answers": ["10.0.0.81"], "query": ""},
+               {"ts": 1, "answers": ["10.0.0.81"], "rcode_name": "NXDOMAIN"}]
+    odd = [{"answers": ["10.0.0.81"]}, {"ts": 1, "answers": {"0": "10.0.0.81"}}, {"ts": "?", "answers": ["10.0.0.81"]}]
+    many = {"ts": 1, "answers": [f"n{i}.example" for i in range(99)] + [f"10.0.1.{i}" for i in range(101)]}
+    found, left = answers_of(tmp_path, *nothing, *odd, many, many, good)
+    assert (found, left) == ({"a.example": {"10.0.0.80": [100.0, 100.0]}}, {
+        "DNS record(s) without a time or answers": 3, "DNS answer(s) with too many names and addresses": 2})
+    path = tmp_path / "answers.json"
+    path.write_text("{not json\n" + path.read_text())
+    zeek.dns_answers(str(path), {}, left)
+    assert left[zeek.UNREADABLE] == 1
+
+
+def test_dns_log_first_and_last_time_of_an_answer(tmp_path):
+    seen = [{"ts": t, "answers": ["10.0.0.80", ""]} for t in (300, 100, 200, 400, 250)]
+    assert answers_of(tmp_path, *seen) == ({"a.example": {"10.0.0.80": [100.0, 400.0]}}, {})
+
+
+@pytest.mark.parametrize("record,kind", [
+    ({"_path": "conn"}, "conn"), ({"_path": "dns"}, "dns"), ({"_path": "http", "id.orig_h": "10.0.0.5"}, "other"),
+    ({"id.orig_h": "10.0.0.5", "conn_state": "SF"}, "conn"), ({"id": {"orig_h": "10.0.0.5"}, "conn_state": "SF"}, "conn"),
+    ({"id.orig_h": "10.0.0.5", "orig_pkts": 1}, "conn"), ({"id.orig_h": "10.0.0.5", "resp_pkts": 1}, "conn"),
+    ({"id.orig_h": "10.0.0.5", "orig_ip_bytes": 1}, "conn"), ({"id.orig_h": "10.0.0.5", "query": "a.example"}, "dns"),
+    ({"id": {"orig_h": "10.0.0.5"}, "answers": ["10.0.0.80"]}, "dns"), ({"id.orig_h": "10.0.0.5", "uri": "/"}, "other"),
+    ({"id": None, "id.orig_h": "10.0.0.5", "query": "a.example"}, "dns"), ({"id": {}, "conn_state": "SF"}, None),
+    ({"query": "a.example"}, None), ({"id": 7, "query": "a.example"}, None)])
+def test_which_json_logs_are_zeek_s(record, kind):
+    """By what a record holds; a first line longer than what is looked at, by the keys it shows."""
+    line = json.dumps(record)
+    assert zeek.kind(("  " + line + "\n{}\n").encode()) == kind
+    if "id.orig_h" in record and not {"_path", "resp_pkts", "orig_ip_bytes"} & set(record):
+        assert zeek.kind((line[:-1] + ', "more": "' + "x" * 99).encode()) == kind
+
+
+def test_zeek_records_without_a_protocol_or_an_end(tmp_path):
+    path = tmp_path / "conn.json"
+    base = {"ts": 100, "id.orig_h": "10.0.0.5", "id.orig_p": 445, "id.resp_h": "10.0.0.9", "id.resp_p": 50000, "conn_state": "SF"}
+    path.write_text("".join(json.dumps({**base, **r}) + "\n" for r in ({}, {"proto": "tcp"}, {"proto": "tcp", "duration": 1e300},
+                                                                      {"proto": "UDP", "duration": -1})))
+    found, refused, left = zeek.conn_flows(str(path))
+    assert [(f.proto, f.sport, f.start, f.end) for f in found] == [("tcp", 445, 100, 100), ("tcp", 445, 100, 100), ("udp", 445, 100, 100)]
+    assert (found[0].service, refused, left) == ("smb", 0, {zeek.INCOMPLETE: 1})          # its client's port tells
+
+
+def test_a_connection_whose_service_zeek_didn_t_name():
+    """By its server's port, then its client's: the ends can be the wrong way round."""
+    assert zeek.service("", "tcp", 445, 50000) == zeek.service("", "tcp", 50000, 445) == zeek.service([], "tcp", 445, 1) == "smb"
+    assert zeek.service("", "tcp", 50001, 50000) == "unknown" and zeek.service("", "icmp", 0, 0) == "icmp"
+    assert zeek.service(["ntlm", "smb"], "tcp", 445, 50000) == zeek.service("ntlm,smb", "tcp", 445, 50000) == "smb,ntlm"
+
+
 def test_which_files_are_zeek_logs(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     d = tmp_path / "logs"

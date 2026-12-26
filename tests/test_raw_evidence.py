@@ -19,6 +19,7 @@ from threatbridge import sources
 from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
+from threatbridge.sources import packets
 from threatbridge.sources.pcap import _decode_file
 
 A, B, SERVER, OUTSIDE = "10.0.0.5", "10.0.0.77", "10.0.0.9", "203.0.113.7"
@@ -75,6 +76,7 @@ def cooked2(ethertype, payload):                   # LINKTYPE_LINUX_SLL2
     return struct.pack("!HHIHBB", ethertype, 0, 3, 1, 0, 6) + b"\x02\0\0\0\0\x01\0\0" + payload
 
 
+LABELS = b"\0\1\0\x40\0\2\0\x40\0\3\1\x40"            # three, the last with the bottom-of-stack bit
 WRAPPED = [
     ("IPv4", 1, ethernet(P4)), ("IPv6", 1, ethernet(P6)),
     ("VLAN", 1, ethernet(P4, tag(5))), ("two VLAN tags", 1, ethernet(P4, tag(5, 0x88a8), tag(6))),
@@ -85,6 +87,10 @@ WRAPPED = [
     ("PPPoE", 1, ethernet(ppp(P4), ethertype=0x8864)), ("PPPoE, IPv6", 1, ethernet(ppp(P6, 0x0057), ethertype=0x8864)),
     ("LLC/SNAP", 1, ethernet(b"\xaa\xaa\3\0\0\0\x08\0" + P4, ethertype=8 + len(P4))),
     ("MPLS, IP options", 1, ethernet(P4)[:12] + b"\x88\x47\0\1\1\x40" + OPTIONS),
+    ("three MPLS labels", 1, ethernet(LABELS + P4, ethertype=0x8847)), ("MPLS, IPv6", 1, ethernet(LABELS + P6, ethertype=0x8848)),
+    ("PPPoE, short protocol", 1, ethernet(ppp(P4)[:6] + b"\x21" + P4, ethertype=0x8864)),
+    ("SNAP of a bridge", 1, ethernet(b"\xaa\xaa\3\0\0\xf8\x08\0" + P4, ethertype=8 + len(P4))),
+    ("SNAP, VLAN", 1, ethernet(b"\xaa\xaa\3\0\0\0" + tag(7) + b"\x08\0" + P4, ethertype=12 + len(P4))),
 ]
 
 
@@ -93,6 +99,22 @@ WRAPPED = [
 def test_a_packet_is_read_however_it_is_wrapped(tmp_path, linktype, frame):
     pcap(tmp_path / "a.pcap", [(T, frame)], linktype)
     assert [(f.sport, f.dport) for f in flows(tmp_path / "a.pcap")] == [(50000, 445)]
+
+
+@pytest.mark.parametrize("frame,kind", [
+    (ethernet(b"\0\1\1\x40" + b"\x70" + P4[1:], ethertype=0x8847), 0x8847),         # neither IPv4 nor IPv6 inside
+    (ethernet(ppp(P4, 0xc021), ethertype=0x8864), "PPP"),                            # link control
+    (ethernet(ppp(P4)[:6] + b"\x23" + P4, ethertype=0x8864), "PPP"),
+    (ethernet(b"\x42\x42\3" + bytes(40), ethertype=43), "LLC"),                      # spanning tree
+    (ethernet(b"\xaa\xaa\3\0\0\x0c\x08\0" + P4, ethertype=8 + len(P4)), "LLC"),    # SNAP, Cisco's own types
+    (ethernet(b"\xaa\xaa\3\0\0\0\x05\xff" + P4, ethertype=8 + len(P4)), "LLC"),
+    (ethernet(b"\xaa\xaa\3\0\0\0\x06\0" + P4, ethertype=8 + len(P4)), 0x0600),      # the first type
+    (ethernet(P4, ethertype=0x0600), 0x0600), (ethernet(P4, ethertype=0x05ff), "LLC"),
+])
+def test_a_frame_that_carries_no_ip_packet(frame, kind):
+    with pytest.raises(packets.NotIP) as e:
+        packets.LINKS[1](frame)
+    assert e.value.kind == kind
 
 
 # ---- connections that never happened -------------------------------------------------------------
