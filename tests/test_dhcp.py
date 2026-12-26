@@ -220,6 +220,30 @@ def test_what_an_isc_lease_lacks():
     assert [read(who, start, f'client-hostname "{n}"')[0][0][2] for n in ("a\\377", "a\u2028")] == ["a\ufffd", "a?"]
 
 
+def test_what_an_ipv6_lease_lacks():
+    """Each lacks one thing, is counted, and costs only itself: a good one follows it, in its client's block and after."""
+    client = r"\001\000\000\000\000\003\000\001\000\021\"3DU"                       # its MAC address: A
+    address = "  iaaddr %s {\n    binding state %s;\n    ends %s;\n  }\n"
+    good = address % ("2001:db8::9", "active", "never")
+    given = ("2001:db8::9", A, None, T, None, "assign")
+
+    def read(lease, start="cltt 3 2024/05/01 12:00:00;", name=client):
+        left, block = {}, 'ia-na "%s" {\n  %s\n%s}\n'
+        found = dhcp.read_isc(block % (name, start, lease + good) + block % (client, "cltt epoch 1714564800;", good), left)
+        assert found[-1] == given
+        return found[:-1], left
+    end = "3 2024/05/01 12:01:00"
+    assert read(address % ("2001:db8::1", "active", end)) == ([("2001:db8::1", A, None, T, T + 60, "assign"), given], {})
+    assert read(address % ("2001:db8::1", "released", end)) == ([("2001:db8::1", A, None, T + 60, None, "release"), given], {})
+    assert read(address % ("2001:db8::1", "released", "never")) == ([given], {})                     # says of no time
+    for lease in (address % ("nowhere", "active", end), address % ("2001:db8::1", "active", "soon")):
+        assert read(lease) == ([given], {dhcp.INCOMPLETE: 1})
+    # Without a start only an end that has come says something.
+    assert read(address % ("2001:db8::1", "expired", end), start="") == (
+        [("2001:db8::1", A, None, T + 60, None, "release")], {dhcp.INCOMPLETE: 1})
+    assert read("", name="not a MAC address") == ([], {dhcp.UNKNOWN_CLIENT: 1})
+
+
 def test_isc_leases():
     held = dhcp.holdings([o + ("dhcpd.leases",) for o in dhcp.read_isc(ISC)])
     assert [(h[0], h[1], h[2], h[3], h[4]) for h in held] == [
