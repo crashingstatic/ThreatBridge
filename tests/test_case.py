@@ -829,6 +829,36 @@ def test_search_bounds_allow_the_ui_rounding(tmp_path):
     assert "10.0.0.3" in {n["id"] for n in r["nodes"]}
 
 
+def test_every_answer_counts_a_flow_at_the_millisecond_it_starts_and_ends(tmp_path):
+    """The UI knows a flow's times rounded down to the millisecond. Whatever is asked about that very millisecond has the
+    flow in it, and a millisecond earlier or two later nothing has."""
+    a, b, start, end = "10.0.0.5", "10.0.0.20", T + 60.0004, T + 7260.0004
+    whole = {"from": iso(T), "to": iso(T + 9000)}
+    one = Flow(a, b, 50000, 445, "tcp", start, end, 9, 900, "x.pcap", "smb", "", 600, 300)
+    c = case_client(tmp_path, [one, flow(b, a, 445, T + 20000)])
+    c.post("/api/compromised", json={"ip": a, "time": iso(T)}, headers=WRITE)
+
+    def counts(lo, hi):
+        """What each answer has of the flow in the time range from lo to hi."""
+        ask = lambda path, **body: c.post(path, json={"range_from": lo, "range_to": hi, **body}, headers=WRITE).get_json()  # noqa: E731
+        pair, drawn = {"src": a, "dst": b, **whole}, [{"source": a, "target": b, **whole}]
+        near = {"ip": a, "direction": "out", "ts": iso(T), "window": "7d"}
+        return {"neighbors": sum(p["count"] for p in ask("/api/neighbors", **near)["peers"]),
+                "neighbors, bytes": sum(p["count"] for p in ask("/api/neighbors", order="bytes", **near)["peers"]),
+                "protocols": sum(p["flows"] for p in ask("/api/protocols")["protocols"]),
+                "contacts": sum(h["flows"] for h in ask("/api/contacts", target=b)["hosts"]),
+                "flagged": sum(p["flows"] for p in ask("/api/flagged")["long"]),
+                "flows": ask("/api/flows", **pair)["total"], "flows listed": len(ask("/api/flows", **pair)["flows"]),
+                "edge": ask("/api/edge", **pair)["count"], "edges": ask("/api/edges", edges=drawn)["edges"][0]["count"],
+                "suspect": ask("/api/suspect", edges=drawn)["edges"][0].get("suspect", 0),
+                "export": len(ask("/api/export", edges=drawn)["flows"])}
+
+    for lo, hi, n in ((T + 60, T + 60, 1), (T, T + 60, 1), (T, T + 59.999, 0), (T + 7260, T + 7260, 1), (T + 7260, T + 9000, 1),
+                      (T + 7260.001, T + 9000, 1), (T + 7260.002, T + 9000, 0), (T + 3600, T + 3601, 1)):
+        found = counts(iso(lo), iso(hi))
+        assert found == dict.fromkeys(found, n), (lo - T, hi - T)
+
+
 # ---- the case database (--db, TB_CASE_DB) -------------------------------------------------
 
 def test_case_db_is_reused_until_the_evidence_changes(tmp_path, monkeypatch):
