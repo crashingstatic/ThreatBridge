@@ -267,11 +267,6 @@ def _file_records(path):
     return found, left
 
 
-def read_nfcapd(paths, workers=1, stage=None, unread=None):
-    """Connections from nfcapd files (records_of)."""
-    return pair_records(records_of(paths, workers, stage, unread))
-
-
 def records_of(paths, workers=1, stage=None, unread=None):
     """The records of nfcapd files: up to `workers` files are read at once, each by its own
     nfdump. `stage` (see progress.py) is told the bytes read; `unread` gets what isn't read

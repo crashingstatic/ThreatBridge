@@ -868,11 +868,11 @@ def test_worker_processes_read_nfcapd_files_in_order(tmp_path, monkeypatch):
         path.with_name(path.name + ".lines").write_text(
             nf_line(start, start + 1, sport) + "\n")
         files.append(str(path))
-    one = netflow.read_nfcapd(files, workers=1)
+    one = pair_records(netflow.records_of(files, workers=1))
     # Files 0 and 2 hold the same connection 100 s apart (TCP idle timeout: 5 min): one flow.
     assert [(f.sport, f.start, f.end, f.packets, f.source) for f in one] == [
         (50000, 1792437101.0, 1792437202.0, 20, files[0]), (50001, 1792437101.0, 1792437102.0, 10, files[1])]
-    assert netflow.read_nfcapd(files, workers=3) == one
+    assert pair_records(netflow.records_of(files, workers=3)) == one
 
 
 class FakePool:
