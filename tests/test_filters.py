@@ -376,6 +376,19 @@ def test_the_store_matches_the_same_flows(stored, seed):
     assert got == want, f.text
 
 
+@pytest.mark.parametrize("text,by_default", [("long", True), ("long AND SMB", True), ("long OR DNS", True), ("NOT long", False),
+                                             ("DNS OR (SMB AND NOT long)", False)])
+def test_the_long_connection_setting_holds_wherever_the_flag_stands(tmp_path, text, by_default):
+    """Two hours are long by default. With the setting at three hours they aren't, in Python as in SQL."""
+    limits, core = F.flag_limits(Config(backend="demo", long_connection="3h")), F.parse(text).core
+    store = FlowStore(str(tmp_path / "case.db"))
+    store.write([Flow("10.0.0.5", "10.0.0.9", 50000, 445, "tcp", T, T + 7200, 10, 1000, "x", "smb")], {}, [])
+    for flags, expect in ((None, by_default), (limits, not by_default)):
+        sql, params = F.to_sql(core, "f.", flags)
+        found, = store._db().execute(f"SELECT count(*) FROM flow AS f WHERE {sql}", params).fetchone()
+        assert F.matches(core, flow_dict(duration=7200.0), flags) is expect is bool(found)
+
+
 def test_a_duration_as_it_is_listed_finds_its_flow(tmp_path):
     """274 of 300 weren't found: the difference of two times isn't exactly the number shown."""
     rng = random.Random(3)
