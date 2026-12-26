@@ -7,7 +7,7 @@ import pytest
 from threatbridge import filters
 from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend, DemoBackend
-from threatbridge.beacons import FLOOR, groups, score
+from threatbridge.beacons import FLOOR, _regularity, groups, score
 from threatbridge.config import Config
 from threatbridge.model import Flow
 from threatbridge.sources.netflow import Record, pair_records
@@ -23,6 +23,13 @@ def jittered(n, period, jitter, rng, t=T):
         starts.append(t)
         t += period * (1 + rng.uniform(-jitter, jitter))
     return starts
+
+
+@pytest.mark.parametrize("values, expect", [      # quartiles 10, 20, 60; how far from 20: 10, 10, 0, 40, 40
+    ([10, 10, 20, 60, 60], (1 - 30 / 50, 1 - 10 / 20, 20, 10)), ([60, 60, 80, 120, 120], (1 - 20 / 60, 1 - 20 / 80, 80, 20)),
+    ([0, 0, 0, 5, 9], (0, 1, 0, 0)), ([7, 7, 7, 7, 90], (1, 1, 7, 0))])
+def test_how_regular_values_are(values, expect):
+    assert _regularity(values) == pytest.approx(expect)
 
 
 def flow(src, dst, dport, start, end=None, nbytes=500, sport=50000):

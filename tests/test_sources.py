@@ -263,7 +263,16 @@ def test_refused_connections_are_told_apart(tmp_path, caplog):
     assert sorted(endpoints(f for f in flows if not f.state)) == [
         (C, 50000, S, 445, "tcp"), (C, 50001, S, 81, "tcp"), (R, 80, S, 50002, "tcp")]
     assert endpoints(f for f in flows if f.state == "refused") == [(C, 50000, S, p, "tcp") for p in range(1000, 1100)]
-    assert "100 refused connection(s) kept off the map" in caplog.text
+    assert "100 refused connection(s) kept off the map" in caplog.messages
+    # What each side sent counts from first to last: a client that answers a refusal, a server that gives up its own answer.
+    said = lambda *flags: [f.state for f in load_packets(tmp_path, [                # noqa: E731
+        (T + i / 100, tcp(C, S, 50000, 445, f) if side else tcp(S, C, 445, 50000, f)) for i, (side, f) in enumerate(flags)])]
+    assert said((1, SYN), (0, RST | ACK), (1, RST)) == ["refused"]
+    assert said((1, SYN), (0, SYN | ACK), (0, RST)) == [""] == said((1, SYN), (1, ACK), (0, RST))
+    # The server's port names the protocol, whichever side is seen first, though the client's port has a name too.
+    ways = [(T, tcp(C, S, 53, 445, SYN)), (T + 1, tcp(S, C, 445, 53, SYN | ACK))]
+    for packets in (ways, [(T, ways[1][1]), (T + 1, ways[0][1])]):
+        assert [(f.src, f.service) for f in load_packets(tmp_path, packets)] == [(C, "smb")]
 
 
 def test_udp_idle_timeout_splits_and_lone_reply_is_flipped(tmp_path):
@@ -665,6 +674,14 @@ def test_pairing_merges_halves_and_orients():
     for records in (refused, refused[::-1]):
         [f] = pair_records(records)
         assert (f.src, f.state) == (C, "refused")
+    # What a side sent counts from its first record to its last.
+    for flags, state in (((SYN, RST | ACK, RST), "refused"), ((SYN | ACK, RST | ACK, RST), "")):
+        [f] = pair_records([rec(*(C, 50000, S, 445) if i != 1 else (S, 445, C, 50000), T + i, T + i, flags=x) for i, x in enumerate(flags)])
+        assert (f.src, f.state) == (C, state)
+    # Its protocol is the server's port's, whichever side was recorded first, though the client's has one too.
+    for i, both in enumerate([[rec(C, 53, S, 445, T, T, flags=SYN), rec(S, 445, C, 53, T, T, flags=SYN | ACK)]] * 2):
+        [f] = pair_records(both[::-1] if i else both)
+        assert (f.src, f.service) == (C, "smb")
     # ... but both halves of a completed connection carry SYN and ACK: then the ports. No
     # well-known port: the half from an ephemeral port is the client's.
     done = FIN | SYN | PSH | ACK
@@ -697,7 +714,7 @@ def test_refused_netflow_connections_are_told_apart(caplog):
     flows = pair_records(scan + kept)
     assert [(f.src, f.dport) for f in flows if not f.state] == [(C, 445)]
     assert [(f.src, f.dport, f.state) for f in flows if f.state] == [(C, p, "refused") for p in range(1000, 1050)]
-    assert "50 refused connection(s) kept off the map" in caplog.text
+    assert "50 refused connection(s) kept off the map" in caplog.messages
     # A firewall denied it, unless another record says it got through.
     denied, passed = rec(C, 50002, S, 3389, T, T)._replace(denied=True, back=0), rec(C, 50002, S, 3389, T + 1, T + 2)
     assert [(f.src, f.state) for f in pair_records([denied])] == [(C, "denied")]
@@ -1021,6 +1038,7 @@ def test_model_helpers():
     assert not model.refused(SYN, SYN | ACK | RST)                     # it sent a SYN-ACK first
     assert not model.refused(SYN | ACK | RST, SYN | ACK)               # established, then reset
     assert not model.refused(SYN | ACK, RST)                           # a SYN-ACK scan's reset
+    assert not model.refused(FIN, RST | ACK) and not model.refused(0, RST | ACK)  # a FIN or NULL scan's
     assert not model.refused(SYN, 0) and not model.refused(SYN | RST, SYN | ACK)  # unanswered; half-open
     # ICMP echo requests and replies count as a SYN and a SYN-ACK.
     assert [model.icmp_flags(1, t) for t in (8, 0, 3)] == [SYN, SYN | ACK, 0]

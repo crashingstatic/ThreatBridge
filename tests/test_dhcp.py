@@ -1,5 +1,6 @@
 """Which machine held which address when (item 5, D27): Windows DHCP server audit logs, ISC
 dhcpd leases, Zeek's dhcp.log, and DHCP messages in captures, from samples written by hand."""
+import gzip
 import json
 import logging
 from datetime import datetime, timezone
@@ -112,12 +113,20 @@ def test_a_name_the_client_chose_cannot_hide_its_lease():
     assert held[1:5] == (B, "x", T, T + 3600)
 
 
+def test_a_name_that_is_a_mac_address():
+    """As printers and phones are often named; and a user may be, where machines log on by theirs."""
+    text = HEADER + "10,05/01/24,12:00:00,Assign,10.0.0.5,66778899AABB,001122334455,001122334455,77,0,,,,,,,,,0\r\n"
+    left = {}
+    assert dhcp.read_windows(text, UTC, left) == [("10.0.0.5", A, "66778899AABB", T, None, "assign")] and left == {}
+
+
 def test_older_windows_logs_have_fewer_columns():
     text = "Microsoft DHCP Service Activity Log\nID Date,Time\nID,Date,Time,Description,IP Address,Host Name,MAC Address\n" \
         "10,05/01/24,12:00:00,Assign,10.0.0.5,ws,001122334455,\n10,05/01/24,12:00:01,Assign,10.0.0.6\n"
     left = {}
     assert dhcp.read_windows(text, UTC, left) == [("10.0.0.5", A, "ws", T, None, "assign")]
     assert left == {dhcp.UNREADABLE: 1}
+    assert dhcp.read_windows("Microsoft DHCP Service Activity Log\n10,05/01/24,12:00:00,Assign,10.0.0.5,ws,001122334455,\n", UTC) == []
 
 
 def test_an_expiry_that_names_no_machine_ends_the_lease():
@@ -236,6 +245,7 @@ def test_what_an_ipv6_lease_lacks():
     assert read(address % ("2001:db8::1", "active", end)) == ([("2001:db8::1", A, None, T, T + 60, "assign"), given], {})
     assert read(address % ("2001:db8::1", "released", end)) == ([("2001:db8::1", A, None, T + 60, None, "release"), given], {})
     assert read(address % ("2001:db8::1", "released", "never")) == ([given], {})                     # says of no time
+    assert read("  iaaddr 2001:db8::1 {\n  }\n") == ([("2001:db8::1", A, None, T, None, "assign"), given], {})
     for lease in (address % ("nowhere", "active", end), address % ("2001:db8::1", "active", "soon")):
         assert read(lease) == ([given], {dhcp.INCOMPLETE: 1})
     # Without a start only an end that has come says something.
@@ -259,9 +269,9 @@ def test_a_lease_cut_short_costs_only_itself():
     client, one = r'\001\000\000\000\000\003\000\001\000\021\"3DU', "  iaaddr 2001:db8::%d {\n    ends never;\n  }\n"
     left = {}
     found = dhcp.read_isc("lease 10.0.0.7 {\n  starts 3 2024/05/01 07:00:00;\n" + whole % (8, B) + "lease 10.0.0.9 {\n" + whole % (10, A) +
-                          "}\n" + six % (client, "  iaaddr 2001:db8::1 {\n" + one % 2) + "lease 10.0.0.11 {\n  starts", left)
+                          "}\n" + six % (client, "  iaaddr 2001:db8::1 {\n" + one % 2) + "lease 10.0.0.11 {\n  starts\n" + 'ia-na "%s" {\n  cltt' % client, left)
     assert [(o[0], o[1]) for o in found] == [("10.0.0.8", B), ("10.0.0.10", A), ("2001:db8::2", A)]
-    assert left == {dhcp.INCOMPLETE: 4}
+    assert left == {dhcp.INCOMPLETE: 5}
 
 
 def test_large_dhcp_files_take_time_in_step_with_their_size():
@@ -288,6 +298,26 @@ def test_zeek_dhcp_log_as_tsv_and_json():
     assert tsv == [("10.0.0.9", A, "ws-042", T, T + 3600, "assign"), ("10.0.0.9", A, None, T + 5200, None, "release")]
     [h] = dhcp.holdings([o + ("dhcp.log",) for o in tsv])
     assert (h[3], h[4]) == (T, T + 3600)                    # released after the lease had ended
+    renewal = dict(rec, client_addr="10.0.0.9", ts=T + 1800)            # the client has the address already, and keeps it
+    assert dhcp.read_zeek(json.dumps(renewal) + "\n") == [("10.0.0.9", A, "ws-042", T + 1800, T + 5400, "assign")]
+    # An address only offered is nobody's. A client may give its full name alone.
+    offered = dict(rec, msg_types=["DISCOVER", "OFFER"])
+    named = dict(rec, host_name="-", client_fqdn="ws-042.corp.example", lease_time="-")
+    left = {}
+    assert dhcp.read_zeek("\n".join(json.dumps(r) for r in (offered, dict(rec, mac="-"), dict(rec, ts="-"), dict(rec, msg_types=5), named)), left) == [
+        ("10.0.0.9", A, "ws-042.corp.example", T, None, "assign")]
+    assert left == {"record(s) without a time or a MAC address": 3}
+
+
+def test_a_compressed_log_cut_short_is_read_as_far_as_it_goes_and_told(tmp_path):
+    rec = {"ts": T, "mac": A, "assigned_addr": "10.0.0.9", "msg_types": ["ACK"]}
+    whole = gzip.compress((json.dumps(rec) + "\n").encode(), mtime=0)
+    left = {}
+    for name, data in (("whole.log.gz", whole), ("cut.log.gz", whole[:-6])):
+        (tmp_path / name).write_bytes(data)
+        path = str(tmp_path / name)
+        assert dhcp.read_file(path, UTC, left) == [("10.0.0.9", A, None, T, None, "assign", path)]
+        assert len(left) == (name == "cut.log.gz"), left
 
 
 def test_holdings_renewals_expiry_and_handover():
@@ -297,25 +327,48 @@ def test_holdings_renewals_expiry_and_handover():
     assert dhcp.holdings(obs) == [("10.0.0.5", A, "a", T, T + 150, ["x", "y"]),
                                   ("10.0.0.5", A, "a", T + 400, T + 450, ["x"]),
                                   ("10.0.0.5", B, "b", T + 450, None, ["z"])]
+    # A release by a machine that no longer has the address ends nobody else's lease.
+    assert [h[1:5] for h in dhcp.holdings([("10.0.0.5", A, None, T, None, "assign", "x"), ("10.0.0.5", B, None, T + 5, None, "assign", "x"),
+                                           ("10.0.0.5", A, None, T + 9, None, "release", "x")])] == [(A, None, T, T + 5), (B, None, T + 5, None)]
+    # Earliest first, whoever they are; what has no end known gets one from a renewal that tells it.
+    assert [h[1:5] for h in dhcp.holdings([("10.0.0.5", B, None, T, None, "assign", "x"), ("10.0.0.5", B, None, T + 5, T + 50, "assign", "x"),
+                                           ("10.0.0.5", A, None, T + 60, T + 90, "assign", "x"), ("10.0.0.5", A, None, T + 70, None, "assign", "x")])] == [
+        (B, None, T, T + 50), (A, None, T + 60, T + 90)]
     held = dhcp.holdings(obs)
     assert dhcp.at(held, T + 120)[1] == A and dhcp.at(held, T + 300) is None and dhcp.at(held, T + 9999)[1] == B
 
 
-def test_dhcp_in_a_capture(tmp_path):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_dhcp_in_a_capture(tmp_path, workers):
     packets = [(T, udp("0.0.0.0", "255.255.255.255", 68, 67, dhcp_message(3, A, hostname="WS-042"))),
                (T + 0.01, udp("10.0.0.1", "10.0.0.5", 67, 68, dhcp_message(5, A, yiaddr="10.0.0.5", lease=86400))),
                (T + 60, tcp("10.0.0.5", "10.0.0.9", 50000, 445, SYN)),
                (T + 60.001, tcp("10.0.0.9", "10.0.0.5", 445, 50000, SYN | ACK)),
                (T + 900, udp("10.0.0.5", "10.0.0.1", 68, 67, dhcp_message(7, A, ciaddr="10.0.0.5"))),
                (T + 901, udp("10.0.0.1", "10.0.0.6", 67, 68, dhcp_message(5, B, yiaddr="10.0.0.5", lease=600))),
-               (T + 902, udp("10.0.0.1", "10.0.0.7", 67, 68, b"\x02junk"))]          # not DHCP: ignored
+               (T + 902, udp("10.0.0.1", "10.0.0.7", 67, 68, b"\x02junk")),           # not DHCP: ignored
+               # A renewal ends nothing, and a client that only looks for a server says its name too.
+               (T + 1000, udp("10.0.0.5", "10.0.0.1", 68, 67, dhcp_message(3, B, ciaddr="10.0.0.5"))),
+               (T + 1001, udp("0.0.0.0", "255.255.255.255", 68, 67, dhcp_message(1, B, hostname="LAPTOP-7")))]
     path = tmp_path / "cap.pcap"
     write_pcap(path, packets)
+    write_pcap(tmp_path / "other.pcap", [(T + 60, tcp("10.0.0.8", "10.0.0.9", 50000, 445, SYN))])
     obs = []
-    sources.read(sources.find([str(path)]), None, 1, None, obs)
+    sources.read(sources.find([str(tmp_path)]), None, workers, None, obs)
     assert dhcp.holdings(dhcp.named(obs)) == [
         ("10.0.0.5", A, "WS-042", T + 0.01, T + 900, [str(path)]),
-        ("10.0.0.5", B, None, T + 901, T + 1501, [str(path)])]
+        ("10.0.0.5", B, "LAPTOP-7", T + 901, T + 1501, [str(path)])]
+
+
+def test_a_message_of_the_protocol_before_dhcp_is_still_a_packet(tmp_path):
+    """BOOTP has no message type; and a client may have a hardware address of another length, or none."""
+    typeless = dhcp_message(1, A, hostname="WS-042").replace(b"\x63\x82\x53\x63\x35\x01\x01", b"\x63\x82\x53\x63")
+    nameless = dhcp_message(5, A, yiaddr="10.0.0.5", lease=600)
+    write_pcap(tmp_path / "cap.pcap", [(T, udp("10.0.0.5", "10.0.0.1", 68, 67, typeless)),
+                                       (T + 1, udp("10.0.0.1", "10.0.0.6", 67, 68, nameless[:2] + b"\0" + nameless[3:]))])
+    obs = []
+    flows = sources.read(sources.find([str(tmp_path / "cap.pcap")]), None, 1, None, obs)
+    assert {f.dst for f in flows if f.src == "10.0.0.1"} == {"10.0.0.5", "10.0.0.6"} and obs == []
 
 
 def test_dhcp_through_a_relay(tmp_path):
@@ -335,12 +388,14 @@ def test_only_an_ack_in_a_capture_is_a_lease(tmp_path):
     """A server offering an address it then gives to nobody, or refusing one, ends no lease."""
     packets = [(T, udp("10.0.0.1", "10.0.0.5", 67, 68, dhcp_message(5, A, yiaddr="10.0.0.5", lease=86400))),
                (T + 600, udp("10.0.0.2", "255.255.255.255", 67, 68, dhcp_message(2, B, yiaddr="10.0.0.5", lease=86400))),
-               (T + 601, udp("10.0.0.2", "255.255.255.255", 67, 68, dhcp_message(6, B, yiaddr="10.0.0.5")))]
+               (T + 601, udp("10.0.0.2", "255.255.255.255", 67, 68, dhcp_message(6, B, yiaddr="10.0.0.5"))),
+               (T + 602, udp("10.0.0.1", "10.0.0.8", 67, 68, dhcp_message(5, B, yiaddr="10.0.0.8")))]        # for no length told
     path = tmp_path / "cap.pcap"
     write_pcap(path, packets)
     obs = []
     sources.read(sources.find([str(path)]), None, 1, None, obs)
-    assert dhcp.holdings(dhcp.named(obs)) == [("10.0.0.5", A, None, T, T + 86400, [str(path)])]
+    assert dhcp.holdings(dhcp.named(obs)) == [("10.0.0.5", A, None, T, T + 86400, [str(path)]),
+                                              ("10.0.0.8", B, None, T + 602, None, [str(path)])]
 
 
 def test_a_lease_takes_the_name_its_client_last_sent():

@@ -151,13 +151,15 @@ def test_elastic_top_peers():
 def test_elastic_activity_asks_for_so_many_connections_at_a_time():
     sent = [("10.0.0.1", f"10.1.{i // 250}.{i % 250}", 1714564800.0, 1714564800.0 + i, None) for i in range(300)]
     edges = [e[:4] for e in sent]
+    # A flow at the very end counts in the last part.
     es = RecordingES({"aggregations": {"src": {"buckets": [{"key": "10.0.0.1", "dst": {"buckets": [
-        {"key": "10.1.0.7", "times": {"buckets": [{"key": 1714564800000, "doc_count": 2}, {"key": 1714564920000, "doc_count": 5}]}},
+        {"key": "10.1.0.7", "times": {"buckets": [{"key": 1714564800000, "doc_count": 2}, {"key": 1714564920000, "doc_count": 5},
+                                                {"key": 1714565100000, "doc_count": 1}, {"key": 1714565160000, "doc_count": 1}]}},
         {"key": "10.9.9.9", "times": {"buckets": [{"key": 1714564800000, "doc_count": 9}]}}]}}]}}})     # not asked about
     be = ElasticBackend(Config(es_url="https://es.example:9200/"))
     be.session = es
     found = be.activity(sent, 1714564800, 60, 6)
-    assert [k for k, got in enumerate(found) if got] == [7] and found[7] == {0: 4, 2: 10}   # both searches said so
+    assert [k for k, got in enumerate(found) if got] == [7] and found[7] == {0: 4, 2: 10, 5: 4}   # both searches said so
     assert [c["json"] for c in es.calls] == [q.es_activity_body(be.cfg, edges[:250], 60), q.es_activity_body(be.cfg, edges[250:], 60)]
     es.calls.clear()
     be.activity(sent, 1714564800, 1, 500)                     # 60,000 numbers in an answer at most
@@ -536,6 +538,14 @@ def test_elastic_protocol_counts_without_zeek_service_names():
         {"key": "icmp", "doc_count": 3}, {"key": "tcp", "doc_count": 4}, {"key": "udp", "doc_count": 1}]}}})
     assert be.protocols(T0, T1)[2] == {"icmp": 3, "unknown": 5}
     assert be.session.calls[0]["json"]["aggs"]["protocols"]["terms"]["field"] == "network.transport"
+
+
+def test_how_long_a_long_connection_is_can_be_set(tmp_path):
+    asked = "/api/flows?src=10.1.0.26&dst=10.0.0.5&from=2024-01-01T11:00:00Z&to=2024-01-01T12:00:00Z"
+    for setting in (3600, 3):
+        c = create_app(Config(backend="demo", work_dir=str(tmp_path), long_connection=f"{setting}s")).test_client()
+        every, long = (c.get(asked + more).get_json()["flows"] for more in ("", "&filter=long"))
+        assert long == [f for f in every if f["duration"] >= setting] and len(every) == 2 and len(long) == 2 * (setting == 3)
 
 
 def test_demo_protocol_counts_follow_the_filter():

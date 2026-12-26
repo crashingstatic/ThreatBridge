@@ -64,7 +64,7 @@ class Hashing:
         self.settings = dict(p[len(SETTING):].split("=", 1) for p, _, _ in manifest if p.startswith(SETTING))
         self.stats = {p: _stat(p) for p, _, _ in self.files}          # as hashing began
         self.total = sum(s[0] for s in self.stats.values() if s)
-        self.hashed, self.digests, self.errors, self.done = 0, {}, {}, False
+        self.hashed, self.digests, self.unreadable, self.done = 0, {}, set(), False
         self.started = time.monotonic()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, daemon=True, name="evidence-hashing")
@@ -84,9 +84,9 @@ class Hashing:
                         digest.update(chunk)
                         with self.lock:
                             self.hashed += len(chunk)
-            except OSError as e:
+            except OSError:
                 with self.lock:
-                    self.errors[path] = e.strerror or str(e)
+                    self.unreadable.add(path)
                 continue
             with self.lock:
                 self.digests[path] = digest.hexdigest()
@@ -108,7 +108,7 @@ class Hashing:
             files = []
             for path, size, mtime in self.files:
                 now = self.stats[path]
-                if now is None or path in self.errors:
+                if now is None or path in self.unreadable:
                     state = "missing"
                 else:
                     state = "unchanged" if now == (size, mtime) else "changed"

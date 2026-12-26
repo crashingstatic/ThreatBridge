@@ -19,15 +19,11 @@ FLOOR = 5     # flows a group needs to be scored at all
 
 
 def _regularity(values):
-    """(symmetry, spread, median, median absolute deviation) of `values`, each score 0 to 1."""
+    """(symmetry, spread, median, median absolute deviation) of `values` (none below 0), the first two 0 to 1."""
     q1, q2, q3 = quantiles(values, n=4, method="inclusive")
     symmetry = 1.0 if q3 == q1 else 1.0 - min(1.0, abs((q3 + q1 - 2 * q2) / (q3 - q1)))
     mad = median(abs(v - q2) for v in values)
-    if q2 > 0:
-        spread = max(0.0, 1.0 - mad / q2)
-    else:
-        spread = 1.0 if mad == 0 else 0.0
-    return symmetry, spread, q2, mad
+    return symmetry, 1.0 - mad / q2 if q2 else 1.0, q2, mad      # mad: at most q2, as half of the values are from 0 to q2
 
 
 def score(starts, sizes):

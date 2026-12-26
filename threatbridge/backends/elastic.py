@@ -235,7 +235,7 @@ class ElasticBackend:
         named, about = aggs.get("peers", {}), aggs.get("distinct", {}).get("value")
         buckets, short = named.get("buckets", []), named.get("doc_count_error_upper_bound") or 0
         every = len(buckets) < many and not short
-        most_left_out = 0 if every or not buckets else short + buckets[-1]["doc_count"]
+        most_left_out = short + buckets[-1]["doc_count"] if buckets else 0
         if short and buckets:
             again = self._search(es_top_body(*what, many, exclude, clause, [b["key"] for b in buckets]))
             buckets = again.get("peers", {}).get("buckets", [])

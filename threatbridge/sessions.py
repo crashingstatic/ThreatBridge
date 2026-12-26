@@ -51,9 +51,9 @@ def _too_deep(doc):
 
 
 class SessionStore:
-    def __init__(self, directory, history=None):
+    def __init__(self, directory):
         self.directory = directory
-        self.history = history
+        self.history = None             # where changes are logged (history.History), if anywhere
 
     def _file(self, name):
         """A name that would make too long a file name (file systems take 255 bytes) is kept in the file only."""

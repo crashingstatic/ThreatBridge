@@ -180,6 +180,13 @@ def test_what_follows_a_reset_belongs_to_the_connection(tmp_path, after_reset):
     assert [(b["src"], b["dst"], b["flows"]) for b in c.get("/api/flagged").get_json()["beacons"]] == [(A, OUTSIDE, 40)]
 
 
+def test_what_comes_long_after_a_reset_is_another_connection(tmp_path):
+    one = session(A, OUTSIDE, 50000, 443, T, reset=True)
+    late = one[-1][0] + 60
+    pcap(tmp_path / "a.pcap", frames(one + [(late, tcp(A, OUTSIDE, 50000, 443, PSH | ACK, b"x")), (late + 1, tcp(OUTSIDE, A, 443, 50000, ACK))]))
+    assert [(f.src, f.packets) for f in flows(tmp_path / "a.pcap")] == [(A, len(one)), (A, 2)]
+
+
 # ---- damaged captures ----------------------------------------------------------------------------
 
 def many(n=1000):
@@ -228,6 +235,47 @@ FRAGMENT = ethernet(ip6("2001:db8::5", "2001:db8::9", 44, b"\x3c\0\0\1\0\0\0\7" 
 def test_an_ipv6_extension_header_stops_nothing(tmp_path, packet):
     pcap(tmp_path / "a.pcap", GOOD + [(T + 1, packet)])
     assert (A, 50000, SERVER, 80) in ends(flows(tmp_path / "a.pcap"))
+
+
+def extension(following, units, fill=b"\0"):       # an option header: 8 bytes, and `units` times 8 more
+    return bytes([following, units]) + fill * (6 + 8 * units)
+
+
+SEGMENT = tcp_segment("2001:db8::5", "2001:db8::9", 50000, 445, SYN)
+AUTHENTICATION = b"\x06\x04" + b"\0" * 22            # its length is in units of 4, less two: 24 bytes
+
+
+@pytest.mark.parametrize("kind, before", [
+    (0, extension(6, 0)), (43, extension(6, 2)), (60, extension(6, 1, b"\x05")), (51, AUTHENTICATION),
+    (0, extension(60, 1) + extension(51, 0) + AUTHENTICATION), (44, b"\x06\0\0\1\0\0\0\7")])
+def test_where_a_packet_starts_behind_ipv6_extension_headers(kind, before):
+    whole = b"\xee" * 14 + ip6("2001:db8::5", "2001:db8::9", kind, before + SEGMENT)
+    found = packets.internet(whole + b"\0" * 6, 14)                            # padded, as short frames are
+    assert (found.protocol, found.size, found.start, found.end) == (
+        6, 40 + len(before) + len(SEGMENT), len(whole) - len(SEGMENT), len(whole))
+    assert packets.ports(whole, found) == (50000, 445)
+
+
+def test_the_shortest_headers_there_are():
+    """A packet that is no more than its header, and one cut a byte short of it."""
+    four, six = ip4(A, SERVER, 47, b""), ip6("2001:db8::5", "2001:db8::9", 59, b"")
+    assert [(p.protocol, p.size, p.start, p.end) for p in (packets.internet(four, 0), packets.internet(six, 0))] == [
+        (47, 20, 20, 20), (59, 40, 40, 40)]
+    for cut in (four[:-1], six[:-1]):
+        with pytest.raises(ValueError):
+            packets.internet(cut, 0)
+    jumbo = bytearray(P6)                                 # length 0: as much as was captured
+    jumbo[4:6] = b"\0\0"
+    found = packets.internet(b"\xee" * 14 + bytes(jumbo), 14)
+    assert (found.size, found.end) == (len(P6), 14 + len(P6))
+    assert packets.internet(ip4(A, SERVER, 1, b""), 0).start == 20         # an ICMP message that wasn't captured still is a packet
+    # A TCP header without options is whole; one that says it is shorter than it can be has no payload.
+    frame = P4 + b"GET /"
+    whole = packets.internet(frame, 0)._replace(end=len(frame))
+    assert packets.tcp(frame, whole)[:2] == (SYN, b"GET /") and packets.tcp(P4, packets.internet(P4, 0))[2] is not None
+    wrong = bytearray(frame)
+    wrong[32] = 0x40
+    assert packets.tcp(bytes(wrong), whole)[:2] == (SYN, b"")
 
 
 @pytest.mark.parametrize("workers", [1, 2])

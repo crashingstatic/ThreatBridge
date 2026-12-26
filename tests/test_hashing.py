@@ -82,6 +82,18 @@ def test_a_file_that_can_t_be_read_stops_no_other(tmp_path):
     assert r["files"][3]["modified"] == "2024-05-01T12:00:00.123Z"                 # UTC, whatever the server's own time
 
 
+def test_how_long_the_hashing_still_takes(tmp_path, monkeypatch):
+    from threatbridge import hashing
+    (tmp_path / "a").write_bytes(b"x" * 400)
+    clock = [100.0]
+    monkeypatch.setattr(hashing.time, "monotonic", lambda: clock[0])
+    h = hashing.Hashing([(str(tmp_path / "a"), 400, 0)])
+    left = []
+    for clock[0], h.hashed in ((100.5, 100), (101, 0), (101, 100), (106, 300), (108, 500)):
+        left.append(h.report()["left"])
+    assert left == [None, None, 3.0, 2.0, 0.0]       # too soon, nothing read, 100 a second, 50 a second, a file that grew
+
+
 def test_a_case_given_flows_has_no_files(tmp_path):
     from threatbridge.model import Flow
     cfg = Config(backend="case", live_dns=False, compromised_file=str(tmp_path / "c.json"))

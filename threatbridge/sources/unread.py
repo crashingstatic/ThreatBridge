@@ -79,8 +79,8 @@ class Unread:
             log.log(logging.WARNING if ask else logging.INFO, "not read: %s", item)
         self.items.append(item)
 
-    def failed(self, path, error, ask=True):
-        self.whole(path, error.reason if isinstance(error, Failed) else why(error), ask)
+    def failed(self, path, error):
+        self.whole(path, error.reason if isinstance(error, Failed) else why(error))
 
     def part(self, path, reason, count=None):
         item = NotRead(as_name(path), reason, count, reading=self.reading)

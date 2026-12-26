@@ -165,9 +165,11 @@ def test_a_log_s_header_says_how_it_is_written(sep, head):
 
 def test_a_line_that_can_t_be_read_costs_only_itself():
     left = {zeek.UNREADABLE: 1}
-    text = ["1\ta", "2\tb", "", "#fields\tts\tquery", "3\tc", '{"ts": 4', '{"ts": 5}', '{"ts": 6, "id": {"orig_h": "h"}}', "7\td"]
-    assert list(zeek.parsed(text, left)) == [{"ts": "3", "query": "c"}, {"ts": 5}, {"ts": 6, "id.orig_h": "h"}, {"ts": "7", "query": "d"}]
+    text = ["1\ta", "2\tb", "", "#fields\tts\tquery", "3\tc", '{"ts": 4', '{"ts": 5}', '{"ts": 6, "id": {"orig_h": "h"}}', "7\t\n"]
+    assert list(zeek.parsed(text, left)) == [{"ts": "3", "query": "c"}, {"ts": 5}, {"ts": 6, "id.orig_h": "h"}, {"ts": "7", "query": ""}]
     assert left == {zeek.UNREADABLE: 4}
+    left = {}
+    assert list(zeek.parsed(["1\ta", "{", "{"], left)) == [] and left == {zeek.UNREADABLE: 3}
 
 
 def test_a_file_is_a_zeek_log_by_its_header():
@@ -185,7 +187,7 @@ def test_a_conn_log_that_fails_costs_only_itself(tmp_path, caplog):
     with caplog.at_level(logging.INFO):
         flows = zeek.read_conn([str(p) for p in reversed(logs)], 1, lambda size, what: told.append((size, what)), in_order, unread, seen)
     assert (len(flows), sorted(seen)) == (10, [str(logs[0]), str(logs[2])])
-    assert "2 refused connection(s) kept off the map" in caplog.text
+    assert "2 refused connection(s) kept off the map" in caplog.messages
     size = logs[0].stat().st_size
     assert told == [(size, "Zeek log 1 of 3, 5 connections"), (0, "Zeek log 2 of 3, 5 connections"), (size, "Zeek log 3 of 3, 10 connections")]
     assert [(i.file, i.reason, i.count) for i in unread.items] == [

@@ -66,6 +66,8 @@ cd mutants && MUTANT_UNDER_TEST=<name> python -m pytest -x -q tests/test_zeek.py
 
 Survivors that need no test change only text (log messages, help, the case of SQL keywords), speed (caches, searches cut short, worker processes), the demo backend's made-up data, or nothing (a tie between equal choices, a default nobody relies on).
 
+The last full run, in December 2026, made 21,492 changes to `threatbridge/`; the tests catch about 92% of them.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request, and on every push to `master`:

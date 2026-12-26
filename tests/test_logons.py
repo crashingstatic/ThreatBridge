@@ -169,13 +169,13 @@ def test_names_from_dhcp_dns_and_a_hosts_file(tmp_path):
 def test_the_hosts_file_comes_first():
     held = [(WS, A, "fs01", T, None, ["dhcpd.leases"]), ("10.0.0.40", A, "dc01.lab.example", T, None, ["dhcpd.leases"])]
     dns = {"fs01.corp.example": {"10.0.0.50": [T, T]}, "dc01.corp.example": {DC: [T, T]}}
-    names = logons.Names(held, dns, {"fs01.corp.example": [FS], "dc01.lab.example": ["10.0.0.60"], "nas": ["10.0.0.70"],
+    names = logons.Names(held, dns, {"fs01.corp.example": [FS], "dc01.lab.example": ["10.0.0.60"], "nas": ["10.0.0.70"], "san.lab.example.": ["10.0.0.73"],
                                      "two": ["10.0.0.71", "10.0.0.72"]})
     assert [names.resolve(n, T) for n in ("fs01", "FS01.corp.example.", "nas", "nas.corp.example")] == [
         FS, FS, "10.0.0.70", "10.0.0.70"]
     # Another domain's host with the same first label isn't the one meant.
     assert names.resolve("dc01.corp.example", T) != "10.0.0.60" and names.resolve("dc01.lab.example", T) == "10.0.0.60"
-    assert names.resolve("two", T) is None
+    assert names.resolve("two", T) is None and names.resolve("san.lab.example", T) == names.resolve("san", T) == "10.0.0.73"
 
 
 def test_the_edges_of_what_names_a_host():
@@ -229,9 +229,14 @@ def test_one_user_has_one_name():
     assert set(shown(*spelled).values()) == {"CORP\\alice"}
     # Only the DNS name seen: the first spelling.
     assert set(shown(*spelled[:2]).values()) == {"alice@CORP.EXAMPLE"}
+    assert shown("CORP\\a\\b", "corp\\A\\B") == {"CORP\\a\\b": "CORP\\a\\b", "corp\\A\\B": "CORP\\a\\b"}      # not a name Windows allows
     # A short name that isn't the DNS name's first label: the SID says whose it is.
     named = shown(("CONTOSO\\alice", SID), ("corp.contoso.example\\alice", SID), "bob@corp.contoso.example", "CONTOSO\\bob")
     assert named["corp.contoso.example\\alice"] == "CONTOSO\\alice" and named["bob@corp.contoso.example"] == "CONTOSO\\bob"
+    # The SID may be known of one spelling only, and the short name of another user only.
+    assert set(shown(("CORP\\alice", SID), "alice@corp.example").values()) == {"CORP\\alice"}
+    assert shown("CORP\\bob", "alice@corp.example", "corp.example\\Alice") == {
+        "CORP\\bob": "CORP\\bob", "alice@corp.example": "alice@corp.example", "corp.example\\Alice": "alice@corp.example"}
 
 
 def test_users_who_only_look_alike_keep_their_names():
@@ -339,6 +344,9 @@ def test_blank_lines_and_incomplete_events_in_json_lines(tmp_path):
     path.write_text(jsonl(logon("FS01", T, "alice", WS)) + "\n  \n[1]\n" + jsonl(logon("", T, "alice", WS), logon("FS01", T, "bob", WS)))
     assert [(c.account, c.source) for c in logons.read_file(path, left)] == [("CORP\\alice", path), ("CORP\\bob", path)]
     assert left == {logons.INCOMPLETE: 1, logons.UNREADABLE: 1}
+    whole, left = gzip.compress(path.read_bytes(), mtime=0), {}
+    (tmp_path / "cut.jsonl.gz").write_bytes(whole[:-6])
+    assert len(logons.read_file(tmp_path / "cut.jsonl.gz", left)) == 2 and "its compressed data is cut off" in left
 
 
 def test_evtx_files_cut_off_or_compressed(tmp_path, monkeypatch):

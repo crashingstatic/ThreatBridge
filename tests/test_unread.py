@@ -2,7 +2,9 @@
 is read, what isn't is named, and the analyst is asked before going on without a file."""
 import gzip
 import io
+import itertools
 import json
+import logging
 import os
 import random
 import struct
@@ -20,7 +22,7 @@ from threatbridge.config import Config
 from threatbridge.model import SourceError, Stopped
 from threatbridge.progress import ask_to_skip
 from threatbridge.sources import dhcp, finding, pcap, pcapfile
-from threatbridge.sources.unread import NoRoom, NotRead, Unread, named
+from threatbridge.sources.unread import NoRoom, NotRead, Unread, attempt, named
 
 A, B, SERVER = "10.0.0.5", "10.0.0.77", "10.0.0.9"
 
@@ -108,6 +110,8 @@ def test_a_damaged_record_is_counted_with_its_size(tmp_path):
     lost = starts[41] - starts[40] + starts[91] - starts[90]
     assert len(flows) == 20 and sum(f.packets for f in flows) == 158
     assert left == [f"a.pcap: 2 damaged part(s), {lost} bytes, skipped"]
+    with pcap.File(path) as file:                     # and changes nothing about the packet before it
+        assert [t for t, _, _ in pcapfile.read(file, {})] == pytest.approx([t for i, (t, _) in enumerate(many(20)) if i not in (40, 90)], abs=1e-6)
 
 
 def test_gaps_and_steps_in_time_are_no_damage(tmp_path):
@@ -157,6 +161,54 @@ def test_a_cut_capture_says_so(tmp_path):
         path.write_bytes(whole[:cut])
         flows, left = read(path)
         assert flows[0].packets == 7 and left == ["a.pcap: the capture is cut off after its last whole packet"]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_capture_that_can_t_be_read_costs_only_itself(tmp_path, workers):
+    rawbytes.pcap(tmp_path / "a.pcap", GOOD)
+    (tmp_path / "b.pcap").write_bytes(b"\xd4\xc3\xb2\xa1" + bytes(4))
+    rawbytes.pcap(tmp_path / "c.pcap", many(2), linktype=147)                      # one ThreatBridge doesn't know
+    flows, left = read(tmp_path, workers=workers)
+    assert ends(flows) == [(A, 50000, SERVER, 80)] and len(left) == 2
+    assert left[0].startswith("b.pcap: ") and left[1] == "c.pcap: unsupported link type 147"
+
+
+def test_a_fault_of_the_reader_costs_the_rest_of_a_capture(tmp_path, monkeypatch, caplog):
+    """The packets before it are kept. The log has where a fault was, but not for a file that just can't be read."""
+    rawbytes.pcap(tmp_path / "a.pcap", many(3))
+    whole, _ = read(tmp_path)
+    frames_of = pcap._frames
+
+    def fails(*args):
+        yield from itertools.islice(frames_of(*args), 9)
+        raise ValueError("no such thing")
+    monkeypatch.setattr(pcap, "_frames", fails)
+    flows, left = read(tmp_path)
+    assert ends(flows) == ends(whole)[:2] and left == ["a.pcap: the rest can't be read (ValueError: no such thing)"]
+    caplog.clear()
+    assert attempt(lambda path: 1 / 0, "a.pcap").reason == "can't be read (ZeroDivisionError: division by zero)"
+    assert [r.exc_info[0] for r in caplog.records] == [ZeroDivisionError]
+    caplog.clear()
+    assert attempt(open, str(tmp_path / "none")).reason == "can't be read (No such file or directory)"
+    quiet = Unread(quiet=True)
+    quiet.whole("a.pcap", "empty")
+    assert said(quiet.items) == ["a.pcap: empty"] and not caplog.records
+
+
+def test_a_damaged_block_is_counted_with_its_size(tmp_path):
+    path = tmp_path / "a.pcapng"
+    rawbytes.pcapng(path, [(round(t * 1e6), f) for t, f in many(20)])
+    data = bytearray(path.read_bytes())
+    blocks, at = [], 0
+    while at < len(data):
+        blocks.append((at, size := int.from_bytes(data[at + 4:at + 8], "little")))
+        at += size
+    lost = [blocks[40], blocks[90]]
+    for at, _ in lost:
+        data[at + 7] = 0x7f                           # its length: 2 GB
+    path.write_bytes(data)
+    flows, left = read(path)
+    assert sum(f.packets for f in flows) == 158 and left == [f"a.pcapng: 2 damaged part(s), {sum(n for _, n in lost)} bytes, skipped"]
 
 
 def test_impossible_times_are_dropped(tmp_path):
@@ -228,13 +280,15 @@ def test_no_room_for_temporary_files_stops_the_case(tmp_path, monkeypatch):
 
 # ---- frames that carry no IP, and DNS over TCP (item 13) -----------------------------------------
 
-def test_what_isnt_ip_is_counted_by_kind(tmp_path):
-    odd = [ethernet(b"\0" * 46, ethertype=kind) for kind in (0x88e5, 0x8137, 0x8137, 0x1234, 0x0806, 0x88cc)]
+def test_what_isnt_ip_is_counted_by_kind(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="threatbridge")
+    odd = [ethernet(b"\0" * 46, ethertype=kind) for kind in (0x88e5, 0x8137, 0x8137, 0x1234, 0x0806, 0x88cc, 0x0806)]
     rawbytes.pcap(tmp_path / "a.pcap", GOOD + [(T + 1, f) for f in odd])
     flows, left = read(tmp_path / "a.pcap")
     assert flows[0].packets == 8 and sorted(left) == [
         "a.pcap: 1 frame(s) that aren't IP: MACsec (encrypted)", "a.pcap: 1 frame(s) that aren't IP: type 0x1234",
         "a.pcap: 2 frame(s) that aren't IP: IPX"]                    # ARP and LLDP: nothing the map would show
+    assert "a.pcap: 2 frame(s) of ARP" in caplog.text and "a.pcap: 1 frame(s) of LLDP" in caplog.text
 
 
 def answer(name, *ips):
@@ -244,8 +298,8 @@ def answer(name, *ips):
     return struct.pack("!H", len(body)) + body
 
 
-def segment(seq, payload, flags=PSH | ACK):
-    head = struct.pack("!HHIIHHHH", 53, 40000, seq & 0xffffffff, 1, 5 << 12 | flags, 65535, 0, 0)
+def segment(seq, payload, flags=PSH | ACK, ports=(53, 40000)):
+    head = struct.pack("!HHIIHHHH", *ports, seq & 0xffffffff, 1, 5 << 12 | flags, 65535, 0, 0)
     return ethernet(ip4("10.0.0.1", A, 6, head + payload))
 
 
@@ -266,6 +320,13 @@ def test_dns_over_tcp(tmp_path, start):
     dns = {}
     read(tmp_path / "a.pcap", dns=dns)
     assert set(dns) == {"two.example"}
+    # Two clients asking at once; and what isn't from a DNS server's port is nobody's answer.
+    rawbytes.pcap(tmp_path / "a.pcap", [(T, segment(seq, first[:20])), (T + 1, segment(seq + 9, second[:20], ports=(53, 40001))),
+                                        (T + 2, segment(seq + 20, first[20:])), (T + 3, segment(seq + 29, second[20:], ports=(53, 40001))),
+                                        (T + 4, segment(seq, answer("three.example", "192.0.2.4"), ports=(8053, 40002)))])
+    dns = {}
+    read(tmp_path / "a.pcap", dns=dns)
+    assert set(dns) == {"one.example", "two.example"}
 
 
 # ---- which files are read (item 14) --------------------------------------------------------------
@@ -454,18 +515,18 @@ def test_what_nfdump_couldnt_read_is_told(tmp_path, monkeypatch):
         for kind, text in (("lines", lines), ("err", err), ("rc", str(rc))):
             (d / f"{name}.{kind}").write_text(text)
     good = nf_line(T, T + 1, 50000) + "\n"
-    nfcapd("nfcapd.1", good + "1|2|3\n")
+    nfcapd("nfcapd.1", good + "\n1|2|3\n" + "4|5|6\n" + good.replace("50000", "50004"))
     nfcapd("nfcapd.2", "No matching flows\n")
     nfcapd("nfcapd.3", nf_line(T + 9, T + 10, 50001) + "\n", "Skip unknown record type 99\n")
-    nfcapd("nfcapd.4", nf_line(T + 19, T + 20, 50002) + "\n", "Short read\n", 255)
+    nfcapd("nfcapd.4", nf_line(T + 19, T + 20, 50002) + "\n" + nf_line(T + 21, T + 22, 50003) + "\n", "Short read\n", 255)
     nfcapd("nfcapd.5", "", "Open file failed\n", 1)
     unread = Unread()
     flows = sources.read({"pcap": [], "nfcapd": [str(d / f"nfcapd.{i}") for i in range(1, 6)]}, unread=unread)
-    assert [f.sport for f in flows] == [50000, 50001, 50002]
+    assert [f.sport for f in flows] == [50000, 50004, 50001, 50002, 50003]
     assert [(os.path.basename(i.file), i.reason, i.count, i.whole) for i in unread.items] == [
-        ("nfcapd.1", "record(s) that nfdump printed can't be read", 1, False),
+        ("nfcapd.1", "record(s) that nfdump printed can't be read", 2, False),
         ("nfcapd.3", "nfdump says: Skip unknown record type 99", None, False),
-        ("nfcapd.4", "nfdump failed: Short read; the 1 record(s) before that are read", None, False),
+        ("nfcapd.4", "nfdump failed: Short read; the 2 record(s) before that are read", None, False),
         ("nfcapd.5", "nfdump failed: Open file failed", None, True)]
 
 
@@ -516,16 +577,17 @@ def test_damaged_parts_are_told_not_asked(tmp_path, folder):
 def test_a_reopened_case_keeps_the_list_and_asks_only_about_what_is_new(tmp_path, folder):
     (folder / "b.pcap").write_bytes(b"")
     (folder / "c.pcap").write_bytes(b"\xd4\xc3\xb2\xa1" + b"\0" * 4)
+    rawbytes.pcap(folder / "e.pcap", [*GOOD, (T + 1, ethernet(b"\0" * 46, ethertype=0x8137))])
     asked, cfg = [], config(tmp_path, folder, case_db=str(tmp_path / "case.db"))
     first = CaseBackend(cfg, go_on=lambda text: asked.append(text) or True).summary()["unread"]
     assert len(asked) == 2
     again = CaseBackend(cfg, go_on=lambda text: asked.append(text) or True).summary()["unread"]
-    assert len(asked) == 2 and again == first
+    assert len(asked) == 2 and again == first and [i["count"] for i in first["list"] if i["count"]] == [1]
     (folder / "b.pcap").unlink()
     (folder / "d.pcap").write_bytes(b"")
     third = CaseBackend(cfg, go_on=lambda text: asked.append(text) or True).summary()["unread"]
     assert asked[2:] == [f"  {folder / 'd.pcap'}: empty"]
-    assert {os.path.basename(i["file"]) for i in third["list"]} == {"c.pcap", "d.pcap"}
+    assert {os.path.basename(i["file"]) for i in third["list"]} == {"c.pcap", "d.pcap", "e.pcap"}
 
 
 def test_installing_nfdump_reads_the_files_it_was_missing_for(tmp_path, folder, monkeypatch):

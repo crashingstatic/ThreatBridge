@@ -324,13 +324,14 @@ def test_too_few_that_agree_say_nothing():
     assert round(clock.behind) == 30 and shift and (clock.shared, clock.agreeing) == (40, 34)
 
 
-def test_one_stretch_that_agrees_does_not_speak_for_the_rest():
-    # Five stretches of twelve connections; in the second alone all are 30 seconds apart.
+@pytest.mark.parametrize("agree", [(1,), (1, 3)])
+def test_stretches_that_agree_do_not_speak_for_the_most(agree):
+    # Five stretches of twelve connections; only in these are all 30 seconds apart.
     one, other = Starts(), Starts()
     for k in range(60):
         key, t = k.to_bytes(12, "big"), T + 720 * (k // 12) + 60 * (k % 12)
         one.add(key, t)
-        other.add(key, t - 30 if k // 12 == 1 else t + 100 * k)
+        other.add(key, t - 30 if k // 12 in agree else t + 100 * k)
     assert [shift for _, shift in clocks.measure([Source("a", 1, one), Source("b", 1, other)])] == [None, None]
 
 
@@ -366,6 +367,10 @@ def test_sources_are_linked_through_others_and_most_of_them_set_the_time():
     assert [c.reference for c, _ in out] == [True, False, False, True] and [c.group for c, _ in out][:3] == [0, 0, 0]
     assert round(out[1][0].behind) == 30 and round(out[2][0].behind) == 0 and not out[2][0].corrected
     assert out[3][0].group == 1 and out[3][1] is None
+    # Those compared with nothing have a group each, and come last.
+    out = [c for c, _ in clocks.measure([seen("x", [], right, rng), seen("y", [], right, rng), seen("a", one, right, rng), seen("c", one, wrong, rng)])]
+    assert sorted(c.group for c in out) == [0, 0, 1, 2] and [c.name for c in clocks.by_group(out)] == ["a", "c", "x", "y"]
+    assert [c.name for c in clocks.by_group([Clock("x", 1, 0, True), Clock("c", 1, 1, False), Clock("a", 1, 1, True)])] == ["a", "c", "x"]
 
 
 def test_every_source_keeps_the_same_connections_of_too_many(monkeypatch):
@@ -398,7 +403,7 @@ def test_the_tolerance():
 def test_the_difference_in_words():
     said = lambda a, b: clocks.behind(Clock("x", 1, 0, False, a, b))  # noqa: E731
     assert said(30, 30.01) == "30.0 s behind" and said(-3600, -3600) == "3,600.0 s ahead"
-    assert said(29.8, 31.2) == "29.8 s behind at first, 31.2 s at last"
+    assert said(29.8, 31.2) == "29.8 s behind at first, 31.2 s at last" and said(0.2, 0.3) == "0.2 s behind at first, 0.3 s at last"
 
 
 @pytest.mark.parametrize("captures,together", [
@@ -417,7 +422,7 @@ def test_which_captures_one_sensor_wrote(captures, together):
 
 def test_which_zeek_logs_one_sensor_wrote():
     same = ["/z/conn.log", "/z/2024-05-01/conn.12:00:00-13:00:00.log.gz", "/z/dns.12:00:00-13:00:00.log.gz", "/z/dhcp.log",
-            "/z/2024-05-02/conn.log", "/z/conn.2024-05-01-10-00-00.log", "/z/conn-24-05-01_10.00.00.log"]
+            "/z/2024-05-02/conn.log", "/z/conn.2024-05-01-10-00-00.log", "/z/conn-24-05-01_10.00.00.log", "/z/conn.240501.log"]
     assert len(set(map(clocks.zeek_sensor, same))) == 1
     others = ["/y/conn.log", "/z/conn1.log", "/z/conn2.log", "/z/conn-dmz.log", "/z/core-conn.log"]
     assert len(set(map(clocks.zeek_sensor, [same[0], *others]))) == 6

@@ -251,6 +251,18 @@ def test_threat_line_caps_both_directions():
     assert up.truncated and down.truncated and len(down.allowed) == 2
 
 
+def test_threat_line_leaves_a_marked_host_only_while_the_attacker_was_active_on_it():
+    # p -> a before and after p's time, long before a -> b; b -> q -> z likewise.
+    g = build_graph([f("p", "a", 0), f("o", "a", 0), f("a", "b", 100 * DAY), f("b", "q", 101 * DAY), f("q", "z", 101 * DAY + H),
+                     f("q", "y", 200 * DAY)])
+    line = lambda marks, **kw: [set(r.via) for r in analysis.threat_line(      # noqa: E731
+        g, "a", "b", 100 * DAY, 100 * DAY, W, 6, marks=marks, **kw)]
+    assert line(at(a=None)) == [{"p", "o"}, {"q", "z"}]                         # a marked host may be left at any later time
+    assert line(at(a=None, p=10, q=102 * DAY)) == [{"o"}, {"q", "y"}]
+    assert line(at(a=None, p=10, q=102 * DAY), slack=10) == [{"p", "o"}, {"q", "y"}]
+    assert line(at(a=None, p=10, q=101 * DAY + 2 * H), slack=2 * H) == [{"p", "o"}, {"q", "z", "y"}]
+
+
 def test_threat_line_with_no_selected_flows_reaches_nothing():
     up, down = analysis.threat_line(G, "ws", "fs", 5 * H, 4 * H, W, 6)
     assert up.via == {} and down.via == {}

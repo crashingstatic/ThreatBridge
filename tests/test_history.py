@@ -102,6 +102,11 @@ def test_unmarking_one_flow_is_logged_with_what_it_took(ask):
     assert logged(ask)[0] == ("bob", "unmark", f"the flow {A} → {B} at 2024-05-01T12:00:00.000Z")
     was = json.loads((ask.folder / "changes.jsonl").read_text().splitlines()[-1])["was"]
     assert [(m["sport"], m["note"], m["by"]) for m in was] == [(50000, "psexec", "alice")]
+    # What a mark made anew replaced is kept too.
+    ask("bob", "POST", "/api/compromised", {"ip": B, "note": "EDR alert"})
+    ask("alice", "POST", "/api/compromised", {"ip": B, "note": "false alarm"})
+    was = json.loads((ask.folder / "changes.jsonl").read_text().splitlines()[-1])["was"]
+    assert [(m["ip"], m["note"], m["by"]) for m in was] == [(B, "EDR alert", "bob")]
     # A host's own mark, without marked flows: nothing said of any.
     ask("bob", "POST", "/api/compromised", {"ip": C})
     ask("bob", "DELETE", "/api/compromised", {"ip": C})
@@ -283,6 +288,8 @@ def test_a_map_saved_again_meanwhile_is_not_replaced_or_deleted_unseen(ask):
     r = ask("bob", "POST", "/api/sessions", {"name": "case", "map": {"n": 2}}, status=409)
     assert r["there"] == seen == {"name": "case", "saved": "2024-05-01T12:00:00.000Z", "by": "alice"}
     now = ask("bob", "POST", "/api/sessions", {"name": "case", "map": {"n": 2}, "replaces": seen["saved"]})
+    was = json.loads((ask.folder / "changes.jsonl").read_text().splitlines()[-1])["was"]
+    assert (was["name"], was["by"], was["saved"]) == ("case", "alice", seen["saved"])
     r = ask("alice", "POST", "/api/sessions", {"name": "case", "map": {"n": 3}, "replaces": seen["saved"]}, status=409)
     assert r["error"] == "the map 'case' has been saved again since" and r["there"]["by"] == "bob"
     r = ask("alice", "DELETE", "/api/sessions", {"name": "case", "saved": seen["saved"]}, status=409)

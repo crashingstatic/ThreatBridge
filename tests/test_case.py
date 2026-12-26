@@ -99,6 +99,10 @@ def test_store_queries(tmp_path):
                                                                        {445: 1, 3389: 1}, ["rdp", "smb"])
     assert store.edge("10.0.0.1", H, [(-float("inf"), float("inf"))])[0] == 3
     assert store.flow_at("10.0.0.2", H, T + 40) == FLOWS[3]
+    # A port's flows are counted together whatever was spoken on it.
+    other = FlowStore(str(tmp_path / "two.db"))
+    other.write([FLOWS[0], *(replace(FLOWS[0], start=T + i, service=name) for i, name in ((11, "http"), (12, "ssl")))], {}, [])
+    assert other.edge("10.0.0.1", H, [(T, T + 25)])[5:] == ({445: 3}, ["http", "smb", "ssl"])
     assert store.dns() == {"x.example": {"10.0.0.1": [T, T + 1]}}
     assert store.matches([("/e/cap.pcap", 10, 5)])
     assert not store.matches([("/e/cap.pcap", 10, 6)])                 # file changed
@@ -1035,6 +1039,13 @@ def test_inside_hosts_that_talked_to_an_address(tmp_path):
     assert len(r["hosts"]) == 2 and [e["target"] for e in r["connections"]] == ["10.0.0.5"]
 
 
+def test_a_host_that_talked_to_an_address_at_another_time_hides_no_other(tmp_path):
+    cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False, exclude_file=str(tmp_path / "ex.json"))
+    c = create_app(cfg, CaseBackend(cfg, flows=[flow(f"10.0.0.{i}", OUT1, 443, T + 60 * i) for i in (5, 6, 7)])).test_client()
+    for query, there in (("range_from=2024-05-01T12:05:30Z", [6, 7]), ("range_from=2024-05-01T12:06:30Z", [7]), ("range_to=2024-05-01T12:05:30Z", [5])):
+        assert [h["ip"] for h in c.get(f"/api/contacts?target={OUT1}&{query}").get_json()["hosts"]] == [f"10.0.0.{i}" for i in there]
+
+
 @pytest.mark.parametrize("filtered", [False, True])
 @pytest.mark.parametrize("seed", range(4))
 def test_who_talked_to_a_network_is_what_counting_the_flows_gives(tmp_path, seed, filtered):
@@ -1088,6 +1099,9 @@ def test_a_cut_list_of_hosts_that_talked_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr("threatbridge.web.limits.MAX_CONTACTS", 1)
     r = contacts_client(tmp_path).get(f"/api/contacts?target={OUT1}").get_json()
     assert ([h["ip"] for h in r["hosts"]], r["distinct_hosts"], r["truncated"]) == (["10.0.0.5"], 2, True)
+    monkeypatch.setattr("threatbridge.web.limits.MAX_CONTACTS", 2)
+    r = contacts_client(tmp_path).get(f"/api/contacts?target={OUT1}").get_json()
+    assert (len(r["hosts"]), r["truncated"]) == (2, False)
 
 
 def test_a_network_and_a_domain_stand_for_their_addresses(tmp_path):

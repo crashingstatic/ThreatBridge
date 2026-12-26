@@ -67,7 +67,7 @@ def test_precedence_not_then_and_then_or():
     ("sport ==", "at the end: sport needs a value"),
     ("sport x", "at character 7: sport takes a whole number, not 'x'"),
     ("sport -5", "sport takes a whole number"),
-    ("sport 70000", "sport is at most 65535"),
+    ("sport 70000", "sport is at most 65535"), ("dport 65536", "dport is at most 65535"),
     ("sport 5-3", "the range 5-3 is backwards"),
     ("sport < 5-9", "a range takes == or !="),
     ("duration abc", "duration takes a number of seconds"),
@@ -282,6 +282,7 @@ def flow_dict(**kw):
     ("time < 2024-05-01T12:00:00.123Z", {"start": T + 0.1229}, True),
     ("time < 2024-05-01T12:00:00.123Z", {"start": T + 0.123}, False),
     ("time <= 2024-05-01T12:00:00.123Z", {"start": T + 0.1239}, True),
+    ("time <= 2024-05-01T12:00:00.123Z", {"start": T + 0.124}, False),
     ("time > 2024-05-01T12:00:00.123Z", {"start": T + 0.1239}, False),
     ("time > 2024-05-01T12:00:00.123Z", {"start": T + 0.124}, True),
     ("time >= 2024-05-01T12:00:00.123Z", {"start": T + 0.123}, True),
@@ -383,7 +384,7 @@ def test_the_long_connection_setting_holds_wherever_the_flag_stands(tmp_path, te
     limits, core = F.flag_limits(Config(backend="demo", long_connection="3h")), F.parse(text).core
     store = FlowStore(str(tmp_path / "case.db"))
     store.write([Flow("10.0.0.5", "10.0.0.9", 50000, 445, "tcp", T, T + 7200, 10, 1000, "x", "smb")], {}, [])
-    for flags, expect in ((None, by_default), (limits, not by_default)):
+    for flags, expect in ((None, by_default), (limits, not by_default), ({**limits, "long": 7200.0}, by_default)):       # two hours or more
         sql, params = F.to_sql(core, "f.", flags)
         found, = store._db().execute(f"SELECT count(*) FROM flow AS f WHERE {sql}", params).fetchone()
         assert F.matches(core, flow_dict(duration=7200.0), flags) is expect is bool(found)

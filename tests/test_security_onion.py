@@ -67,6 +67,7 @@ SEARCHES = [*(f"/api/neighbors?ip={HOST}&direction=in&ts=2024-05-01T13:00:00Z&wi
 @pytest.mark.parametrize("wrong,said", [
     ({}, []),
     ({"shards": 5, "down": 2}, ["Elasticsearch could not search 2 of 5 shards (circuit_breaking_exception)"]),
+    ({"extra": {"_shards": {"total": 5, "failed": 1}}}, ["Elasticsearch could not search 1 of 5 shards"]),
     ({"slow": True}, ["Elasticsearch stopped at its time limit before it had searched everything"]),
     ({"extra": {"_clusters": {"total": 3, "successful": 1, "skipped": 1, "partial": 1}}},
      ["2 of 3 Elasticsearch clusters were not searched, or only in part"]),
@@ -264,6 +265,23 @@ def test_the_first_peers_and_their_counts_are_exact(monkeypatch, seed):
     r = be.neighbors(HOST, "in", T0, T1, 5, "top", [])
     assert r["truncated"] is True and r["distinct_peers"] == 101 and all(p["count"] == truth[p["peer"]] for p in r["peers"])
     assert not any("scan" in body["aggs"] for body in be.session.calls)
+    # With a filter, the counts are of what it lets through.
+    docs = [{**d, "destination.port": 443 if i % 2 else 445} for i, d in enumerate(docs)]
+    truth = Counter(d["source.ip"] for d in docs if d["destination.port"] == 443)
+    be = onion(Elastic(docs, shards=5, choose=lambda d: d["shard"]), rare_scan_cap=90)
+    r = be.neighbors(HOST, "in", T0, T1, 5, "top", [], Scope(filters.parse("dport 443")))
+    assert r["truncated"] is True and all(p["count"] == truth[p["peer"]] for p in r["peers"])
+
+
+def test_the_peers_named_are_counted_again_by_the_same_filter(monkeypatch):
+    """10.1.0.9 has the most, 10 and 5 records, but one of the two shards doesn't name it."""
+    monkeypatch.setattr(elastic_backend, "TOP_CANDIDATES", 4)
+    lie = ({"10.1.0.1": 12, "10.1.0.9": 10, "10.1.0.2": 1, "10.1.0.3": 1}, {**{f"10.1.0.{i}": 5 for i in range(4, 8)}, "10.1.0.9": 5})
+    docs = [record(ip, shard=s) for s, counts in enumerate(lie) for ip, n in counts.items() for _ in range(n)]
+    docs += [record("10.1.0.1", shard=0, **{"destination.port": 3389}) for _ in range(9)]
+    be = onion(Elastic(docs, shards=2, choose=lambda d: d["shard"]), rare_scan_cap=1)
+    r = be.neighbors(HOST, "in", T0, T1, 1, "top", [], Scope(filters.parse("dport 445")))
+    assert [(p["peer"], p["count"]) for p in r["peers"]] == [("10.1.0.9", 15)] and r["truncated"] is False
 
 
 @pytest.mark.parametrize("seed", range(150))
@@ -305,6 +323,9 @@ def test_few_searches_find_the_first_peers(monkeypatch):
     r = be.neighbors(HOST, "in", T0, T1, 3, "top", [])                       # clearly ahead of any that wasn't named
     assert [p["count"] for p in r["peers"]] == [100] * 3 and r["truncated"] is False and kinds(be) == ["count", "count", "aggs"]
     assert r["distinct_peers"] == 250
+    be = onion(Elastic(many))                                                 # one shard: as many named as asked for, all exact
+    r = be.neighbors(HOST, "in", T0, T1, 3, "top", [])
+    assert [p["count"] for p in r["peers"]] == [100] * 3 and r["truncated"] is False and r["distinct_peers"] == 250
 
 
 # ---- networks (61) ---------------------------------------------------------------------------------

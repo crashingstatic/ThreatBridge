@@ -12,9 +12,9 @@ MAX_EXCLUDES = 5000
 
 
 class ExcludeStore:
-    def __init__(self, path, history=None):
+    def __init__(self, path):
         self.store = JsonStore(path, "entries")
-        self.history = history
+        self.history = None             # where changes are logged (history.History), if anywhere
 
     def _canonical(self, item):
         """The entry as parse_exclude() writes it, or None (with a warning) if the file holds

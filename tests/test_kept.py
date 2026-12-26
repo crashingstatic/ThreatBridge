@@ -86,6 +86,23 @@ def test_without_a_database_it_goes_with_the_evidence(tmp_path, start):
     assert kept(start(one.parent, case_db=named)) == ALL
 
 
+def test_work_is_kept_and_looked_for_in_the_work_folder(tmp_path, start, caplog):
+    caplog.set_level(logging.INFO)
+    one, there = capture(tmp_path / "one/a.pcap", (A, B)), tmp_path / "els[e]where"
+    there.mkdir()
+    work_on(start(backend="demo", work_dir=str(there)))
+    assert os.listdir(there) == ["threatbridge-demo.work"] and everything(start.here) == []
+    work_on(start(one.parent, work_dir=str(there)))
+    folder, = set(os.listdir(there)) - {"threatbridge-demo.work"}
+    assert f"\nStart with --db {there / folder[:-len('.work')]} to keep them" in caplog.text
+    # With evidence added: where the work was, and what of it can still be read.
+    (there / folder / "compromised.json").write_text("{ cut")
+    capture(tmp_path / "one/b.pcap", (B, C))
+    caplog.clear()
+    start(one.parent, work_dir=str(there))
+    assert f"start with\n  --db {there / folder[:-len('.work')]} (can't be read, 1 exclude, 1 saved map, " in caplog.text
+
+
 def test_a_case_moved_with_its_folder_keeps_its_work(tmp_path, start):
     one = capture(tmp_path / "one/a.pcap", (A, B))
     work_on(start(one.parent, case_db=str(tmp_path / "work/case.db")))
@@ -200,6 +217,10 @@ def test_nothing_is_written_among_the_evidence(tmp_path, start, monkeypatch, cap
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SourceError, match="--db"):
         start(tmp_path / "one", work_dir="link")
+    capture(tmp_path / "two/b.pcap", (A, B))
+    for first, then in (("one", "two"), ("two", "one")):                       # one folder of several is enough
+        with pytest.raises(SourceError, match="--db"):
+            start(tmp_path / first, tmp_path / then, work_dir="link")
     monkeypatch.chdir(tmp_path / "one")
     assert everything(tmp_path / "one") == ["a.pcap"]
     # A folder named for it, a database elsewhere, or a file as evidence is fine; a database there is the analyst's choice.

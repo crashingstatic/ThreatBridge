@@ -151,9 +151,9 @@ def _version(hosts, flows):
 
 
 class CompromisedStore:
-    def __init__(self, path, history=None):
+    def __init__(self, path):
         self.store = JsonStore(path, "hosts", "flows")
-        self.history = history
+        self.history = None             # where changes are logged (history.History), if anywhere
 
     def _log(self, *change):
         if self.history:

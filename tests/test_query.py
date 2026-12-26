@@ -265,6 +265,8 @@ def test_field_names_and_datasets_come_from_the_config():
         'AND ts:[* TO "2024-05-01T12:00:00.000Z"] | groupby src dst dport')
     unfiltered = q.es_filter(Config(datasets=[]), "10.0.0.5", "in", T0, T1, [])["bool"]["filter"]
     assert unfiltered == [{"term": {"destination.ip": "10.0.0.5"}}, RANGE]       # TB_DATASETS= : no filter
+    assert "event.dataset" not in str(q.es_nothing_body(Config(datasets=[]), "10.0.0.5", "in", T0, T1, []))
+    assert "" not in q.es_flows_body(Config(f_conn_state="", f_community_id=""), "10.0.0.5", "10.0.0.9", T0, T1, 0, 50)["fields"]
 
 
 def test_pcap_links_and_document_ids():
