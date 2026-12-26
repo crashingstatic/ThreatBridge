@@ -1,0 +1,17 @@
+.git
+certs
+tests
+mutants
+node_modules
+*.pyc
+__pycache__
+*.db
+*.db.lock
+*.db.new
+*.db.work
+threatbridge-demo.work
+exclude.json*
+compromised.json*
+sessions
+deploy/threatbridge.env
+.venv
