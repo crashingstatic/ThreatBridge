@@ -63,6 +63,25 @@ def test_the_evidence_files_and_their_digests(tmp_path, monkeypatch):
     assert (gone["state"], gone["sha256"], gone["size"]) == ("missing", None, len("10.0.0.9 fs01\n"))
 
 
+def test_a_file_that_can_t_be_read_stops_no_other(tmp_path):
+    from threatbridge import hashing
+    folder, one, two = tmp_path / "a-folder", tmp_path / "b", tmp_path / "c"
+    folder.mkdir()                                         # opening it fails
+    one.write_text("one")
+    two.write_text("two")
+    os.utime(two, ns=(0, 1_714_564_800_123_000_000))
+    manifest = [(str(tmp_path / "gone"), 7, 0), (str(folder), 0, 0), (str(one), 3, 0), (str(two), 3, 1_714_564_800_123_000_000),
+                ("setting X=a=b", 0, 0)]
+    h = hashing.Hashing(manifest)
+    assert h.thread.daemon                                 # it keeps no server from stopping
+    assert (h.report()["done"], h.report()["left"], h.report()["hashed"]) == (False, None, 0)
+    h.start().thread.join(10)
+    r = h.report()
+    assert r["done"] and r["settings"] == {"X": "a=b"} and [f["state"] for f in r["files"]] == ["missing", "missing", "changed", "unchanged"]
+    assert [f["sha256"] for f in r["files"]] == [None, None, sha(one), sha(two)]
+    assert r["files"][3]["modified"] == "2024-05-01T12:00:00.123Z"                 # UTC, whatever the server's own time
+
+
 def test_a_case_given_flows_has_no_files(tmp_path):
     from threatbridge.model import Flow
     cfg = Config(backend="case", live_dns=False, compromised_file=str(tmp_path / "c.json"))
@@ -90,6 +109,14 @@ def test_how_long_hashing_would_take(tmp_path):
     ticks = iter([0.0, 2.0])
     assert hashing.estimate(manifest, sample=64, clock=lambda: next(ticks)) == {"total": total, "seconds": total * 2 / 64}
     assert hashing.estimate([("setting X=1", 0, 0), (str(d / "gone"), 0, 0)]) == {"total": 0, "seconds": 0.0}
+    # Its largest file is the sample, read to its end when it is smaller than one; the clock starts anywhere.
+    ticks = iter([5.0, 6.0])
+    assert hashing.estimate(manifest[::-1], clock=lambda: next(ticks)) == \
+        {"total": total, "seconds": total / os.path.getsize(d / "cap.pcap")}
+    folder = tmp_path / "folder"                           # one that can't be opened: no estimate
+    folder.mkdir()
+    size = os.path.getsize(folder)
+    assert hashing.estimate([(str(folder), 0, 0)]) == {"total": size, "seconds": 0.0}
     cfg = Config(backend="case", case_paths=[str(d)], live_dns=False, compromised_file=str(tmp_path / "c.json"),
                  exclude_file=str(tmp_path / "ex.json"))
     client = create_app(cfg, CaseBackend(cfg)).test_client()

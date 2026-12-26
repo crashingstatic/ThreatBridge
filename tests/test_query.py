@@ -72,16 +72,8 @@ def test_parse_time(raw, expected):
     assert q.parse_time(raw) == expected
 
 
-@pytest.fixture
-def new_york(monkeypatch):
-    monkeypatch.setenv("TZ", "America/New_York")
-    time.tzset()
-    yield
-    monkeypatch.undo()
-    time.tzset()
-
-
-def test_times_are_utc_whatever_the_local_zone(new_york):
+def test_times_are_utc_whatever_the_local_zone():
+    assert time.localtime(T0.timestamp()).tm_hour == 8                    # the tests' own: see conftest.py
     assert q.parse_time("2024-05-01T12:00:00") == T0                      # no zone given: UTC
     assert q.parse_time("2024-05-01T12:00:00").tzinfo == timezone.utc
     assert q.fmt_time(datetime(2024, 5, 1, 14, 0, tzinfo=timezone(timedelta(hours=2)))) == \
@@ -294,7 +286,7 @@ def test_pivot_query_both_directions_up_to_ioc():
     assert '(source.ip:"fe80::1" AND destination.ip:"10.0.0.1")' in query
     assert '@timestamp:[* TO "2024-05-01T12:00:00.000Z"]' in query
     url = q.soc_url(cfg, query)
-    assert url.startswith("https://so/#/dashboards?q=")
+    assert url.startswith("https://so/#/dashboards?q=") and not set("/ \"&#") & set(url.split("q=", 1)[1])
     assert unquote(url.split("q=", 1)[1]) == query
 
 

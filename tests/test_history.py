@@ -92,6 +92,21 @@ def test_every_change_has_the_name_in_the_certificate(ask):
     assert lines[4]["was"][0]["ip"] == A and lines[4]["was"][0]["by"] == "alice" and lines[4]["was"][1]["src"] == A
 
 
+def test_unmarking_one_flow_is_logged_with_what_it_took(ask):
+    ask("alice", "POST", "/api/compromised", {"ip": B})
+    ask("alice", "POST", "/api/compromised/flows", dict(FLOW, note="psexec"))
+    ask("alice", "POST", "/api/compromised/flows", dict(FLOW, sport=50001))
+    left = ask("bob", "DELETE", "/api/compromised/flows", FLOW)
+    assert [f["sport"] for f in left["flows"]] == [50001] and [h["ip"] for h in left["marked"]] == [B]
+    assert logged(ask)[0] == ("bob", "unmark", f"the flow {A} → {B} at 2024-05-01T12:00:00.000Z")
+    was = json.loads((ask.folder / "changes.jsonl").read_text().splitlines()[-1])["was"]
+    assert [(m["sport"], m["note"], m["by"]) for m in was] == [(50000, "psexec", "alice")]
+    # A host's own mark, without marked flows: nothing said of any.
+    ask("bob", "POST", "/api/compromised", {"ip": C})
+    ask("bob", "DELETE", "/api/compromised", {"ip": C})
+    assert logged(ask)[0] == ("bob", "unmark", C)
+
+
 def test_what_changes_nothing_is_not_logged_and_stays_its_makers(ask):
     ask("alice", "POST", "/api/compromised", {"ip": A, "note": "EDR"})
     ask("alice", "POST", "/api/compromised/flows", FLOW)
@@ -127,8 +142,10 @@ def test_sharing_a_maps_marks_keeps_the_makers_of_those_there_already(ask):
     version = ask(None, "GET", "/api/compromised")["version"]
     # Who made a mark is the server's to say, not the request's.
     hosts = [{"ip": A, "by": "mallory"}, {"ip": C, "note": "new", "by": "mallory"}]
+    before = history.now()
     r = ask("bob", "PUT", "/api/compromised", {"hosts": hosts, "flows": [FLOW], "version": version})
     assert (made(r["marked"]), made(r["flows"])) == ({A: "alice", C: "bob"}, {A: "bob"})
+    assert all(before <= m["at"] <= history.now() for m in [*r["marked"], *r["flows"]] if m["by"] == "bob")
     assert logged(ask)[0] == ("bob", "share", "with 2 host(s) and 1 flow(s)")
     assert [m["ip"] for m in json.loads((ask.folder / "changes.jsonl").read_text().splitlines()[-1])["was"]] == [A, B, C]
 

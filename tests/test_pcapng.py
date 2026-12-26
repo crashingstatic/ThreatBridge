@@ -2,9 +2,11 @@
 several sections, the blocks that carry packets and those that don't, and damaged files. The
 files are written byte by byte (evidence.pcapng_section), not with the reader's library."""
 import dataclasses
+import io
 import logging
 import os
 import shutil
+import struct
 import subprocess
 
 import pytest
@@ -12,7 +14,7 @@ import pytest
 from evidence import (ACK, FIN, PSH, SYN, pcapng_block, pcapng_section, tcp, udp, write_pcap, write_pcapng)
 from threatbridge import sources
 from threatbridge.model import SourceError
-from threatbridge.sources import pcap
+from threatbridge.sources import pcap, pcapng
 
 T = 1_714_564_800.0
 C, S, D = "10.0.0.5", "10.0.0.9", "10.0.0.53"
@@ -110,6 +112,77 @@ def test_a_damaged_pcapng_costs_only_the_damaged_block(tmp_path, caplog):
         caplog.clear()
         assert [(f.sport, f.packets) for f in read(path)] == [(50000, 6), (50001, 6)]
         assert f"{path}: 1 damaged part(s), {len(damage)} bytes, skipped" in caplog.text
+
+
+HEADER = pcapng_section("<", [], [])
+FRAME = b"\x45" + b"\0" * 19
+
+
+def interface(order="<", options=b"", linktype=RAW):
+    return pcapng_block(order, 1, struct.pack(order + "HHI", linktype, 0, 0) + options)
+
+
+def option(code, value):
+    return struct.pack("<HH", code, len(value)) + value + bytes(-len(value) % 4)
+
+
+def packet(ticks, number=0, frame=FRAME):
+    return pcapng_block("<", 6, struct.pack("<IIIII", number, ticks >> 32, ticks & 0xFFFFFFFF, len(frame), len(frame)) + frame)
+
+
+def packets(*blocks):
+    left = {}
+    return [(t, linktype, frame) for t, linktype, frame in pcapng.read(io.BytesIO(b"".join(blocks)), left)], left
+
+
+def test_an_interface_s_clock_after_its_other_options():
+    # As Wireshark writes them: a name and a description first, the first of a kind counts, and what
+    # follows the end of the options isn't one.
+    options = option(2, b"eth0") + option(3, b"the uplink") + option(9, b"\x03") + option(9, b"\x09") + \
+        option(14, struct.pack("<q", -5)) + option(0, b"") + option(9, b"\x01")
+    assert packets(HEADER, interface(options=options), packet(12_500)) == ([(7.5, RAW, FRAME)], {})
+    # Options that reach the end of the block without an end of their own, one of them the wrong size.
+    assert packets(HEADER, interface(options=option(14, b"\1\0\0\0") + option(9, b"\0")), packet(9)) == ([(9.0, RAW, FRAME)], {})
+
+
+def test_an_obsolete_packet_block_that_says_how_many_were_dropped():
+    old = pcapng_block("<", 2, struct.pack("<HHIIII", 1, 0xFFFF, 0, 3_000_000, 20, 20) + FRAME)
+    assert packets(HEADER, interface(linktype=ETHERNET), interface(), old) == ([(3.0, RAW, FRAME)], {})
+
+
+def test_a_block_that_says_too_much_costs_only_itself():
+    """Whole blocks, so nothing is looked for: what they say doesn't fit in them."""
+    short = pcapng_block("<", 6, struct.pack("<IIII", 0, 0, 1, 0))
+    longer = pcapng_block("<", 6, struct.pack("<IIIII", 0, 0, 1, len(FRAME) + 1, 60) + FRAME)
+    found, left = packets(HEADER, interface(), pcapng_block("<", 1, b"\0" * 4), short, longer, packet(1_000_000),
+                          packet(2_000_000, 1), packet(3_000_000, 2), packet(4_000_000, frame=b""))
+    assert found == [(1.0, RAW, FRAME), (4.0, RAW, b"")]
+    assert left == {"damaged interface description(s)": 1, "damaged packet block(s)": 2,
+                    "packet(s) of an interface the file doesn't describe": 2}
+
+
+def test_a_later_section_of_another_version():
+    other = pcapng_section("<", [], [], version=2)
+    assert packets(HEADER, other, interface(), packet(1_000_000), other) == \
+        ([(1.0, RAW, FRAME)], {"section(s) of pcapng version 2": 2})
+
+
+@pytest.mark.parametrize("damage,why", [
+    (b"\x06\0\0\0\x08\0\0\0" + b"\0" * 8, 16),                  # shorter than any block
+    (b"\x06\0\0\0\x04\0\0\x04" + b"\0" * 24, 32),               # longer than any
+    (HEADER[:4] + struct.pack("<I", 20) + HEADER[8:20], 20),   # a section's header without room for one
+])
+def test_damage_of_each_kind_and_two_places(damage, why):
+    good = interface(), packet(1_000_000)
+    found, left = packets(HEADER, *good, damage, packet(2_000_000), damage, packet(3_000_000), damage)
+    assert [t for t, _, _ in found] == [1.0, 2.0, 3.0]
+    assert left == {f"damaged part(s), {3 * why} bytes, skipped": 3}
+
+
+@pytest.mark.parametrize("cut", range(1, 52))
+def test_a_file_cut_anywhere_in_its_last_block(cut):
+    found, left = packets(HEADER, interface(), packet(1_000_000), packet(2_000_000)[:-cut])
+    assert [t for t, _, _ in found] == [1.0] and left == {"the capture is cut off after its last whole packet": None}
 
 
 @pytest.mark.parametrize("data, why", [

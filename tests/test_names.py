@@ -49,6 +49,22 @@ def test_the_name_an_address_had_at_a_time():
     assert names.of("192.0.2.1", T) == []
 
 
+def test_names_of_equal_worth_come_in_a_fixed_order():
+    """The shorter first, then by the alphabet, whatever the order of the evidence."""
+    same = ["bb.example", "aa.example", "c.example"]
+    names = HostNames({n: [WS] for n in same}, {}, {n: {WEB: [T, T], "192.0.2.7": [T + 9, T + 9]} for n in same})
+    ordered = ["c.example", "aa.example", "bb.example"]
+    assert [n for n, _ in names.of(WS, T)] == [n for n, _ in names.of(WEB, T)] == [n for n, _ in names.of("192.0.2.7", T)] == ordered
+    # Those looked up only later: the first to be, first.
+    later = HostNames({}, {}, {"z.example": {WEB: [T + 1, T + 99]}, "aaaa.example": {WEB: [T + 2, T + 3]}, "at.example": {WEB: [T, T]}})
+    assert [n for n, _ in later.of(WEB, T)] == ["at.example", "z.example", "aaaa.example"]
+
+
+def test_a_machine_without_a_name_gives_none():
+    names = HostNames({}, {WS: [lease(WS, None, T, T + 100)]}, {"ws.example": {WS: [T, T]}})
+    assert names.of(WS, T) == names.of(WS) == [("ws.example", "DNS")]
+
+
 def test_names_are_told_once_escaped_and_not_without_end():
     names = HostNames({}, {WS: [lease(WS, "WS-042", T, None)]},
                       {"Ws-042": {WS: [T, T]}, "gnp\u202e.exe\n.example": {WEB: [T, T]},

@@ -86,10 +86,34 @@ def test_a_case_lists_its_beacons_and_long_connections(tmp_path):
     assert c.get("/api/flagged?range_from=2024-05-01T14:00:00Z").get_json()["beacons"] == []
     assert flows("range_from=2024-05-01T14:00:00Z") == [2]
     assert flows("range_from=2024-05-01T14:15:00Z") == flows("range_to=2024-05-01T13:00:00Z") == [1]
-    # The limit, and the exclude list.
+    # Its own last moment is still in it, and so is its first.
+    assert flows("range_from=2024-05-01T15:36:40Z") == flows("range_to=2024-05-01T12:00:50Z") == [1]
+    assert flows("range_from=2024-05-01T15:36:40.002Z") == flows("range_to=2024-05-01T12:00:49.998Z") == []
+    # The filters: on the long ones only.
+    assert flows("filter=dport+22") == [2] and flows("filter=dport+445") == []
+    assert len(c.get("/api/flagged?filter=dport+22").get_json()["beacons"]) == 1
+    # The limit, and the exclude list: either end.
     assert c.get("/api/flagged?limit=1").get_json()["truncated"] is False
-    c.post("/api/excludes", json={"entry": C2}, headers=WRITE)
-    assert c.get("/api/flagged").get_json()["beacons"] == []
+    for end in (C2, INFECTED):
+        c.post("/api/excludes", json={"entry": end}, headers=WRITE)
+        assert c.get("/api/flagged").get_json()["beacons"] == []
+        c.delete("/api/excludes", json={"entry": end}, headers=WRITE)
+    c.post("/api/excludes", json={"entry": OTHER}, headers=WRITE)
+    r = c.get("/api/flagged").get_json()
+    assert r["long"] == [] and len(r["beacons"]) == 1
+
+
+def test_what_is_told_of_a_beacon_and_a_long_connection_is_rounded(tmp_path):
+    rng = random.Random(3)
+    flows = [flow(INFECTED, C2, 443, t, nbytes=rng.randint(100, 120)) for t in jittered(30, 60, 0.1, rng, T + 100)]
+    flows.append(flow(OTHER, C2, 22, T, T + 7200.123456))
+    cfg = Config(backend="case", live_dns=False, exclude_file=str(tmp_path / "ex.json"), compromised_file=str(tmp_path / "c.json"))
+    backend = CaseBackend(cfg, flows=flows)
+    r = create_app(cfg, backend).test_client().get("/api/flagged").get_json()
+    [(*_, interval, jitter, size_jitter, score)] = backend.store.beacons(0, 1e12, 10, 0.8)
+    [b] = r["beacons"]
+    assert (b["interval"], b["jitter"], b["size_jitter"], b["score"]) == (round(interval, 3), round(jitter, 4), round(size_jitter, 4), score)
+    assert 0 < b["size_jitter"] < b["jitter"] and [p["longest"] for p in r["long"]] == [7200.123]
 
 
 def many(tmp_path, clients, server="10.0.0.9", **settings):

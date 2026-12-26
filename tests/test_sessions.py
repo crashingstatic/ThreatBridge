@@ -36,6 +36,26 @@ def test_save_list_open_and_delete(tmp_path):
     assert [s["name"] for s in store.list()] == ["ünïcode ✓"]
 
 
+def test_every_length_of_name_is_listed_as_it_was_saved(tmp_path):
+    store = SessionStore(str(tmp_path))
+    # 150 bytes make a file name of 200 characters; longer names are only in the file.
+    names = ["m" * n for n in range(1, 101)] + ["é" * 75, "é" * 75 + "x", "é" * 100]
+    for name in names:
+        store.save(name, {"of": name})
+    assert {s["name"] for s in store.list()} == set(names)
+    assert all(store.get(name)["map"] == {"of": name} for name in names)
+    assert sum(f.startswith("~") for f in os.listdir(tmp_path)) == 2 and all("=" not in f for f in os.listdir(tmp_path))
+
+
+def test_a_map_whose_file_someone_else_wrote(tmp_path):
+    """Spaced and ordered otherwise than the server does, and longer than what is read at first."""
+    store = SessionStore(str(tmp_path))
+    doc = {"map": {"x": "y" * 10000}, "by": "alice", "name": "é" * 100}
+    (tmp_path / store._file("é" * 100)).write_text(json.dumps(doc, indent=1))
+    (tmp_path / store._file("list")).write_text("[1]")
+    assert {s["name"]: s["by"] for s in store.list()} == {"é" * 100: "alice", "list": None}
+
+
 def test_a_map_deleted_while_listing_is_left_out(tmp_path, monkeypatch):
     store = SessionStore(str(tmp_path))
     store.save("kept", {})

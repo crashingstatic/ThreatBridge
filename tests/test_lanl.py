@@ -1,6 +1,7 @@
 """The LANL 2015 loader (item 13, D35), on small files written in its format: its flows'
 fields, made-up addresses, the slice read, the red team's chains, and a measurement."""
 import gzip
+import hashlib
 
 from threatbridge import lanl, measure
 from threatbridge.backends import CaseBackend
@@ -36,7 +37,11 @@ def files(tmp_path):
 def test_addresses_are_stable_and_made_up():
     assert lanl.address("C1") == "10.0.0.1" and lanl.address("C17693") == "10.0.69.29"
     assert lanl.address("ActiveDirectory") == lanl.address("ActiveDirectory")
-    assert lanl.address("ActiveDirectory").startswith("172.") and lanl.address("ActiveDirectory") != lanl.address("C1")
+    assert lanl.address("C16777215") == "10.255.255.255"
+    # From the name's SHA-256: 2^24 and up, and whatever isn't a C and a number.
+    for name in ("ActiveDirectory", "C16777216", "Cx", "D7"):
+        h = hashlib.sha256(name.encode()).hexdigest()
+        assert lanl.address(name) == f"172.{16 + int(h[0], 16)}.{int(h[1:3], 16)}.{int(h[3:5], 16)}"
 
 
 def test_flows_in_a_slice(tmp_path):

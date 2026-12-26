@@ -1,5 +1,7 @@
 """Post-mortem ("case") backend: the flow store, graph queries and the HTTP API on top of them."""
+import ipaddress
 import os
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -1001,6 +1003,40 @@ def test_inside_hosts_that_talked_to_an_address(tmp_path):
     # Only the first `limit` hosts' connections; every host is still listed.
     r = c.get(f"/api/contacts?target={OUT1}&limit=1").get_json()
     assert len(r["hosts"]) == 2 and [e["target"] for e in r["connections"]] == ["10.0.0.5"]
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+@pytest.mark.parametrize("seed", range(4))
+def test_who_talked_to_a_network_is_what_counting_the_flows_gives(tmp_path, seed, filtered):
+    rng, by_ip = random.Random(seed), ipaddress.ip_address
+    hosts, network = [f"10.0.0.{i}" for i in (9, 10, 100, 77)], [f"203.0.113.{i}" for i in (9, 10, 100)]
+    flows = []
+    for _ in range(300):
+        a, b = rng.choice(hosts), rng.choice([*network, "8.8.8.8"])
+        a, b = (b, a) if rng.random() < 0.4 else (a, b)
+        flows.append(flow(a, b, rng.choice([443, 80]), T + rng.randrange(7200), sport=rng.randrange(1024, 65536)))
+    cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False, exclude_file=str(tmp_path / "ex.json"))
+    c = create_app(cfg, CaseBackend(cfg, flows=flows)).test_client()
+    c.post("/api/excludes", json={"entry": "10.0.0.77"}, headers=WRITE)
+    # From the last moment of a flow to the first of another: both are still in it, to the millisecond.
+    lo, hi = sorted(f.end for f in flows)[60], sorted(f.start for f in flows)[-60]
+    r = c.post("/api/contacts", json={"target": "203.0.113.0/24", "filters": ["dport 443"] if filtered else [],
+                                      "range_from": fmt_time(utc(lo)), "range_to": fmt_time(utc(hi))}, headers=WRITE).get_json()
+    seen = [f for f in flows if f.start <= hi and f.end >= lo and (f.dport == 443 or not filtered)
+            and not {f.src, f.dst} & {"10.0.0.77", "8.8.8.8"}]
+    by_host = {h: [f for f in seen if h in (f.src, f.dst)] for h in hosts if h != "10.0.0.77"}
+    assert sorted((h["ip"], h["flows"], h["out"], h["in"], h["peers"]) for h in r["hosts"]) == sorted(
+        (h, len(fs), sum(f.src == h for f in fs), sum(f.dst == h for f in fs),
+         sorted({f.dst if f.src == h else f.src for f in fs}, key=by_ip)) for h, fs in by_host.items())
+    first = {h["ip"]: h["first_seen"] for h in r["hosts"]}
+    assert first == {h: fmt_time(utc(max(lo, min(f.start for f in fs)))) for h, fs in by_host.items()}
+    assert {h["ip"]: h["last_seen"] for h in r["hosts"]} == {h: fmt_time(utc(min(hi, max(f.end for f in fs)))) for h, fs in by_host.items()}
+    assert [h["ip"] for h in r["hosts"]] == sorted(by_host, key=lambda h: (first[h], by_ip(h)))
+    assert r["addresses"] == sorted({ip for f in seen for ip in (f.src, f.dst)} & set(network), key=by_ip)
+    pairs = {(f.src, f.dst) for f in seen}
+    inside = lambda p: (by_ip(min(p, key=network.__contains__)), by_ip(max(p, key=network.__contains__)), p[0] in hosts)  # noqa: E731
+    assert [(e["source"], e["target"]) for e in r["connections"]] == sorted(pairs, key=inside)
+    assert all(e["count"] == sum((f.src, f.dst) == (e["source"], e["target"]) for f in seen) for e in r["connections"])
 
 
 def test_a_search_for_a_large_network_draws_only_so_many_connections(tmp_path, monkeypatch):

@@ -1,14 +1,20 @@
 """Every response the tests get from the API is checked against the OpenAPI document (D21):
 its status must be one the operation documents, and a JSON body must match the schema
-documented for it. A request that succeeds must also use only documented parameters."""
+documented for it. A request that succeeds must also use only documented parameters.
+
+The tests run in New York's time: every time the server reads or gives is UTC, whatever its own is."""
 import json
 import os
+import time
 
 import flask
 from flask.testing import FlaskClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
+
+os.environ["TZ"] = "EST5EDT,M3.2.0,M11.1.0"
+time.tzset()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 with open(os.path.join(ROOT, "threatbridge", "openapi.json"), encoding="utf-8") as fh:

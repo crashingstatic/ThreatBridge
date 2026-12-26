@@ -7,7 +7,7 @@ import logging
 import pytest
 
 from threatbridge import app as app_mod
-from threatbridge import backends
+from threatbridge import backends, work
 from threatbridge.backends import CaseBackend, Stopped
 from threatbridge.config import Config
 
@@ -91,3 +91,9 @@ def test_a_real_build_passes_the_projection_through(tmp_path, monkeypatch):
     assert asked and case.summary()["flows"] == 1
     with pytest.raises(Stopped):
         CaseBackend(Config(backend="case", case_paths=[str(tmp_path)]), confirm=lambda s: False)
+
+
+@pytest.mark.parametrize("seconds,minutes", [(3, 1), (301, 5), (420, 7)])
+def test_a_search_that_would_take_long_says_how_long(seconds, minutes):
+    e = work.TooLong(seconds)
+    assert str(e) == f"this would take about {minutes} min; to do it anyway, ask again with go_on=true" and e.seconds == seconds

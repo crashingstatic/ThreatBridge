@@ -148,6 +148,28 @@ def test_the_hour_that_comes_twice():
     assert [o[3] for o in obs] == [at("2024-05-01T06:10:00"), at("2024-05-01T06:05:00")]
 
 
+def test_a_minute_out_of_order_is_not_an_hour_gone_by():
+    """Lines of one minute may come in any order. Which of the two hours it is, is only asked when the line before is later."""
+    chicago = dhcp.timezone_named("America/Chicago")
+
+    def read(*clocks):
+        obs, _ = windows(*((10, "11/03/2024", clock, "ws", "001122334455") for clock in clocks), tz=chicago)       # a year in full
+        return [datetime.fromtimestamp(o[3], timezone.utc).strftime("%H:%M:%S") for o in obs]
+    assert read("01:30:00", "01:29:00") == ["06:30:00", "06:29:00"]
+    assert read("01:30:00", "01:28:59") == ["06:30:00", "07:28:59"]
+    assert read("01:30:00", "01:10:00", "01:09:00", "01:07:59") == ["06:30:00", "07:10:00", "07:09:00", "06:07:59"]
+    assert read("01:30:00", "01:10:00", "01:05:00") == ["06:30:00", "07:10:00", "06:05:00"]      # neither fits: the first
+
+
+def test_what_a_windows_log_line_lacks():
+    obs, left = windows((10, "05/01/24", "12:00:00", "ws", ""), (10, "05/01/24", "12:00:01", " ws ", " 001122334455 "),
+                        (10, "05/01/99", "12:00:00", "ws", "001122334455"), (10, "05/01/1999", "12:00:00", "ws", "001122334455"),
+                        (10, "05/01/24", "noon", "ws", "001122334455"), (16, "05/01/24", "12:00:02", "x", "0011"))
+    assert obs == [("10.0.0.5", A, "ws", T + 1, None, "assign"), ("10.0.0.5", A, "ws", at("2099-05-01T12:00:00"), None, "assign"),
+                   ("10.0.0.5", A, "ws", at("1999-05-01T12:00:00"), None, "assign"), ("10.0.0.5", None, "x", T + 2, None, "release")]
+    assert left == {"lease(s) without a MAC address": 1, dhcp.UNREADABLE: 1}
+
+
 def isc(*blocks):
     """The holdings of a leases file for 10.0.0.7: (start, end, state, MAC address) in the order written."""
     left = {}
@@ -176,6 +198,26 @@ def test_isc_names_are_read_as_written():
     text = 'lease 10.0.0.7 {\n  starts 3 2024/05/01 08:00:00;\n  ends never;\n  client-hostname "a;b\\"}\\\\\\303\\251";\n' \
         '  hardware ethernet 00:11:22:33:44:55;\n}\n'
     assert [(o[1], o[2]) for o in dhcp.read_isc(text)] == [(A, 'a;b"}\\\u00e9')]
+
+
+def test_what_an_isc_lease_lacks():
+    def read(*statements):
+        left = {}
+        text = "lease 10.0.0.7 {\n" + "".join(f"  {s};\n" for s in statements) + "}\n"
+        after = "lease 10.0.0.8 {\n  starts epoch 1714564800;\n  hardware ethernet %s;\n}\n" % B
+        *found, last = dhcp.read_isc(text + after, left)
+        assert last == ("10.0.0.8", B, None, T, None, "assign")             # whatever the one before it is like
+        return found, left
+    who, start = f"hardware ethernet {A}", "starts 3 2024/05/01 12:00:00"
+    assert read(who, start) == ([("10.0.0.7", A, None, T, None, "assign")], {})                 # no end: it doesn't end
+    assert read(who, start, "ends epoch 1714564860") == ([("10.0.0.7", A, None, T, T + 60, "assign")], {})
+    assert read(who, start, "ends soon") == read(who) == read(who, "starts 3 2024/13/01 12:00:00") == ([], {dhcp.INCOMPLETE: 1})
+    assert read(start) == ([], {})                                          # nobody's
+    # Over: what it says of the end counts, even without a start; without an end, it says nothing of one.
+    assert read(who, "ends 3 2024/05/01 12:01:00", "binding state free") == ([("10.0.0.7", A, None, T + 60, None, "release")], {})
+    assert read(who, start, "binding state free") == ([("10.0.0.7", A, None, T, None, "assign")], {})
+    # A name of bytes that aren't UTF-8, and one of characters a file read as bytes can't hold.
+    assert [read(who, start, f'client-hostname "{n}"')[0][0][2] for n in ("a\\377", "a\u2028")] == ["a\ufffd", "a?"]
 
 
 def test_isc_leases():
@@ -358,6 +400,9 @@ def test_every_machine_that_held_an_address(tmp_path):
     assert [h["mac"] for h in r["held_by"]] == [A]
     r = c.get("/api/machines?ip=10.0.0.5&range_from=2024-05-01T13:30:00Z").get_json()
     assert [h["mac"] for h in r["held_by"]] == [B]
+    # At the moment it changed hands, both; a range that is a moment, too.
+    r = c.get("/api/machines?ip=10.0.0.5&range_from=2024-05-01T13:00:00Z&range_to=2024-05-01T13:00:00Z").get_json()
+    assert [h["mac"] for h in r["held_by"]] == [A, B]
     assert c.get("/api/machines?ip=10.0.0.99").get_json()["held_by"] == []
     assert c.get("/api/machines?ip=nope").status_code == 400
 
@@ -370,10 +415,16 @@ def test_the_machine_behind_each_host_at_its_time(tmp_path):
                headers={"X-ThreatBridge": "1"}).get_json()["hosts"]
     assert [(h["ip"], h["machine"] and h["machine"]["name"], h["machines"]) for h in r] == [
         ("10.0.0.5", "WS-042", 2), ("10.0.0.5", "LAPTOP-7", 2), ("10.0.0.6", None, 1), ("10.0.0.9", None, 0)]
+    assert [(h["time"], [n["name"] for n in h["names"]]) for h in r] == [
+        ("2024-05-01T12:30:00.000Z", ["WS-042"]), ("2024-05-01T14:00:00.000Z", ["LAPTOP-7"]), (None, ["WS-042"]), (None, [])]
     # In a time range before the hand-over, one machine held 10.0.0.5.
     r = c.post("/api/machines", json={"hosts": [{"ip": "10.0.0.5"}], "range_to": "2024-05-01T12:30:00Z"},
                headers={"X-ThreatBridge": "1"}).get_json()["hosts"]
     assert r[0]["machines"] == 1
+    # After it, one; at that very moment, both.
+    for start, end, many in (("13:00:01", "14:00:00", 1), ("13:00:00", "13:00:00", 2)):
+        body = {"hosts": [{"ip": "10.0.0.5"}], "range_from": f"2024-05-01T{start}Z", "range_to": f"2024-05-01T{end}Z"}
+        assert c.post("/api/machines", json=body, headers={"X-ThreatBridge": "1"}).get_json()["hosts"][0]["machines"] == many
     for bad in ({"hosts": "10.0.0.5"}, {"hosts": [5]}, {"hosts": [{"ip": "x"}]}, {}):
         assert c.post("/api/machines", json=bad, headers={"X-ThreatBridge": "1"}).status_code == 400
 

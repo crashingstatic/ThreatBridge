@@ -1,4 +1,5 @@
 """Domain names on the exclude list (FIL-2): validation, DNS answers in captures, lookups."""
+import socket
 import time
 
 import pytest
@@ -199,6 +200,12 @@ def test_a_lookup_failing_oddly_never_breaks_the_map():
 
 def test_system_lookup_localhost():
     assert "127.0.0.1" in system_lookup("localhost")
+
+
+def test_system_lookup_gives_each_address_once_in_order(monkeypatch):
+    found = ["10.0.0.9", "fe80::1%eth0", "10.0.0.10", "2001:db8::1", "10.0.0.9"]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", (ip, 0)) for ip in found])
+    assert system_lookup("fs01.example") == ["10.0.0.9", "10.0.0.10", "2001:db8::1", "fe80::1"]
 
 
 # ---- on the map and in the searches -------------------------------------------------------

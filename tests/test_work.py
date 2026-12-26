@@ -76,13 +76,27 @@ def endless(calls):
 
 # ---- whether the client is still there --------------------------------------------------------
 
-def test_a_client_that_left_is_noticed():
+@pytest.mark.parametrize("linux", [True, False])
+def test_a_client_that_left_is_noticed(monkeypatch, linux):
+    if not linux:                                    # elsewhere select has no POLLRDHUP
+        monkeypatch.delattr(work.select, "POLLRDHUP", raising=False)
     client = Client()
     assert not client.work.gone()
     client.theirs.sendall(b"the next request")       # still there, whatever it sends
     assert not client.work.gone()
+    assert client.ours.recv(100) == b"the next request"               # which is left for the server to read
     client.leave()
     assert client.work.gone()
+    client.ours.close()
+    assert work.Work(client.ours).gone()
+
+
+def test_reading_would_tell_over_tls_so_a_client_counts_as_there(monkeypatch):
+    monkeypatch.delattr(work.select, "POLLRDHUP", raising=False)
+    ours, theirs = socket.socketpair()
+    with ours, ssl.create_default_context().wrap_socket(ours, server_hostname="so", do_handshake_on_connect=False) as over_tls:
+        theirs.close()
+        assert not work.Work(over_tls).gone()
 
 
 def test_a_request_without_a_connection_is_never_gone():

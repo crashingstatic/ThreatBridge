@@ -1,6 +1,7 @@
 """Local mode's guards (D23): the Host check and the login token of `python -m threatbridge`."""
 import os
 import sys
+import types
 
 import pytest
 from flask.testing import FlaskClient
@@ -39,6 +40,7 @@ def test_host_names():
     assert host_name("::1") == "[::1]"                 # a setting may leave out the brackets
     assert host_name("analyst-laptop.example") == "analyst-laptop.example"
     assert host_name("") == ""
+    assert host_name("[") == "[" and host_name("[]") == "[]" and host_name("a:1:2") == "a:1:2"     # nobody's name
 
 
 def test_a_foreign_host_is_refused_before_anything_else(client):
@@ -182,6 +184,44 @@ def test_tb_token_fixes_the_token(started, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         started()
     assert e.value.code == 2 and "at least 20 characters" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("length,taken", [(19, False), (20, True)])
+def test_how_short_a_token_may_be(started, monkeypatch, capsys, length, taken):
+    monkeypatch.setenv("TB_TOKEN", "t" * length)
+    if taken:
+        assert started().token == "t" * length
+    else:
+        with pytest.raises(SystemExit):
+            started()
+
+
+def test_the_address_and_the_port_may_come_from_the_environment(started, monkeypatch, capsys):
+    monkeypatch.setenv("TB_HOST", "192.0.2.7")
+    monkeypatch.setenv("TB_PORT", "5099")
+    assert started().cookie == "tb_token_5099"
+    assert "Open http://192.0.2.7:5099/?token=" in capsys.readouterr().err
+    assert started("--host", "::1", "--port", "5098").cookie == "tb_token_5098"         # the command line's come first
+
+
+@pytest.mark.parametrize("host,warned", [("127.0.0.1", False), ("localhost", False), ("::1", False), ("[::1]", False), ("192.0.2.7", True)])
+def test_listening_where_others_can_reach_it_warns(started, caplog, host, warned):
+    started("--host", host)
+    assert ("listening on" in caplog.text) == warned
+
+
+@pytest.mark.parametrize("option", ["--skip-unreadable", None])
+def test_whether_to_skip_what_cant_be_read(started, monkeypatch, option):
+    made = []
+    monkeypatch.setattr(app_mod, "CaseBackend", lambda cfg, confirm, go_on: made.append((cfg, confirm, go_on)))
+    for terminal in (True, False):
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: terminal))
+        started("--case", "/cases/1", "/cases/2", "--db", "/work/1.db", *([option] if option else []))
+        cfg, confirm, go_on = made.pop()
+        assert (cfg.case_paths, cfg.case_db, cfg.skip_unreadable) == (["/cases/1", "/cases/2"], "/work/1.db", option is not None)
+        assert confirm is app_mod.ask_to_wait and go_on is (app_mod.ask_to_skip if terminal else None)     # nobody to ask
+    started("--case", "/cases/1", "--yes")
+    assert made.pop()[1] is None
 
 
 def test_no_login_warns(started, caplog, capsys):

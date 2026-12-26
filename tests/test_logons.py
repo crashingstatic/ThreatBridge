@@ -1,5 +1,6 @@
 """Which account made a connection (item 4, D28): Windows Security events 4624, 4648, 4768 and
 4769, from samples written by hand in the shape evtx_dump and the evtx library give."""
+import gzip
 import json
 import sys
 import types
@@ -101,6 +102,38 @@ def test_explicit_credentials_and_kerberos():
     assert logons.claims_of(ticket) == []
 
 
+def test_every_part_of_each_claim():
+    ports, fs01, dc01 = logons.EXPLICIT_PORTS, ("name", "FS01"), ("name", "DC01")
+    signed_on = logon("FS01", T, "alice", WS, port="50000")
+    signed_on["Event"]["EventData"].update(TargetUserSid="S-1-5-21-1-2-3-1104", TargetSid="S-1-5-21-9-9-9-1")
+    assert logons.claims_of(signed_on, "a") == [(WS, fs01, T, "CORP\\alice", 4624, 3, SMB, "a", 50000, "S-1-5-21-1-2-3")]
+    who = {"TargetUserName": "admin", "TargetDomainName": "CORP"}
+    assert logons.claims_of(event(4648, "FS01", T, **who, TargetServerName="DC01", IpAddress=WS, IpPort=50000), "a") == [
+        (fs01, dc01, T, "CORP\\admin", 4648, None, ports, "a", None, None), (WS, fs01, T, "CORP\\admin", 4648, None, ports, "a", 50000, None)]
+    assert logons.claims_of(event(4648, "FS01", T, **who, TargetServerName="-", IpAddress=DC, IpPort=445), "a") == [
+        (fs01, DC, T, "CORP\\admin", 4648, None, {445}, "a", None, None)]
+    assert logons.claims_of(event(4648, "FS01", T, **who, TargetServerName="-"), "a") == []
+    for service, host, wants in (("HTTP/web01:8080", "web01", {80, 443}), ("cifs/fs01.corp.example/CORP", "CORP", {445, 139}),
+                                 ("FS01$", "FS01", set()), ("other/x$", "x", set())):
+        ticket = event(4769, "DC01", T, **who, ServiceName=service, IpAddress=WS, IpPort=50009, TargetUserSid="S-1-5-21-1-2-3-1104")
+        assert logons.claims_of(ticket, "a") == [(WS, dc01, T, "CORP\\admin", 4769, None, {88}, "a", 50009, None),
+                                                 (WS, ("name", host), T, "CORP\\admin", 4769, None, wants, "a", None, None)]
+    assert len(logons.claims_of(event(4769, "DC01", T, **who, IpAddress=WS))) == 1          # names no service
+    # A record without its wrapper, the time written without one, a user without a domain.
+    bare = event(4624, "FS01", T, TargetUserName="alice", TargetDomainName="-", LogonType="3", IpAddress=WS)["Event"]
+    bare["System"]["TimeCreated"] = {"SystemTime": iso(T)}
+    assert logons.claims_of(bare)[0][:5] == (WS, fs01, T, "alice", 4624)
+
+
+def test_events_that_lack_something_are_counted():
+    left = {}
+    timeless, homeless, empty = (logon("FS01", T, "alice", WS) for _ in range(3))
+    del timeless["Event"]["System"]["TimeCreated"], homeless["Event"]["System"]["Computer"], empty["Event"]["EventData"]
+    for rec in (timeless, homeless, empty, event(4625, "", T), logon("FS01", T, "alice", WS, 2)):         # the last two aren't asked for
+        assert logons.claims_of(rec, "a", left) == logons.claims_of(rec) == []
+    assert left == {logons.INCOMPLETE: 3}
+
+
 # ---- names to addresses ----------------------------------------------------------------------
 
 A, B = "00:11:22:33:44:55", "66:77:88:99:aa:bb"
@@ -143,6 +176,23 @@ def test_the_hosts_file_comes_first():
     # Another domain's host with the same first label isn't the one meant.
     assert names.resolve("dc01.corp.example", T) != "10.0.0.60" and names.resolve("dc01.lab.example", T) == "10.0.0.60"
     assert names.resolve("two", T) is None
+
+
+def test_the_edges_of_what_names_a_host():
+    held = [(WS, A, "ws", T, T + 10, ["x"]), (FS, B, "ws", T + 20, T + 30, ["x"]), (DC, B, None, T, None, ["x"])]
+    names = logons.Names(held, {"Web.Corp.example.": {"10.0.0.20": [T, T + 10], "10.0.0.21": [T + 30, T + 40]}})
+    assert [names.resolve("ws", T + t) for t in (-1, 0, 10, 11, 20, 30, 31)] == [None, WS, WS, None, FS, FS, None]
+    for name in ("web", "WEB.corp.example", "web.corp.example."):
+        assert [names.resolve(name, T + t)[-2:] for t in (-50, 0, 10, 19, 21, 30, 40, 90)] == ["20"] * 4 + ["21"] * 4
+    # In the middle of two answers of one time each, the nearer; "corp" names nothing.
+    names = logons.Names((), {"web": {"10.0.0.20": [T, T], "10.0.0.21": [T + 30, T + 30]}})
+    assert [names.resolve("web", T + t)[-2:] for t in (14, 16)] == ["20", "21"] and names.resolve("corp", T) is None
+
+
+def test_a_hosts_file_as_people_write_them(tmp_path):
+    hosts = tmp_path / "hosts"
+    hosts.write_bytes(b"\n10.0.0.2 dc01 # was 10.0.0.3 # until May\n\nfe80::zz bad\n10.0.0.4\n10.0.0.5 caf\xe9 Ws#x y\n::1 localhost\n")
+    assert logons.read_hosts(hosts) == {"dc01": [DC], "caf\ufffd": [WS], "ws": [WS], "localhost": ["::1"]}
 
 
 def test_an_event_labels_the_connection_from_the_port_it_tells():
@@ -219,6 +269,19 @@ def test_each_claim_labels_the_flow_that_fits_it_best():
         (T + 5, 50001, 80, "tcp", "CORP\\alice"), (T + 5, 50001, 80, "tcp", "CORP\\bob")]
 
 
+def test_the_nearest_flow_of_the_host_that_had_the_name_then():
+    flows = {(WS, FS): [(T - 30, 1, 445, "tcp"), (T + 20, 2, 445, "tcp")], (WS, DC): [(T + 1000, 3, 445, "tcp")]}
+
+    def between(src, dst, lo, hi):
+        return [f for f in flows.get((src, dst), []) if lo <= f[0] <= hi]
+
+    names = logons.Names([(FS, A, "srv", T - 60, T + 60, []), (DC, A, "srv", T + 900, None, [])])
+    claims = [logons.Claim(WS, ("name", "srv"), T + t, "CORP\\alice", 4624, 3, SMB, "a") for t in (0, -10, 1000)]
+    assert [(m[1], m[3], m[10]) for m in logons.match(claims, names, between, None, 120)] == [(FS, 1, "srv"), (FS, 2, "srv"), (DC, 3, "srv")]
+    [label] = logons.match([logons.Claim(WS, FS, T, "a", 4624, 3, SMB, "x")], names, between, None, 120)
+    assert label[10] == ""                                              # neither end was named
+
+
 # ---- reading files ---------------------------------------------------------------------------
 
 def jsonl(*records):
@@ -269,6 +332,36 @@ def test_json_lines_and_evtx_files(tmp_path, monkeypatch):
     other.write_text('{"Event": 1}\n')
     with pytest.raises(Unreadable, match="not a Windows event log"):
         logons.read_file(other, {})
+
+
+def test_blank_lines_and_incomplete_events_in_json_lines(tmp_path):
+    path, left = tmp_path / "security.jsonl", {}
+    path.write_text(jsonl(logon("FS01", T, "alice", WS)) + "\n  \n[1]\n" + jsonl(logon("", T, "alice", WS), logon("FS01", T, "bob", WS)))
+    assert [(c.account, c.source) for c in logons.read_file(path, left)] == [("CORP\\alice", path), ("CORP\\bob", path)]
+    assert left == {logons.INCOMPLETE: 1, logons.UNREADABLE: 1}
+
+
+def test_evtx_files_cut_off_or_compressed(tmp_path, monkeypatch):
+    """An .evtx file's header says how many parts of 64 KiB follow its first 4 KiB; the library doesn't say when some are missing."""
+    path = tmp_path / "Security.evtx"
+
+    class Parser:
+        def __init__(self, path):
+            pass
+
+        def records_json(self):
+            return iter([{"data": json.dumps(logon("FS01", T, "bob", WS))}])
+
+    monkeypatch.setitem(sys.modules, "evtx", types.SimpleNamespace(PyEvtxParser=Parser))
+    head = logons.MAGIC + bytes(34) + (2).to_bytes(2, "little")
+    whole = 4096 + 2 * 65536
+    for data, cut in ((head + bytes(whole - 44), False), (head + bytes(whole - 45), True), (head, True), (head[:43], False)):
+        path.write_bytes(data)
+        left = {}
+        assert len(logons.read_file(path, left)) == 1 and left == ({"the file is cut off": None} if cut else {})
+    path.write_bytes(gzip.compress(head + bytes(whole - 44)))
+    with pytest.raises(Unreadable, match="^a compressed .evtx file: unpack it first$"):
+        logons.read_file(path, {})
 
 
 def test_the_real_evtx_library_reads_what_it_can():

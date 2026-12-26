@@ -152,6 +152,8 @@ def test_whose_certificate_soc_must_have(settings, verify):
     (FakeSoc(token_status=401), "SOC refused the API client credentials \\(HTTP 401\\)"),
     (FakeSoc(lookup=Resp(404)), "SOC returned HTTP 404"),
     (FakeSoc(lookup=Resp(200)), "SOC did not create a PCAP job \\(HTTP 200\\)"),
+    (FakeSoc(lookup=Resp(200, headers={"Location": "https://so/#/job/1004"})), "SOC did not create a PCAP job \\(HTTP 200\\)"),
+    (FakeSoc(lookup=Resp(302)), "SOC did not create a PCAP job \\(HTTP 302\\)"),
     (FakeSoc(lookup=Resp(302, headers={"Location": "https://so/#/hunt"})), "did not create a PCAP job"),
     (FakeSoc(lookup=Resp(403)), "lacks a permission it needs \\(events/read, jobs/read, jobs/write\\)"),
     (FakeSoc(statuses=(0, 2), failure="No matching packets found"),

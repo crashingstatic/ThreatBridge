@@ -1,20 +1,23 @@
 """Security Onion mode over records in shards (D58): what a search lacks is said, the first peers are the true ones, networks
 hold one family's addresses, and each flow is listed once. Elasticsearch is stood in for (elastic.py)."""
+import itertools
 import logging
 import random
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
 
 import elastic
 from elastic import Elastic
-from threatbridge import backends, work
+from threatbridge import backends, filters, work
 from threatbridge.app import create_app
-from threatbridge.backends import BackendError, ElasticBackend, NotAll
+from threatbridge.backends import BackendError, CaseBackend, ElasticBackend, NotAll, Scope
 from threatbridge.config import Config
 from threatbridge.domains import DomainResolver
+from threatbridge.model import Flow
 from threatbridge.query import es_flows_body, parse_time
 
 HOST, WRITE = "10.0.0.5", {"X-ThreatBridge": "1"}
@@ -72,6 +75,39 @@ def test_every_answer_says_what_it_lacks(tmp_path, path, wrong, said):
     c = client(tmp_path, Elastic(EVERY if wrong.get("shards") != 0 else [], **wrong))
     r = c.post(path, json=DRAWN, headers=WRITE) if path in ("/api/edges", "/api/activity") else c.get(path)
     assert r.status_code == 200 and r.json["incomplete"] == said
+
+
+@pytest.mark.parametrize("path", SEARCHES)
+def test_every_search_keeps_to_the_filters(tmp_path, path):
+    """With a filter, the answer is that of an index that holds nothing else."""
+    passes = record(PEER, second=9, source__port=53000, network__protocol="http")
+
+    def answer(records):
+        c = client(tmp_path, Elastic(records))
+        if path in ("/api/edges", "/api/activity"):
+            return c.post(path, json={**DRAWN, "filters": ["sport 53000"]}, headers=WRITE).json
+        return c.get(f"{path}{'&' if '?' in path else '?'}filter=sport%2053000").json
+    alone = answer([passes, EVERY[1]])
+    assert "error" not in alone and answer([passes, *EVERY]) == alone
+
+
+def test_why_nobody_was_found_is_what_a_case_of_the_same_flows_says():
+    rng, hosts, said = random.Random(0), [HOST, PEER, "10.2.0.1", "10.3.0.1"], []
+    for _ in range(5):
+        records, flows = [record(PEER, second=1, event__dataset="other")], []             # not a connection
+        for _ in range(14):
+            (a, b), second = rng.sample(hosts, 2), rng.randrange(3000)
+            port, refused = rng.choice([445, 80]), rng.random() < 0.4
+            records.append(record(a, b, second, destination__port=port, connection__state="REJ" if refused else "SF"))
+            start = T0.timestamp() + second
+            flows.append(Flow(a, b, 50000, port, "tcp", start, start, 5, 120, "x", "smb", state="refused" if refused else ""))
+        both = onion(Elastic(records)), CaseBackend(Config(backend="case"), flows=flows)
+        for ip, direction, exclude, text in itertools.product([*hosts, "10.9.9.9"], ("in", "out"), ([], [PEER, "10.3.0.0/16"]), (None, "dport 80")):
+            asked = (ip, direction, T0 + timedelta(seconds=900), T0 + timedelta(seconds=1500), exclude, text and Scope(filters.parse(text)))
+            ours, theirs = (be.nothing(*asked) for be in both)
+            assert ours == theirs, asked
+            said.append(ours)
+    assert all({bool(s[part]) for s in said} == {True, False} for part in said[0])
 
 
 def test_one_answer_s_lack_is_not_the_next_one_s(tmp_path):
