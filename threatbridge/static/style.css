@@ -1,4 +1,4 @@
-/* Map colours: keep in step with COLORS in app.js. */
+/* Map colours: keep in step with COLORS in js/canvas.js. */
 :root {
   --bg: #11151c; --panel: #1a202b; --line: #2c3544; --text: #d8dee9; --muted: #8a94a6;
   --hover: #2b3a55;
@@ -53,7 +53,7 @@ main { display: flex; flex: 1; min-height: 300px; }
 #unseen[hidden], #lost[hidden] { display: none; }
 #unseen button { margin-left: 6px; padding: 1px 10px; }
 #cy { flex: 1; min-height: 0; position: relative; }
-/* The connections in time order (D47). Its height is app.js's. */
+/* The connections in time order (D47). js/list.js sets its height. */
 #strip { position: relative; display: flex; flex-direction: column; flex: none; background: var(--panel);
   border-top: 1px solid var(--line); font-size: 12px; }
 #strip-size { position: absolute; z-index: 2; top: -4px; left: 0; right: 0; height: 8px; cursor: ns-resize; touch-action: none; }

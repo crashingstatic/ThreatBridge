@@ -12,9 +12,10 @@ import pytest
 
 import elastic
 from elastic import Elastic
-from threatbridge import backends, filters, work
+from threatbridge import filters, work
 from threatbridge.app import create_app
 from threatbridge.backends import BackendError, CaseBackend, ElasticBackend, NotAll, Scope
+from threatbridge.backends import elastic as elastic_backend
 from threatbridge.config import Config
 from threatbridge.domains import DomainResolver
 from threatbridge.model import Flow
@@ -177,7 +178,7 @@ def test_a_name_with_more_addresses_than_are_asked_for():
 
 def test_the_settings_are_checked_once_in_a_while(monkeypatch):
     session, now = Elastic(EVERY), [0.0]
-    monkeypatch.setattr(backends.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(elastic_backend.time, "monotonic", lambda: now[0])
     be = onion(session, f_proto="proto")
     for now[0] in (0.0, 1.0, 599.0):
         be.neighbors(HOST, "in", T0, T1, 5, "top", [])
@@ -192,7 +193,7 @@ def test_the_settings_are_checked_once_in_a_while(monkeypatch):
 def test_one_request_checks_the_settings_at_a_time(monkeypatch, known):
     """Two come while it's under way: the first time they wait for it, later they go by what was known."""
     session, now, asked, go = Elastic(EVERY), [0.0], threading.Event(), threading.Event()
-    monkeypatch.setattr(backends.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(elastic_backend.time, "monotonic", lambda: now[0])
     be = onion(session, f_proto="proto")
     if known:
         assert len(be._settings().faults) == 1
@@ -229,7 +230,7 @@ def test_why_elasticsearch_refused_is_said(tmp_path):
     assert (r.status_code, r.json["error"]) == (502, "Elasticsearch returned HTTP 400 (security_exception: not allowed)")
     for body, said in ((None, ""), ({"error": "no"}, ""), ({"error": {"type": "x", "reason": "r" * 999}}, f" (x: {'r' * 200})"),
                        ({"error": {"root_cause": [], "type": "y"}}, " (y)"), ([], ""), ({"error": {}}, "")):
-        assert backends._es_reason(body) == said
+        assert elastic_backend._es_reason(body) == said
 
 
 # ---- the first peers (60) --------------------------------------------------------------------------
@@ -246,7 +247,7 @@ def busy(rng, peers=100, shards=5):
 
 @pytest.mark.parametrize("seed", range(6))
 def test_the_first_peers_and_their_counts_are_exact(monkeypatch, seed):
-    monkeypatch.setattr(backends, "TOP_CANDIDATES", 15)
+    monkeypatch.setattr(elastic_backend, "TOP_CANDIDATES", 15)
     docs = busy(random.Random(seed))
     be = onion(Elastic(docs, shards=5, choose=lambda d: d["shard"]))
     truth = Counter(d["source.ip"] for d in docs)
@@ -269,7 +270,7 @@ def test_the_first_peers_and_their_counts_are_exact(monkeypatch, seed):
 def test_a_list_of_first_peers_that_may_be_wrong_says_so(monkeypatch, seed):
     """However the records lie in the shards, and with no scan to fall back on."""
     rng = random.Random(seed)
-    monkeypatch.setattr(backends, "TOP_CANDIDATES", rng.randint(2, 6))
+    monkeypatch.setattr(elastic_backend, "TOP_CANDIDATES", rng.randint(2, 6))
     docs = [record(f"10.1.0.{i}", shard=s) for i in range(rng.randint(3, 12)) for s in range(3) for _ in range(rng.choice((0, 0, 1, 2, 5)))]
     docs = docs or [record(PEER, shard=0)]
     counts = sorted(Counter(d["source.ip"] for d in docs).values(), reverse=True)
@@ -280,7 +281,7 @@ def test_a_list_of_first_peers_that_may_be_wrong_says_so(monkeypatch, seed):
 
 def test_an_estimate_below_the_most_that_are_counted(monkeypatch):
     """Elasticsearch said there were fewer peers than the scan then met: what the shards named stands, with the warning."""
-    monkeypatch.setattr(backends, "TOP_CANDIDATES", 15)
+    monkeypatch.setattr(elastic_backend, "TOP_CANDIDATES", 15)
     docs, about = busy(random.Random(1)), elastic.es_aggs
 
     def low(aggs, shards):
@@ -294,7 +295,7 @@ def test_an_estimate_below_the_most_that_are_counted(monkeypatch):
 
 
 def test_few_searches_find_the_first_peers(monkeypatch):
-    monkeypatch.setattr(backends, "TOP_CANDIDATES", 40)
+    monkeypatch.setattr(elastic_backend, "TOP_CANDIDATES", 40)
     kinds = lambda be: ["scan" if "scan" in b["aggs"] else "aggs" if "aggs" in b["aggs"]["peers"] else "count" for b in be.session.calls]   # noqa: E731,E501
     be = onion(Elastic([record(f"10.1.0.{i}") for i in range(30) for _ in range(i + 1)], shards=5))
     r = be.neighbors(HOST, "in", T0, T1, 3, "top", [])                       # every peer named: exact as it is

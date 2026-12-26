@@ -6,7 +6,7 @@ import types
 import pytest
 from flask.testing import FlaskClient
 
-from threatbridge import app as app_mod
+from threatbridge import cli, progress
 from threatbridge.app import create_app
 from threatbridge.backends import DemoBackend
 from threatbridge.config import Config
@@ -159,11 +159,11 @@ def started(monkeypatch):
     def fake_create_app(cfg, backend=None, local=None):
         seen["local"] = local
         return FakeApp()
-    monkeypatch.setattr(app_mod, "create_app", fake_create_app)
+    monkeypatch.setattr(cli, "create_app", fake_create_app)
 
     def start(*args):
         monkeypatch.setattr(sys, "argv", ["threatbridge", "--demo", *args])
-        app_mod.main()
+        cli.main()
         return seen["local"]
     return start
 
@@ -213,13 +213,13 @@ def test_listening_where_others_can_reach_it_warns(started, caplog, host, warned
 @pytest.mark.parametrize("option", ["--skip-unreadable", None])
 def test_whether_to_skip_what_cant_be_read(started, monkeypatch, option):
     made = []
-    monkeypatch.setattr(app_mod, "CaseBackend", lambda cfg, confirm, go_on: made.append((cfg, confirm, go_on)))
+    monkeypatch.setattr(cli, "CaseBackend", lambda cfg, confirm, go_on: made.append((cfg, confirm, go_on)))
     for terminal in (True, False):
         monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: terminal))
         started("--case", "/cases/1", "/cases/2", "--db", "/work/1.db", *([option] if option else []))
         cfg, confirm, go_on = made.pop()
         assert (cfg.case_paths, cfg.case_db, cfg.skip_unreadable) == (["/cases/1", "/cases/2"], "/work/1.db", option is not None)
-        assert confirm is app_mod.ask_to_wait and go_on is (app_mod.ask_to_skip if terminal else None)     # nobody to ask
+        assert confirm is progress.ask_to_wait and go_on is (progress.ask_to_skip if terminal else None)     # nobody to ask
     started("--case", "/cases/1", "--yes")
     assert made.pop()[1] is None
 

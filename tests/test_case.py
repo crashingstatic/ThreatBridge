@@ -1071,7 +1071,7 @@ def test_who_talked_to_a_network_is_what_counting_the_flows_gives(tmp_path, seed
 
 def test_a_search_for_a_large_network_draws_only_so_many_connections(tmp_path, monkeypatch):
     """One for a /8 drew 9,967. A host whose connections would be too many is listed, for the analyst to add."""
-    monkeypatch.setattr("threatbridge.app.MAX_CONTACT_CONNECTIONS", 3)
+    monkeypatch.setattr("threatbridge.web.limits.MAX_CONTACT_CONNECTIONS", 3)
     cfg = Config(backend="case", compromised_file=str(tmp_path / "c.json"), live_dns=False, exclude_file=str(tmp_path / "ex.json"))
     # Two connections, both ways; then two more, which are one too many; then one.
     flows = [flow("10.0.0.5", OUT1, 443, T), flow(OUT1, "10.0.0.5", 443, T + 1), flow("10.0.0.6", OUT1, 443, T + 2),
@@ -1085,7 +1085,7 @@ def test_a_search_for_a_large_network_draws_only_so_many_connections(tmp_path, m
 
 
 def test_a_cut_list_of_hosts_that_talked_says_so(tmp_path, monkeypatch):
-    monkeypatch.setattr("threatbridge.app.MAX_CONTACTS", 1)
+    monkeypatch.setattr("threatbridge.web.limits.MAX_CONTACTS", 1)
     r = contacts_client(tmp_path).get(f"/api/contacts?target={OUT1}").get_json()
     assert ([h["ip"] for h in r["hosts"]], r["distinct_hosts"], r["truncated"]) == (["10.0.0.5"], 2, True)
 

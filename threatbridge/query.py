@@ -81,7 +81,8 @@ def parse_time(value):
 
 
 def fmt_time(dt):
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    """A datetime as answers write it; None for None."""
+    return None if dt is None else dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 TIMES = ("before", "after")
@@ -210,7 +211,7 @@ def bytes_each_way(cfg):
 
 
 class Clause(NamedTuple):
-    """What the analyst's filters add to a query (backends.es_scope)."""
+    """What the analyst's filters add to a query (backends/elastic.py)."""
     query: dict
     refused: bool = False       # whether refused connections may show
 

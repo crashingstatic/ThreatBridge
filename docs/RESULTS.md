@@ -1,6 +1,6 @@
 # Results
 
-How well ThreatBridge finds an attack, measured as [REQUIREMENTS.md](REQUIREMENTS.md) D35
+How well ThreatBridge finds an attack, measured as [DECISIONS.md](DECISIONS.md) D35
 describes. Each run records the version, the date and the machine. Add runs at the top of
 their section.
 
@@ -44,7 +44,7 @@ SMB, RDP or FTP, no attack and one inside host, so it says nothing about the sea
 
 ## Synthetic case (CI)
 
-`python -m threatbridge.measure`; CI holds floors on it (`tests/test_detection.py`).
+`python -m evaluation.measure`; CI holds floors on it (`tests/test_detection.py`).
 
 ### 0.1.0, 2026-12-25: clocks measured (D42)
 
@@ -62,7 +62,7 @@ table below).
 
 ### 0.1.0, 2026-12-25: with the rule of D41
 
-The same cases after the search's rule changed (REQUIREMENTS.md, D41): a connection can be used
+The same cases after the search's rule changed (DECISIONS.md, D41): a connection can be used
 while it is open, a marked host can be left at any later time, and a host that connected to a
 marked one may be controlled through it. The clocks were still taken as right.
 
@@ -142,7 +142,7 @@ true time, 6 to 17 of the 18 steps are missed. (Of the suspect hops, 6 are only 
 first contacts, which were given.) A wider Window finds the one who waits, but
 then 515 of about 525 hosts are suspect and a pair has 500 paths or more. And a path proves
 little by itself: about one pair in nine is joined by one where nobody attacked, more with a
-management server. [FIX_PLAN.md](FIX_PLAN.md) items 23 to 26 are to find these attackers; the run
+management server. [FIX_PLAN.md](history/FIX_PLAN.md) items 23 to 26 are to find these attackers; the run
 above shows what the first three of them cost.
 
 ### 0.1.0, 2026-11-24, before D41, Linux x86_64, 4 CPUs, Python 3.13 (cloud container)
@@ -185,7 +185,7 @@ Laboratory, <https://csr.lanl.gov/data/cyber1/> (CC0). Download `flows.txt.gz` (
 `redteam.txt.gz` from there; the site asks for an e-mail address and the intended use.
 
 ```bash
-python -m threatbridge.lanl flows.txt.gz redteam.txt.gz --hours 6 --details
+python -m evaluation.lanl flows.txt.gz redteam.txt.gz --hours 6 --details
 ```
 
 It reads the flows from an hour before the first red-team logon to `--hours` after it, and

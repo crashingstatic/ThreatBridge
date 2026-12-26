@@ -72,12 +72,12 @@ class Stage:
             parts.append(self.note)
         elapsed = now - self.since
         if self.total and self.done and elapsed >= 2:
-            parts.append(f"about {_duration(elapsed * (self.total - self.done) / self.done)} left")
+            parts.append(f"about {duration(elapsed * (self.total - self.done) / self.done)} left")
         return f"{self.name}: " + ", ".join(parts) if parts else f"{self.name}…"
 
     def end(self):
         took = self.progress.clock() - self.start
-        text = f"{self.name}: done in {_duration(took)}" + (f" ({self.note})" if self.note else "")
+        text = f"{self.name}: done in {duration(took)}" + (f" ({self.note})" if self.note else "")
         if self.progress.tty:
             for handler in logging.getLogger().handlers:
                 handler.removeFilter(self.clear_first)
@@ -135,7 +135,7 @@ def ask_to_wait(seconds, stream=None, read=input, interactive=None, what="Buildi
     stream = stream or sys.stderr
     stream.write("\n")
     stream.flush()
-    answer = read(f"{what} will take about {_duration(seconds)} more. Continue? [y/N] ")
+    answer = read(f"{what} will take about {duration(seconds)} more. Continue? [y/N] ")
     return answer.strip().lower() in ("y", "yes")
 
 
@@ -148,7 +148,7 @@ def ask_to_skip(items, stream=None, read=input):
     return read("Go on without this evidence? [y/N] ").strip().lower() in ("y", "yes")
 
 
-def _duration(seconds):
+def duration(seconds):
     seconds = round(seconds)
     if seconds < 60:
         return f"{seconds} s"

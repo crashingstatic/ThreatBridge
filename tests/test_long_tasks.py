@@ -6,9 +6,10 @@ import logging
 
 import pytest
 
-from threatbridge import app as app_mod
-from threatbridge import backends, work
-from threatbridge.backends import CaseBackend, Stopped
+from threatbridge import progress, work
+from threatbridge.backends import case_files
+from threatbridge.backends import CaseBackend
+from threatbridge.model import Stopped
 from threatbridge.config import Config
 
 
@@ -74,18 +75,18 @@ def test_the_question_on_a_terminal():
         prompts.append(prompt)
         return answers.pop(0)
     answers = ["y", "", "no", " YES "]
-    results = [app_mod.ask_to_wait(1500, out, read, interactive=True) for _ in range(4)]
+    results = [progress.ask_to_wait(1500, out, read, interactive=True) for _ in range(4)]
     assert results == [True, False, False, True]
     assert prompts[0] == "Building the case will take about 25 min 0 s more. Continue? [y/N] "
-    assert app_mod.ask_to_wait(1500, out, read, interactive=False) is True     # a service: no one to ask
+    assert progress.ask_to_wait(1500, out, read, interactive=False) is True     # a service: no one to ask
 
 
 def test_a_real_build_passes_the_projection_through(tmp_path, monkeypatch):
     from evidence import ACK, SYN, tcp, write_pcap
     write_pcap(tmp_path / "cap.pcap", [(1714564800.0, tcp("10.0.0.5", "10.0.0.9", 40000, 445, SYN)),
                                        (1714564800.001, tcp("10.0.0.9", "10.0.0.5", 445, 40000, SYN | ACK))])
-    monkeypatch.setattr(backends, "CHECK_AFTER", 0.0)        # check at the first bytes read
-    monkeypatch.setattr(backends, "LONG_TASK", -1.0)         # and call anything long
+    monkeypatch.setattr(case_files, "CHECK_AFTER", 0.0)        # check at the first bytes read
+    monkeypatch.setattr(case_files, "LONG_TASK", -1.0)         # and call anything long
     asked = []
     case = CaseBackend(Config(backend="case", case_paths=[str(tmp_path)]), confirm=lambda s: asked.append(s) or True)
     assert asked and case.summary()["flows"] == 1

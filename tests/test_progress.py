@@ -9,7 +9,7 @@ import pytest
 from evidence import ACK, SYN, tcp, write_pcap
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
-from threatbridge.progress import QUIET, Progress, _duration, counted
+from threatbridge.progress import QUIET, Progress, duration, counted
 
 T = 1_714_564_800.0
 
@@ -173,7 +173,7 @@ def test_stages_without_a_total_and_streams_without_a_terminal():
 @pytest.mark.parametrize("seconds,text", [(0.4, "0 s"), (59.6, "1 min 0 s"), (75, "1 min 15 s"),
                                           (3600, "1 h 0 min"), (3725, "1 h 2 min")])
 def test_durations(seconds, text):
-    assert _duration(seconds) == text
+    assert duration(seconds) == text
 
 
 def test_counted_passes_everything_through():

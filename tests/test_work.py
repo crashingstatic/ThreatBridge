@@ -215,7 +215,7 @@ def test_an_error_is_told_to_all_and_not_kept():
 
 
 def test_one_search_within_another():
-    # A search that needs a filter's graph, which another search may be making (backends._view).
+    # A search that needs a filter's graph, which another search may be making (CaseBackend._view).
     searches, graphs, made = work.Answers(2), work.Answers(2), []
 
     def search():

@@ -3,7 +3,7 @@ fields, made-up addresses, the slice read, the red team's chains, and a measurem
 import gzip
 import hashlib
 
-from threatbridge import lanl, measure
+from evaluation import lanl, measure
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
 

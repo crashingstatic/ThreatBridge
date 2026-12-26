@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from threatbridge import app as app_mod
+from threatbridge import cli, model, progress
 from threatbridge import query as q
 from threatbridge.config import Config
 
@@ -52,7 +52,7 @@ def test_config_from_the_environment(monkeypatch, no_settings):
     for value, expected in (("1", True), ("TRUE", True), ("yes", True), ("on", True), ("off", False), ("", True)):
         monkeypatch.setenv("TB_ES_VERIFY", value)
         assert Config.from_env().es_verify is expected, value
-    # Set but empty means "none" (README: "empty = no dataset filter"); unset means the default.
+    # Set but empty means "none" (docs/SETTINGS.md: "empty = no dataset filter"); unset means the default.
     monkeypatch.setenv("TB_DATASETS", "")
     assert Config.from_env().datasets == []
     monkeypatch.setenv("TB_FIELD_CONN_STATE", "")                   # keep refused connections
@@ -78,39 +78,39 @@ def test_main(monkeypatch, capsys, no_settings):
     class FakeCase:                       # what main() builds for --case, and whether it may ask
         def __init__(self, cfg, confirm=None, go_on=None):
             seen["confirm"] = confirm
-    monkeypatch.setattr(app_mod, "create_app", fake_create_app)
-    monkeypatch.setattr(app_mod, "CaseBackend", FakeCase)
+    monkeypatch.setattr(cli, "create_app", fake_create_app)
+    monkeypatch.setattr(cli, "CaseBackend", FakeCase)
     monkeypatch.setattr(sys, "argv", ["threatbridge", "--case", "/c/a", "/c/b", "--db", "/w/x.db",
                                       "--host", "0.0.0.0", "--port", "6000"])
-    app_mod.main()
+    cli.main()
     assert (seen["cfg"].backend, seen["cfg"].case_paths, seen["cfg"].case_db) == ("case", ["/c/a", "/c/b"], "/w/x.db")
     assert seen["run"] == ("0.0.0.0", 6000)
-    assert isinstance(seen["backend"], FakeCase) and seen["confirm"] is app_mod.ask_to_wait
+    assert isinstance(seen["backend"], FakeCase) and seen["confirm"] is progress.ask_to_wait
     monkeypatch.setattr(sys, "argv", ["threatbridge", "--case", "/c", "--yes"])      # never asks
-    app_mod.main()
+    cli.main()
     assert seen["confirm"] is None
     monkeypatch.setattr(sys, "argv", ["threatbridge", "--demo"])
-    app_mod.main()
+    cli.main()
     assert seen["cfg"].backend == "demo" and seen["cfg"].case_db is None and seen["run"] == ("127.0.0.1", 5055)
     assert seen["backend"] is None
 
     class Declined(FakeCase):             # the analyst said no to a long build
         def __init__(self, cfg, confirm=None, go_on=None):
-            raise app_mod.Stopped("building the case would have taken about 20 min more")
-    monkeypatch.setattr(app_mod, "CaseBackend", Declined)
+            raise model.Stopped("building the case would have taken about 20 min more")
+    monkeypatch.setattr(cli, "CaseBackend", Declined)
     monkeypatch.setattr(sys, "argv", ["threatbridge", "--case", "/c"])
     capsys.readouterr()
     with pytest.raises(SystemExit) as e:
-        app_mod.main()
+        cli.main()
     assert e.value.code == 0 and capsys.readouterr().err == "Stopped.\n"
-    monkeypatch.setattr(app_mod, "CaseBackend", FakeCase)
+    monkeypatch.setattr(cli, "CaseBackend", FakeCase)
 
     def failing(cfg, backend=None, local=None):
-        raise app_mod.SourceError("no pcap, pcapng, nfcapd or Zeek conn log files found in: /c")
+        raise model.SourceError("no pcap, pcapng, nfcapd or Zeek conn log files found in: /c")
     capsys.readouterr()                                       # what the starts above printed
-    monkeypatch.setattr(app_mod, "create_app", failing)
+    monkeypatch.setattr(cli, "create_app", failing)
     monkeypatch.setattr(sys, "argv", ["threatbridge", "--case", "/c"])
     with pytest.raises(SystemExit) as e:
-        app_mod.main()
+        cli.main()
     assert e.value.code == 2
     assert capsys.readouterr().err == "error: no pcap, pcapng, nfcapd or Zeek conn log files found in: /c\n"

@@ -26,9 +26,9 @@ their victims, or are seen by two sensors whose clocks differ (corrected as a ca
 (no_attack()) shows what the search finds where there is nothing to find.
 
 The synthetic cases run in CI (tests/test_detection.py); public data with ground truth runs
-through threatbridge/lanl.py (docs/RESULTS.md).
+through lanl.py (docs/RESULTS.md).
 
-    python -m threatbridge.measure          # the synthetic cases' tables
+    python -m evaluation.measure          # the synthetic cases' tables
 """
 import random
 import time
@@ -37,13 +37,14 @@ from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
-from . import analysis
-from .backends import TIME_SLACK, CaseBackend
-from .config import Config
-from .analysis import Mark
-from .graph import build_graph, count_open
-from .model import Flow
-from .sources import clocks
+from threatbridge import analysis
+from threatbridge.analysis import Mark
+from threatbridge.backends import CaseBackend
+from threatbridge.backends.spans import TIME_SLACK
+from threatbridge.config import Config
+from threatbridge.graph import build_graph, count_open
+from threatbridge.model import Flow
+from threatbridge.sources import clocks
 
 T0 = 1_714_564_800.0                      # 2024-05-01T12:00:00Z
 DC, DNS, PROXY, FILES = "10.0.0.1", "10.0.0.53", "10.0.0.80", "10.0.0.20"

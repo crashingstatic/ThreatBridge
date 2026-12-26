@@ -16,7 +16,7 @@ from flask import Response
 from flask.testing import FlaskClient
 
 from rawbytes import T
-from threatbridge import app as app_mod, history
+from threatbridge import history
 from threatbridge import excludes as excludes_mod
 from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend
@@ -26,6 +26,7 @@ from threatbridge.jsonstore import StoreError
 from threatbridge.model import Flow
 from threatbridge.query import ValidationError
 from threatbridge.sessions import Conflict, SessionStore
+from threatbridge.web import limits
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 A, B, C = "10.0.0.5", "10.0.0.9", "10.0.0.20"
@@ -335,7 +336,7 @@ def test_the_exclude_list_has_an_end(tmp_path, monkeypatch):
 
 
 def test_a_request_larger_than_any_honest_one(ask):
-    body = json.dumps({"entry": "x" * app_mod.MAX_BODY})
+    body = json.dumps({"entry": "x" * limits.MAX_BODY})
     r = ask.client.post("/api/excludes", data=body, headers=WRITE)
     assert (r.status_code, r.get_json()["error"]) == (413, "the request is larger than 16 MB")
 
@@ -345,7 +346,7 @@ def test_every_error_is_json(ask, monkeypatch):
     assert (plain.get("/api/nothing").get_json(), plain.patch("/api/excludes", headers=WRITE).get_json()) == \
         ({"error": "The requested URL was not found on the server. If you entered the URL manually please check your spelling and "
                    "try again."}, {"error": "The method is not allowed for the requested URL."})
-    monkeypatch.setitem(ask.client.application.view_functions, "api_excludes", lambda: 1 / 0)
+    monkeypatch.setitem(ask.client.application.view_functions, "shared.excludes", lambda: 1 / 0)
     ask.client.application.config["PROPAGATE_EXCEPTIONS"] = False
     r = plain.get("/api/excludes")
     assert (r.status_code, r.get_json()) == (500, {"error": "the server failed; its log says how"})

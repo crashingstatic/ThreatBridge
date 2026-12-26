@@ -1,5 +1,5 @@
 """What a flow says of its connection: whether it got through, the bytes each way, and every
-protocol it carries (docs/FIX_PLAN.md items 8 to 10)."""
+protocol it carries (docs/history/FIX_PLAN.md items 8 to 10)."""
 import json
 from datetime import timedelta
 

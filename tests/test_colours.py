@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 STATIC = Path(__file__).resolve().parent.parent / "threatbridge" / "static"
-COLORS = dict(re.findall(r'(\w+): "(#[0-9a-f]{6})"', re.search(r"const COLORS = \{(.*?)\};", (STATIC / "app.js").read_text(), re.S)[1]))
+COLORS = dict(re.findall(r'(\w+): "(#[0-9a-f]{6})"', re.search(r"const COLORS = \{(.*?)\};", (STATIC / "js" / "canvas.js").read_text(), re.S)[1]))
 CSS = dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6});", (STATIC / "style.css").read_text()))
 LINES = ("edge", "compromised", "attack", "route", "up", "down", "selected", "protocol")
 HOSTS = ("node", "root", "outside", "compromised")

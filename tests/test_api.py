@@ -1,16 +1,20 @@
 """The HTTP API on the demo backend: validation, security, pivots and the shared lists.
 Endpoints that need the case backend are tested in test_case.py."""
+import glob
 import json
+import os
+import re
 
 import pytest
 
-from threatbridge import app as app_mod
+from conftest import ROOT
 from threatbridge import query as q
 from threatbridge.app import create_app
 from threatbridge.communityid import community_id
 from threatbridge.backends import DemoBackend
 from threatbridge.config import Config
 from threatbridge.excludes import ExcludeStore
+from threatbridge.web import service
 
 
 WRITE = {"X-ThreatBridge": "1"}
@@ -66,7 +70,20 @@ def test_api_boundaries_and_messages(client):
     r = client.get("/api/paths")
     assert r.status_code == 501 and "--case" in r.get_json()["error"]
     r = client.get("/static/app.js")
-    assert r.status_code == 200 and b"threatbridge" in r.data
+    assert r.status_code == 200 and b"/api/config" in r.data
+
+
+def test_the_page_loads_every_part_of_the_script():
+    static = os.path.join(ROOT, "threatbridge", "static")
+    loaded, left = set(), [os.path.join(static, "app.js")]
+    while left:
+        path = os.path.normpath(left.pop())
+        if path in loaded:
+            continue
+        loaded.add(path)
+        with open(path, encoding="utf-8") as fh:
+            left += [os.path.join(os.path.dirname(path), part) for part in re.findall(r'(?:from|import) "(\./[^"]+)";', fh.read())]
+    assert loaded == {os.path.join(static, "app.js"), *glob.glob(os.path.join(static, "js", "*.js"))}
 
 
 def test_windows_and_limits_come_from_the_config(tmp_path):
@@ -230,11 +247,11 @@ def test_live_dns_setting_is_honoured(tmp_path):
 def test_resolver_settings_come_from_the_config(tmp_path, monkeypatch):
     made = {}
 
-    class Recording(app_mod.DomainResolver):
+    class Recording(service.DomainResolver):
         def __init__(self, passive, **kw):
             made.update(kw)
             super().__init__(passive, **kw)
-    monkeypatch.setattr(app_mod, "DomainResolver", Recording)
+    monkeypatch.setattr(service, "DomainResolver", Recording)
     cfg = Config(backend="demo", live_dns=False, dns_ttl=17, dns_timeout=0.25,
                  exclude_file=str(tmp_path / "ex.json"), compromised_file=str(tmp_path / "c.json"))
     create_app(cfg, DemoBackend(cfg))

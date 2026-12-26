@@ -18,7 +18,7 @@ git clone <the ThreatBridge repository> && cd threatbridge
 uv sync --frozen --no-default-groups      # the locked versions, without the test tools
 ```
 
-A release archive works the same way; its signature can be checked as README.md, *Releases*,
+A release archive works the same way; its signature can be checked as [DEVELOPMENT.md](DEVELOPMENT.md), *Releases*,
 describes.
 
 ## 2. Load the case

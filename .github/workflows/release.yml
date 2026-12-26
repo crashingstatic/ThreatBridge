@@ -1,7 +1,7 @@
 # A version tag (v<version in pyproject.toml>) publishes signed source archives (D24): the
 # archives, the locked dependencies as a pip requirements file with hashes, and their SHA-256
 # sums, each signed with Sigstore (keyless, through GitHub's identity) and covered by a build
-# provenance attestation. The README says how to verify them. No container image is published.
+# provenance attestation. docs/DEVELOPMENT.md says how to verify them. No container image is published.
 # Nothing is signed unless every check in ci.yml passed on the tagged commit.
 name: Release
 
@@ -61,4 +61,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes "Signed source archives. To verify them, see the README, \"Releases\"."
+            --notes "Signed source archives. To verify them, see docs/DEVELOPMENT.md, \"Releases\"."

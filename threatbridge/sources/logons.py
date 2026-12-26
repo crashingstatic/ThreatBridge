@@ -33,7 +33,6 @@ from .unread import Unreadable
 from .values import epoch, from_json, port
 
 MAGIC = b"ElfFile\0"
-EVENTS = (4624, 4648, 4768, 4769)
 NETWORK_LOGONS = {3: {445, 139, 135, 5985, 5986, 389, 636, 3268, 1433}, 8: {80, 443}, 10: {3389}}
 EXPLICIT_PORTS = {445, 135, 3389, 5985, 5986}
 KERBEROS = {88}
@@ -122,7 +121,7 @@ def claims_of(record, source="", left=None):
     if not isinstance(system, dict):
         return []
     number = _whole(system.get("EventID"))
-    if number not in EVENTS:
+    if number not in _CLAIMS:
         return []
     data, t = event.get("EventData"), _time(system)
     computer = str(_value(system.get("Computer")) or "").strip()
@@ -130,40 +129,53 @@ def claims_of(record, source="", left=None):
         if left is not None:
             left[INCOMPLETE] = left.get(INCOMPLETE, 0) + 1
         return []
-    here = ("name", computer)
-    if number == 4624:
-        logon_type = _whole(data.get("LogonType"))
-        src, account = _address(data.get("IpAddress")), _account(data)
-        if logon_type not in NETWORK_LOGONS or not src or not account:
-            return []
-        return [Claim(src, here, t, account, number, logon_type, NETWORK_LOGONS[logon_type], source,
-                      _client_port(data), _domain_sid(data))]
-    if number == 4648:
-        account, address, its_port = _account(data), _address(data.get("IpAddress")), _client_port(data)
-        server = str(_value(data.get("TargetServerName")) or "").strip()
-        if not account:
-            return []
-        if address and its_port in SERVICES:
-            return [Claim(here, address, t, account, number, None, {its_port}, source)]
-        out = []
-        if server and server.lower() not in ("-", "localhost"):
-            out.append(Claim(here, ("name", server), t, account, number, None, EXPLICIT_PORTS, source))
-        if address:
-            out.append(Claim(address, here, t, account, number, None, EXPLICIT_PORTS, source, its_port))
-        return out
+    return _CLAIMS[number](data, ("name", computer), t, number, source)
+
+
+def _network_logon(data, here, t, number, source):
+    logon_type = _whole(data.get("LogonType"))
+    src, account = _address(data.get("IpAddress")), _account(data)
+    if logon_type not in NETWORK_LOGONS or not src or not account:
+        return []
+    return [Claim(src, here, t, account, number, logon_type, NETWORK_LOGONS[logon_type], source, _client_port(data), _domain_sid(data))]
+
+
+def _explicit_credentials(data, here, t, number, source):
+    account, address, its_port = _account(data), _address(data.get("IpAddress")), _client_port(data)
+    server = str(_value(data.get("TargetServerName")) or "").strip()
+    if not account:
+        return []
+    if address and its_port in SERVICES:
+        return [Claim(here, address, t, account, number, None, {its_port}, source)]
+    out = []
+    if server and server.lower() not in ("-", "localhost"):
+        out.append(Claim(here, ("name", server), t, account, number, None, EXPLICIT_PORTS, source))
+    if address:
+        out.append(Claim(address, here, t, account, number, None, EXPLICIT_PORTS, source, its_port))
+    return out
+
+
+def _ticket(data, here, t, number, source):
     client, account = _address(data.get("IpAddress")), _account(data)
     if not client or not account:
         return []
     sid = _domain_sid(data, "TargetSid")           # only a 4768 has it
-    out = [Claim(client, here, t, account, number, None, KERBEROS, source, _client_port(data), sid)]
-    if number == 4769:
-        service = str(_value(data.get("ServiceName")) or "").strip()
-        cls, _, host = service.rpartition("/") if "/" in service else ("", "", service)
-        host = host.split(":")[0].rstrip("$")
-        if host and host.lower() != "krbtgt":
-            out.append(Claim(client, ("name", host), t, account, number, None,
-                             SERVICE_PORTS.get(cls.split("/")[0].lower(), set()), source))
+    return [Claim(client, here, t, account, number, None, KERBEROS, source, _client_port(data), sid)]
+
+
+def _service_ticket(data, here, t, number, source):
+    """The client asked here for a ticket; it is for a service it is about to use."""
+    out = _ticket(data, here, t, number, source)
+    service = str(_value(data.get("ServiceName")) or "").strip()
+    cls, _, host = service.rpartition("/") if "/" in service else ("", "", service)
+    host = host.split(":")[0].rstrip("$")
+    if out and host and host.lower() != "krbtgt":
+        out.append(Claim(out[0].src, ("name", host), t, out[0].account, number, None,
+                         SERVICE_PORTS.get(cls.split("/")[0].lower(), set()), source))
     return out
+
+
+_CLAIMS = {4624: _network_logon, 4648: _explicit_credentials, 4768: _ticket, 4769: _service_ticket}
 
 
 UNREADABLE = "event(s) that can't be read"

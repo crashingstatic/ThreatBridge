@@ -31,7 +31,7 @@ plan holds only what those tests can't check, and why:
   the Elasticsearch queries and SOC's Connect API against stand-ins, and runs the container
   only once. Field names, SOC actions, pivots, Zeek DNS records, PCAP jobs, the rarest-peer scan
   on a real install, and state kept across a redeploy are only proven here. Setting up ENV-SO
-  and running these tests covers the README's *Things to verify on your install*.
+  and running these tests covers [SECURITY_ONION.md](SECURITY_ONION.md)'s *Things to verify on your install*.
 
 Contents:
 
@@ -215,7 +215,7 @@ python -m threatbridge --case $W/case --port 5058
 
 ### ENV-SO: a Security Onion 2.4 deployment
 
-ThreatBridge is deployed on the manager as the README describes (*Deploy on the Security Onion
+ThreatBridge is deployed on the manager as [SECURITY_ONION.md](SECURITY_ONION.md) describes (*Deploy on the
 manager*), with the default `elastic` backend. Both SOC actions from
 `securityonion/soc-actions.json` are added to SOC. The analyst's browser trusts `certs/ca.crt`
 and holds a client certificate. The sensors have recorded Zeek conn and DNS logs.
@@ -224,7 +224,7 @@ Proxmox, with traffic that reproduces the ENV-CASE attack chain.
 
 Variant **ENV-SO-PRO**: also a SOC API client in `deploy/threatbridge.env` (`TB_SOC_CLIENT_ID`,
 `TB_SOC_CLIENT_SECRET`). This needs Security Onion Pro 2.4.120 or later, Hydra enabled, and the
-permissions `events/read`, `jobs/read` and `jobs/write` (README, *PCAP for a flow*).
+permissions `events/read`, `jobs/read` and `jobs/write` (SECURITY_ONION.md, *Packets of a flow*).
 
 ## 3. Tests
 
@@ -354,7 +354,7 @@ differ in these cases:
   `tcp_close_delay`). ThreatBridge ends it at the reset; after a FIN, it ends it at the next SYN.
 - UDP and ICMP have no SYN, nor has a TCP connection already open when the capture started.
   Zeek then goes by the first sender and its own list of server ports, ThreatBridge by the
-  first sender when both sides were seen (README, *Post-mortem mode*).
+  first sender when both sides were seen ([CASE_FILES.md](CASE_FILES.md)).
 
 So the comparison is for pairs of hosts all of whose Zeek records, either way, are TCP
 connections seen from the handshake (`history` starts with `Sh`) to the close (`conn_state`
@@ -408,7 +408,7 @@ REAL-01's traffic, and compares them with Zeek's reading of the capture.
 softflowd follows each connection as one two-way flow, and exports it as two one-way records
 with the same start time. Time then can't tell ThreatBridge which side started the connection,
 so it goes by the TCP flags, then the ports, and failing both records the connection both ways
-(README, *Post-mortem mode*). The flags can't tell
+([CASE_FILES.md](CASE_FILES.md)). The flags can't tell
 for a completed connection, whose two halves both carry SYN and ACK, so this test uses
 connections the ports decide: to a port below 1024, or to one below 32768 from the ephemeral
 range 32768–65535. It doesn't compare bytes with Zeek: softflowd counts each packet's length on
@@ -465,7 +465,7 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
-| 1 | `python -m threatbridge.lanl flows.txt.gz redteam.txt.gz --hours 6 --details` | A line naming the flows read and the red-team logons, a totals table and a row per chain. No error. | The loader reads the real files (EVA-2). | |
+| 1 | `python -m evaluation.lanl flows.txt.gz redteam.txt.gz --hours 6 --details` | A line naming the flows read and the red-team logons, a totals table and a row per chain. No error. | The loader reads the real files (EVA-2). | |
 | 2 | Note *Hops seen in flows*; compare *Suspect hops* and *Path hops* with it. | Found hops are counted only among those seen; a hop seen but not found is a miss to look into. | What the analyses find on real lateral movement (D35). | |
 | 3 | Copy the output into [RESULTS.md](RESULTS.md) with the version (`/api/config` `version`), the date and the machine. | | | |
 
@@ -476,7 +476,7 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
 | 1 | In SOC Hunt, find a Zeek conn event (`event.dataset:conn`); click its `source.ip` value. | The action menu offers `ThreatBridge: inbound (past)` and `ThreatBridge: outbound (future)`. | The SOC actions are installed (EXT-1). | |
-| 2 | Choose `ThreatBridge: inbound (past)`. | A new tab opens the map with Host = that IP, Anchor time = the event's time (UTC), Direction *Inbound*, and the map drawn. The status ends `<anchor − 24h> → <anchor>`. If the Anchor is blank and the status ends at the current time, `{:soc_timestamp}` did not come through: record F (README, *Things to verify*, item 1). | | |
+| 2 | Choose `ThreatBridge: inbound (past)`. | A new tab opens the map with Host = that IP, Anchor time = the event's time (UTC), Direction *Inbound*, and the map drawn. The status ends `<anchor − 24h> → <anchor>`. If the Anchor is blank and the status ends at the current time, `{:soc_timestamp}` did not come through: record F (SECURITY_ONION.md, *Things to verify*, item 1). | | |
 | 3 | Back in SOC, choose `ThreatBridge: outbound (future)` for the same value. | Direction *Outbound*; the status starts at the event's time. | | |
 
 ### SO-02 · Conn records from Elasticsearch: counts, flow fields, the 10,000-flow limit, excludes, refused connections, the rarest peers (GRA-1, GRA-3, ING-4, GRA-S3, FIL-1)
@@ -486,16 +486,16 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
 | 1 | Right-click an arrow A → B and note *Connections*, *First seen* and *Last seen*. In SOC Hunt, query `event.dataset:conn AND source.ip:"A" AND destination.ip:"B"` over the hop's window (the status line's times). | Hunt's count equals *Connections*, and its first and last events match. | The map is built from the conn records (GRA-1). | |
-| 2 | Click the arrow. | Flows oldest first. Each row shows protocol, source → destination port, duration, packets and bytes, none blank. They match the conn records (duration; packets and IP bytes of both sides added). | The flow list's field names hold on this install (ING-4, GRA-S3; README, *Things to verify*, item 7). | |
+| 2 | Click the arrow. | Flows oldest first. Each row shows protocol, source → destination port, duration, packets and bytes, none blank. They match the conn records (duration; packets and IP bytes of both sides added). | The flow list's field names hold on this install (ING-4, GRA-S3; SECURITY_ONION.md, *Things to verify*, item 7). | |
 | 3 | Find a connection with more than 10,000 flows in the window (e.g. a workstation to a DNS server over `7d`); click it; click **Last**. | Red: `Security Onion lists only the first 10000 flows of a connection; narrow the time range to see later ones`. Set Range from to a later time and click the arrow again: the later flows are listed. | The 10,000-flow limit is reported, and the time range reaches past it (GRA-3). | |
 | 4 | Add one peer's /24 to the exclude list; Map again. | Peers in that /24 no longer appear. | Excludes apply to Elasticsearch queries (FIL-1). | |
-| 5 | Remove step 4's /24 from the exclude list. Find a port scan in Hunt: `event.dataset:conn AND connection.state:REJ \| groupby source.ip destination.ip` (on the range of [TEST_RANGE_PROMPT.md](TEST_RANGE_PROMPT.md), 10.0.2.1 → 10.0.2.10). Map its target inbound, and compare the scanner's arrow with Hunt's records between the two (`event.dataset:conn AND source.ip:"A" AND destination.ip:"B"`). | The arrow counts only the records whose `connection.state` isn't `REJ` (on the range, 2: the fan-out connection to 445, and the scan's hit on 445). | Refused connections aren't mapped on this install (README, *Things to verify*, item 11). | |
+| 5 | Remove step 4's /24 from the exclude list. Find a port scan in Hunt: `event.dataset:conn AND connection.state:REJ \| groupby source.ip destination.ip` (on the range of [TEST_RANGE_PROMPT.md](TEST_RANGE_PROMPT.md), 10.0.2.1 → 10.0.2.10). Map its target inbound, and compare the scanner's arrow with Hunt's records between the two (`event.dataset:conn AND source.ip:"A" AND destination.ip:"B"`). | The arrow counts only the records whose `connection.state` isn't `REJ` (on the range, 2: the fan-out connection to 445, and the scan's hit on 445). | Refused connections aren't mapped on this install (SECURITY_ONION.md, *Things to verify*, item 11). | |
 | 6 | Peers *Bottom (rarest)*, N `5`. Map inbound a host H with 6 to 20 distinct peers in the window (on the range of [TEST_RANGE_PROMPT.md](TEST_RANGE_PROMPT.md), 10.0.3.1). In SOC Hunt, query `event.dataset:conn AND destination.ip:"H" \| groupby source.ip` over the status line's times, and sort the groups by count, fewest first. | The map shows the five peers with the fewest connections, each arrow's count equal to Hunt's. Among peers tied on a count, those first in text order are shown (`10.0.0.10` before `10.0.0.9`). The status starts `H: showing rarest 5 of N distinct peer(s)`, N being Hunt's number of groups. On the range: 10.0.3.10, 10.0.3.9, 10.0.3.11, 10.0.3.2 and 10.0.3.3, of 11 (10.0.3.4 is tied with the last three, but after them in text order). | Bottom N is exact on a live install: every peer's connections are counted (README, *Peer selection*). | |
 | 7 | Peers *Bottom (rarest)*, N `5`. Map inbound a host with more than 1,000 distinct peers in the window (on the range, 10.0.1.3). Then choose Peers *Top* and map it again. | Bottom: the status says `of N distinct peer(s)` with N over 1000, the host's number of distinct peers. Top's status gives the same number or, from Elasticsearch's estimate, a very close one, and its arrows' counts are those of Hunt's largest groups. The five shown have the fewest connections, ties in text order. On the range: N is 1101, and the five are 10.0.10.1, 10.0.10.10, 10.0.10.100, 10.0.10.101 and 10.0.10.102. | The scan reads past its first page of 1,000 peers. | |
-| 8 | Map a host with varied traffic (e.g. a DNS server, or on the range 10.0.0.9 inbound and outbound). Open *Highlight protocol*, and compare it with Hunt: `event.dataset:conn AND destination.ip:"H" \| groupby source.ip network.protocol`. Choose each protocol in turn. | Mapping works (an Elasticsearch error here means `network.protocol` can't be aggregated: README, *Things to verify*, item 12). The drop-down lists Hunt's protocols for the connections drawn (`TLS` for Zeek's `ssl`; `Unknown` where Zeek named none, `ICMP` for ICMP). Each choice highlights the connections whose records carry it. | Zeek's protocols reach the map on this install (D14). | |
-| 9 | On step 8's map, apply each of these filters alone (*Filter*, Enter; then its ×): `SMB`, `NOT DNS`, `bytes > 10000`, `packets <= 3`, `host <a peer's /24>`, `duration > 1`. For each, compare an arrow's count with Hunt's for the same pair and window, adding the same condition (`AND network.protocol:smb`, `AND NOT network.protocol:dns`, and for bytes and packets, the records whose two fields add up as said). | Each filter is applied (no Elasticsearch error: a script error on `bytes` or `packets` means scripts are not allowed: README, *Things to verify*, item 13), and every count matches Hunt's. | Filters work against Security Onion's records (FIL-S8). | |
+| 8 | Map a host with varied traffic (e.g. a DNS server, or on the range 10.0.0.9 inbound and outbound). Open *Highlight protocol*, and compare it with Hunt: `event.dataset:conn AND destination.ip:"H" \| groupby source.ip network.protocol`. Choose each protocol in turn. | Mapping works (an Elasticsearch error here means `network.protocol` can't be aggregated: SECURITY_ONION.md, *Things to verify*, item 12). The drop-down lists Hunt's protocols for the connections drawn (`TLS` for Zeek's `ssl`; `Unknown` where Zeek named none, `ICMP` for ICMP). Each choice highlights the connections whose records carry it. | Zeek's protocols reach the map on this install (D14). | |
+| 9 | On step 8's map, apply each of these filters alone (*Filter*, Enter; then its ×): `SMB`, `NOT DNS`, `bytes > 10000`, `packets <= 3`, `host <a peer's /24>`, `duration > 1`. For each, compare an arrow's count with Hunt's for the same pair and window, adding the same condition (`AND network.protocol:smb`, `AND NOT network.protocol:dns`, and for bytes and packets, the records whose two fields add up as said). | Each filter is applied (no Elasticsearch error: a script error on `bytes` or `packets` means scripts are not allowed: SECURITY_ONION.md, *Things to verify*, item 13), and every count matches Hunt's. | Filters work against Security Onion's records (FIL-S8). | |
 | 10 | Look at the line under the status, and at the server's log (`docker logs threatbridge`). Then set `TB_FIELD_SERVICE=network.protocols` in `deploy/threatbridge.env`, redeploy and map the host again. Restore it. | First: no *The map may be incomplete*, and no line in the log about names that could not be checked. Then: `The map may be incomplete: no index in Elasticsearch has the field network.protocols (TB_FIELD_SERVICE).` | The names set are those of this install, and a wrong one is said (ING-15, D58). | |
-| 11 | On an install with two sensors that see the same traffic: click an arrow between two hosts both see. | *Sensors* names both. Its count is Hunt's, twice the number of connections. | Which sensors recorded a connection (D58; README, *Things to verify*, item 14). | |
+| 11 | On an install with two sensors that see the same traffic: click an arrow between two hosts both see. | *Sensors* names both. Its count is Hunt's, twice the number of connections. | Which sensors recorded a connection (D58; SECURITY_ONION.md, *Things to verify*, item 14). | |
 | 12 | Stop Elasticsearch on one search node (if the grid has one), and map again. Start it. | *The map may be incomplete: Elasticsearch could not search N of M shards (…).* | Partial answers are said (ING-15). | |
 
 ### SO-03 · Zeek DNS records resolve domain names on the exclude list (ING-S2, FIL-2)
@@ -505,7 +505,7 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
 | 1 | In SOC Hunt, query `event.dataset:dns` and note a `dns.query.name` (e.g. `www.example.org`) and its `dns.resolved_ip` values. | | | |
-| 2 | In ThreatBridge, add that name in mixed case. | Listed in lower case, with `capture: <those addresses>` (four at most, then `+N more`) and, with live DNS on, ` · DNS: …`. Hosts at those addresses leave the map. | In Security Onion mode, the sensors' Zeek DNS records supply the capture answers (ING-S2, FIL-2; README, *Things to verify*, item 9). | |
+| 2 | In ThreatBridge, add that name in mixed case. | Listed in lower case, with `capture: <those addresses>` (four at most, then `+N more`) and, with live DNS on, ` · DNS: …`. Hosts at those addresses leave the map. | In Security Onion mode, the sensors' Zeek DNS records supply the capture answers (ING-S2, FIL-2; SECURITY_ONION.md, *Things to verify*, item 9). | |
 | 3 | Add `*.` plus the name's parent domain (e.g. `*.example.org`). | `capture:` lists the addresses of every matching name seen by the sensors. | Wildcards against Zeek DNS records. | |
 
 ### SO-04 · *PCAP in SOC* opens SOC's PCAP job for the flow (ING-S2, D12)
@@ -514,7 +514,7 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
-| 1 | Click a flow's **PCAP in SOC**. | SOC opens (log in if asked) and runs a PCAP job. When it finishes, it shows the packets of that connection (same addresses, ports and start time). | Each flow gets its packets from the sensor that saw it (README, *Things to verify*, item 10). | |
+| 1 | Click a flow's **PCAP in SOC**. | SOC opens (log in if asked) and runs a PCAP job. When it finishes, it shows the packets of that connection (same addresses, ports and start time). | Each flow gets its packets from the sensor that saw it (SECURITY_ONION.md, *Things to verify*, item 10). | |
 
 ### SO-05 · *Download PCAP* through the SOC API client, and its errors (ING-S2, D12)
 
@@ -536,8 +536,8 @@ audit log and real `.evtx` files, and checks the labels against what was done.
 
 | # | Do | Expect | Proves | Result |
 |---|---|---|---|---|
-| 1 | Right-click an arrow → `Filter SOC Dashboards: all conversations up to IOC time`. Widen the Dashboards time picker to cover the history. | SOC Dashboards opens with the query in its search bar. It shows only conversations between the two hosts, in both directions, and none after the IOC time. | SOC accepts `@timestamp:[* TO "…"]` (README, *Things to verify*, item 2). | |
-| 2 | Set both Range from and Range to; repeat step 1. | Only conversations inside the range (and before the IOC time). | SOC accepts `["…" TO "…"]` (README item 8). | |
+| 1 | Right-click an arrow → `Filter SOC Dashboards: all conversations up to IOC time`. Widen the Dashboards time picker to cover the history. | SOC Dashboards opens with the query in its search bar. It shows only conversations between the two hosts, in both directions, and none after the IOC time. | SOC accepts `@timestamp:[* TO "…"]` (SECURITY_ONION.md, *Things to verify*, item 2). | |
+| 2 | Set both Range from and Range to; repeat step 1. | Only conversations inside the range (and before the IOC time). | SOC accepts `["…" TO "…"]` (SECURITY_ONION.md, item 8). | |
 | 3 | Right-click a host → `Open host in SOC dashboard`. | Dashboards shows everything to or from that host. | Host pivot. | |
 
 ### SO-07 · The shared lists and saved maps outlive a redeploy; a second workstation reaches them through SO's firewall, and sees marks as they are made, with who made them (FIL-S2, INT-S2, ATK-8, SHR-4)
@@ -551,8 +551,8 @@ first workstation.
 |---|---|---|---|---|
 | 1 | Add `192.0.2.77` to the exclude list; mark `192.0.2.78` compromised (time blank); save the map as `redeploy`. | All three are listed. | | |
 | 2 | On the manager, re-run `SO_CA=/etc/pki/ca.crt deploy/run.sh` (it replaces the container). Reload the page. | `192.0.2.77` is still excluded, `192.0.2.78` still compromised, and opening `redeploy` restores the map. | The state is kept in the `threatbridge-data` volume, not the container (FIL-S2, INT-S2). | |
-| 3 | On the manager, make a certificate for the second analyst: `scripts/make-certs.sh client <name>`. On the second workstation, trust `certs/ca.crt`, import `certs/<name>.p12`, and browse to `https://<manager>:5443/`. | The map opens, and shows step 1's three entries, each with *by* and the first analyst's name. | SO's firewall lets analysts reach port 5443, and every analyst sees the same lists and saved maps (README, *Things to verify*, item 5; FIL-S2). | |
-| 4 | On the second workstation, map a host with traffic and click an arrow; on its first flow, **Mark compromised**. | Within 5 seconds, the first workstation's side panel lists the flow under *Marked flows* and its two hosts under the compromised hosts. Nothing is hidden on either map: in Security Onion mode marks hide nothing (README). *by* and the second analyst's name are beside them, and *Changes to shared work* has them at the top. | Marks reach every analyst through the deployment (ATK-8), with their maker (SHR-4). | |
+| 3 | On the manager, make a certificate for the second analyst: `scripts/make-certs.sh client <name>`. On the second workstation, trust `certs/ca.crt`, import `certs/<name>.p12`, and browse to `https://<manager>:5443/`. | The map opens, and shows step 1's three entries, each with *by* and the first analyst's name. | SO's firewall lets analysts reach port 5443, and every analyst sees the same lists and saved maps (SECURITY_ONION.md, *Things to verify*, item 5; FIL-S2). | |
+| 4 | On the second workstation, map a host with traffic and click an arrow; on its first flow, **Mark compromised**. | Within 5 seconds, the first workstation's side panel lists the flow under *Marked flows* and its two hosts under the compromised hosts. Nothing is hidden on either map: in Security Onion mode marks hide nothing. *by* and the second analyst's name are beside them, and *Changes to shared work* has them at the top. | Marks reach every analyst through the deployment (ATK-8), with their maker (SHR-4). | |
 | 5 | Clean up: **Remove** `192.0.2.77` and `192.0.2.78` and the marked flow from their lists; **Delete** `redeploy`. | The lists are as before step 1, on both workstations within 5 seconds. | | |
 
 ## 4. Where each requirement is tested
@@ -602,7 +602,7 @@ stand-in for Security Onion) and `ui_mtls.mjs` (the container). *Manual* names t
 | GRA-8 Ordinary clients drawn as one | As D53 | |
 | GRA-S2 Time-range filtering | `test_case.py`, `test_api.py`; `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | |
 | GRA-S3 Connection metadata | `test_sources.py`, `test_backends.py`; `ui_case.mjs`, `ui_actions.mjs` | REAL-01, REAL-02, SO-02 |
-| Bottom N exact (README, *Peer selection*) | `test_backends.py` (the paged scan, the cap), `test_case.py`; `ui_smoke.mjs` (rarest and the cap warning in the status) | SO-02 steps 6, 7 |
+| Bottom N exact | `test_backends.py` (the paged scan, the cap), `test_case.py`; `ui_smoke.mjs` (rarest and the cap warning in the status) | SO-02 steps 6, 7 |
 | ATK-1 Attack paths | `test_analysis.py` (against brute force), `test_case.py` (the first connection of a case, its time in nanoseconds); `ui_case.mjs`, `ui_actions.mjs` | VIS-02 |
 | ATK-3 Predecessors and successors | `test_case.py`; `ui_smoke.mjs`, `ui_actions.mjs` | |
 | ATK-4 Mark hosts compromised | `test_case.py`, `test_stores.py`, `test_marks.py` (hosts marked through flows, both times, attack paths); `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs`, `ui_marks.mjs` | VIS-02 |
@@ -669,7 +669,7 @@ stand-in for Security Onion) and `ui_mtls.mjs` (the container). *Manual* names t
 | SEC-5 Signed releases (D24, D57) | actionlint (CI lint job); `test_supply_chain.py` (every check of CI comes first) | Not yet run on a real tag |
 | SEC-6 Limits on requests, errors in JSON (D57) | `test_history.py` (a body too big, sent whole and in chunks; a map too deep; a full exclude list; an unknown address, a method not allowed, a crash), `test_query.py` (5,000 excludes are one clause); `ui_actions.mjs` (long filter lists go in the body) | |
 | SEC-7 Evidence written by an attacker (D60) | `test_hostile.py` (file names that aren't text, or hold line breaks and orders to the terminal; half characters; endless lines, with the memory they take; zones of addresses), `test_raw_evidence.py` (damaged at random), `test_dhcp.py`, `test_sources.py` (inputs that took long); `ui_marks.mjs` (names in the page and the report), `ui_case.mjs` (CSV and *Copy*) | |
-| EVA-1 Measured on injected chains, with floors; other attackers; paths where nobody attacked | `test_detection.py` (`measure.py` on the synthetic cases; what is not found yet is an expected failure) | |
+| EVA-1 Measured on injected chains, with floors; other attackers; paths where nobody attacked | `test_detection.py` (`evaluation/measure.py` on the synthetic cases; what is not found yet is an expected failure) | |
 | EVA-2 Measured on public data | `test_lanl.py` (the loader on files written in LANL's format) | DATA-01 |
 | D3 Edge click / right-click | `ui_smoke.mjs`, `ui_case.mjs`, `ui_actions.mjs` | XB-01 (other browsers) |
 | D14 Protocols, and the highlight | `test_sources.py` (payload signatures, ports, FTP data connections, both readers), `test_case.py`, `test_backends.py`, `test_query.py` (Zeek's `network.protocol`); `ui_case.mjs`, `ui_actions.mjs`, `ui_smoke.mjs` (drop-down, highlight, saved maps) | VIS-01 step 5; REAL-01 steps 4, 5; REAL-02 steps 2, 4; SO-02 step 8 |

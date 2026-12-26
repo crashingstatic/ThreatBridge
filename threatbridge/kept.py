@@ -66,7 +66,7 @@ def _folder(cfg, tag):
 
 def places(cfg, tag):
     """Where the work on this case is kept (Kept), saying so and what is there. `tag()` is the
-    evidence's own (backends.evidence_tag)."""
+    evidence's own (backends/case_files.py)."""
     folder = _folder(cfg, tag)
     kept = _in(folder)._replace(**_named(cfg))
     holds = kept.holds()

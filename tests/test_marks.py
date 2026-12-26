@@ -11,21 +11,21 @@ import pytest
 
 from elastic import Says
 from threatbridge.communityid import community_id
-from threatbridge import app as app_module
 from threatbridge.analysis import Mark
-from threatbridge import backends
 from threatbridge import compromised as comp
 from threatbridge import filters
 from threatbridge import store as store_module
 from threatbridge.app import create_app
-from threatbridge.backends import (CaseBackend, DemoBackend, ElasticBackend, Scope, es_scope, host_rows,
-                                   marked_flow_rows)
+from threatbridge.backends import CaseBackend, DemoBackend, ElasticBackend, Scope, spans
+from threatbridge.backends.common import host_rows
+from threatbridge.backends.elastic import es_scope, marked_flow_rows
 from threatbridge.compromised import CompromisedStore
 from threatbridge.config import Config
 from threatbridge.excludes import ExcludeStore
 from threatbridge.model import Flow
 from threatbridge.query import ValidationError, es_details_body, fmt_time, parse_time
 from threatbridge.store import FlowStore
+from threatbridge.web import limits
 
 T = 1_714_564_800.0          # 2024-05-01T12:00:00Z
 WRITE = {"X-ThreatBridge": "1"}
@@ -512,7 +512,7 @@ def test_a_filter_narrows_suspect_connections_and_their_flow_lists(client, monke
                     headers=WRITE).get_json()
     assert (r["total"], r["flows"]) == (0, [])
     # An interval that ends just where the range starts still holds a flow at that instant.
-    monkeypatch.setattr(backends, "TIME_SLACK", 0)
+    monkeypatch.setattr(spans, "TIME_SLACK", 0)
     r = client.post("/api/flows", json=dict(body, within=[["2024-05-01T12:00:00Z", "2024-05-01T12:30:00Z"]]),
                     headers=WRITE).get_json()
     assert r["total"] == 1 and [f["dport"] for f in r["flows"]] == [53]
@@ -687,8 +687,8 @@ def test_a_host_that_called_a_marked_one_is_kept_as_such(tmp_path):
 
 
 def test_how_many_connections_and_intervals_a_map_may_send(client, monkeypatch):
-    monkeypatch.setattr(app_module, "MAX_EDGES", 2)
-    monkeypatch.setattr(app_module, "MAX_WITHIN", 2)
+    monkeypatch.setattr(limits, "MAX_EDGES", 2)
+    monkeypatch.setattr(limits, "MAX_WITHIN", 2)
     assert client.post("/api/suspect", json={"edges": EDGES[:2]}, headers=WRITE).status_code == 200
     assert client.post("/api/suspect", json={"edges": EDGES[:3]}, headers=WRITE).status_code == 400
     flows = {"src": A, "dst": Y, "from": "2024-05-01T12:30:00Z", "to": "2024-05-01T12:31:00Z"}

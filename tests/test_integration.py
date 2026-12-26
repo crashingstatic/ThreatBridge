@@ -1,5 +1,5 @@
 """Whole-system checks: several processes sharing files, mixed evidence, the entry point, and
-the shipped configuration staying in step with the code and the README."""
+the shipped configuration staying in step with the code and the documents."""
 import json
 import multiprocessing
 import os
@@ -172,9 +172,9 @@ def code_vars():
     return found
 
 
-def readme_vars():
-    """TB_* variables in the README's configuration table; TB_A/B/C stands for TB_A, TB_B, TB_C."""
-    table = read("README.md").split("## Configuration", 1)[1].split("\n## ", 1)[0]
+def documented_vars():
+    """TB_* variables in docs/SETTINGS.md; TB_A/B/C stands for TB_A, TB_B, TB_C."""
+    table = read("docs/SETTINGS.md")
     found = set()
     for cell in re.findall(r"`(TB_[A-Z_/]+)`", table):
         first, *rest = cell.split("/")
@@ -185,9 +185,9 @@ def readme_vars():
 
 
 def test_every_setting_is_documented_and_every_documented_setting_exists():
-    used, documented = code_vars(), readme_vars()
-    assert used - documented == set(), "read by the code but missing from the README table"
-    assert documented - used == set(), "in the README table but read by nothing"
+    used, documented = code_vars(), documented_vars()
+    assert used - documented == set(), "read by the code but missing from docs/SETTINGS.md"
+    assert documented - used == set(), "in docs/SETTINGS.md but read by nothing"
 
 
 def test_done_means_run_against_the_real_thing():

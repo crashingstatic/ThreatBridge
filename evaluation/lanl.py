@@ -19,7 +19,7 @@ The first red-team logon's source, at that time, is the indicator an analyst sta
 host the red team reached from it, in time order through its logons, is a chain: its hops are
 those logons (measure.py looks for them in the flows, within a tolerance).
 
-    python -m threatbridge.lanl flows.txt.gz redteam.txt.gz [--hours 6] [--window 24h] [--tolerance 120]
+    python -m evaluation.lanl flows.txt.gz redteam.txt.gz [--hours 6] [--window 24h] [--tolerance 120]
 """
 import argparse
 import gzip
@@ -28,11 +28,12 @@ import os
 import sys
 import time
 
+from threatbridge.backends import CaseBackend
+from threatbridge.config import Config
+from threatbridge.model import Flow
+from threatbridge.query import parse_window
+
 from . import measure
-from .backends import CaseBackend
-from .config import Config
-from .model import Flow
-from .query import parse_window
 
 BASE = 1_420_070_400.0 - 1          # time 1 = 2015-01-01T00:00:00Z, a made-up date
 STOP_AFTER = 600                    # seconds past the slice read before stopping (out-of-order lines)
@@ -109,7 +110,7 @@ def summary(results):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="python -m threatbridge.lanl", description=__doc__.split("\n\n")[0])
+    p = argparse.ArgumentParser(prog="python -m evaluation.lanl", description=__doc__.split("\n\n")[0])
     p.add_argument("flows", help="flows.txt.gz")
     p.add_argument("redteam", help="redteam.txt.gz")
     p.add_argument("--hours", type=float, default=6, help="the slice read, from the first red-team logon (default 6)")

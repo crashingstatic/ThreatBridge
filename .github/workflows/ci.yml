@@ -65,7 +65,7 @@ jobs:
         run: uv sync --frozen --only-group lint && echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - run: shellcheck scripts/*.sh deploy/*.sh tests/*.sh
       - run: actionlint
-      - run: python -m pyflakes threatbridge tests
+      - run: python -m pyflakes threatbridge evaluation tests
 
   security:
     name: Security scan (pip-audit, bandit)
@@ -85,7 +85,7 @@ jobs:
           uv export --frozen --no-default-groups --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
           pip-audit --disable-pip -r "$RUNNER_TEMP/requirements.txt"
       - name: Python security lint (medium+ severity)
-        run: bandit -r threatbridge -ll
+        run: bandit -r threatbridge evaluation -ll
 
   docker:
     name: Docker build + mTLS
@@ -196,7 +196,7 @@ jobs:
           TB_SAVED_MAPS: ${{ runner.temp }}/saved-maps
       - name: The maps the browser tests saved match the map document format (D22)
         run: TB_SAVED_MAPS="$RUNNER_TEMP/saved-maps" python -m pytest -q tests/test_openapi.py -k browser_tests_saved
-      - name: JavaScript coverage (what the browser tests ran of app.js)
+      - name: JavaScript coverage (what the browser tests ran of the page's script)
         run: node tests/js_coverage.mjs "$RUNNER_TEMP/js-coverage"
       - name: Upload screenshots
         if: always()

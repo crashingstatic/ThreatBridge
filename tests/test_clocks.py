@@ -14,7 +14,7 @@ from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
 from threatbridge.progress import Progress, Stage
-from threatbridge.sources import clocks, netflow, zeek
+from threatbridge.sources import clocks, finding, netflow, zeek
 from threatbridge.sources.clocks import Clock, Shift, Source, Starts
 from threatbridge.sources.netflow import Record
 
@@ -194,7 +194,7 @@ def test_netflow_exporters_have_a_clock_each(tmp_path, monkeypatch):
     folder = tmp_path / "case"
     folder.mkdir()
     for name, some in (("nfcapd.202405011200", slice(0, 10)), ("nfcapd.202405011205", slice(10, 20))):
-        (folder / name).write_bytes(sources._NFCAPD_MAGIC + name.encode())
+        (folder / name).write_bytes(finding.NFCAPD_MAGIC + name.encode())
         (folder / f".{name}").touch()
         lines = nf_records("10.9.0.1", 0, ORDINARY[some]) + nf_records("10.9.0.2", 30, ORDINARY[some])
         if name.endswith("1200"):

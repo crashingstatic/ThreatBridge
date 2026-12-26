@@ -2,9 +2,10 @@
 
 The file holds {"hosts": [...], "flows": [...]}: the hosts marked themselves, each
 {"ip", "time", "since", "note"}, and the flows marked, each {"src", "dst", "start", "sport",
-"dport", "proto", "note"}; both with "by" and "at", who made the mark and when (D56). `time` is when the attacker was in by, `since` when they were active on
-the host from (ISO-8601 UTC, or None if unknown). A flow marks its two hosts too: marked_hosts()
-works out every marked host, with its mark count and its times.
+"dport", "proto", "note"}; both with "by" and "at", who made the mark and when (D56). `time` is
+when the attacker was in by, `since` when they were active on the host from (ISO-8601 UTC, or None if
+unknown). A flow marks its two hosts too: marked_hosts() works out every marked host, with its mark
+count and its times.
 """
 import hashlib
 import json

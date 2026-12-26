@@ -14,7 +14,7 @@ records of varied traffic.
 
 Read these first:
 
-- `README.md`, especially *Deploy on the Security Onion manager*, *PCAP for a flow* and
+- `docs/SECURITY_ONION.md`, especially *Deploy on the manager*, *Packets of a flow* and
   *Things to verify on your install*.
 - `docs/TEST_PLAN.md`: section 2 (the environments) and section 3 (the tests), especially
   XB-01, TLS-01, TERM-01, REAL-01, REAL-02 and the SO- tests.
@@ -126,7 +126,7 @@ Proxmox host. ThreatBridge's results depend on time order.
 
 | Guest | Type | Size | NICs | Role |
 |---|---|---|---|---|
-| `tb-so` | VM from the SO 2.4 ISO | 8 vCPU (`host`), 32 GB, 300 GB | `tbmgmt` (management), `tblab` (sniffing, no IP) | Security Onion Standalone. ThreatBridge runs here as the README describes. |
+| `tb-so` | VM from the SO 2.4 ISO | 8 vCPU (`host`), 32 GB, 300 GB | `tbmgmt` (management), `tblab` (sniffing, no IP) | Security Onion Standalone. ThreatBridge runs here as `docs/SECURITY_ONION.md` describes. |
 | `tb-tester` | VM, Debian 13 cloud image + cloud-init, desktop (e.g. XFCE) | 4 vCPU, 8 GB, 60 GB | `tbmgmt`, `tblab` (capture, no IP) | The tester's workstation (below) |
 | `tb-tester2` | VM, Debian 13 cloud image + cloud-init, desktop | 2 vCPU, 4 GB, 20 GB | `tbmgmt` | A second analyst's workstation, for SO-07 (below) |
 | Lab hosts | LXC containers, Debian 13 template, unprivileged | 1 core, 256–512 MB, 4 GB each | `tblab` only | The lab's addresses (below) |
@@ -236,7 +236,7 @@ over SSH with Ansible:
    ThreatBridge (5443), through SO's firewall. Use the mechanism SO 2.4 documents (hostgroups
    in SOC's configuration, or its CLI), and record which you used. For `VERIFY.md` item 5, show
    that `tb-tester2` can't connect to 5443 before you add it, and can after.
-3. Deploy ThreatBridge exactly as the README says. Clone it to `/opt/threatbridge`.
+3. Deploy ThreatBridge exactly as `docs/SECURITY_ONION.md` says. Clone it to `/opt/threatbridge`.
    - Run `scripts/make-certs.sh ca`, then `server <tb-so FQDN> <management IP>`, then
      `client tester`.
    - Fill `deploy/threatbridge.env` with an Elasticsearch account that can read the conn and DNS
@@ -370,7 +370,7 @@ Put everything in `range/` in the ThreatBridge repository (or wherever the opera
 - `range/README.md`: prerequisites, the secrets the operator provides and where, and the
   commands to build, run the scenario and the real traffic, reset and destroy. Also list every
   manual step, with exact instructions.
-- `range/VERIFY.md`: what you found for each item of the README's *Things to verify on your
+- `range/VERIFY.md`: what you found for each item of `docs/SECURITY_ONION.md`'s *Things to verify on your
   install*, with evidence (commands and output). If you couldn't settle an item, say what is
   still open.
 - `.gitignore` entries for state, plans, secret variable files, certificates and `.p12` files.
@@ -454,7 +454,7 @@ End with a short report:
 
 ## References
 
-- ThreatBridge: `README.md`, `docs/TEST_PLAN.md`, `docs/API.md`, `tests/make_case.py`,
+- ThreatBridge: `README.md`, `docs/SECURITY_ONION.md`, `docs/TEST_PLAN.md`, `docs/API.md`, `tests/make_case.py`,
   `deploy/run.sh`, `scripts/make-certs.sh`, `tests/mtls_check.sh`,
   `securityonion/soc-actions.json`
 - Proxmox VE 9.2 announcement and roadmap: https://pve.proxmox.com/wiki/Roadmap

@@ -8,7 +8,8 @@ import pytest
 from test_security_onion import EVERY
 from elastic import Elastic
 from threatbridge.app import create_app
-from threatbridge.backends import CaseBackend, DemoBackend, ElasticBackend, _start, _to_ms, _utc
+from threatbridge.backends import CaseBackend, DemoBackend, ElasticBackend
+from threatbridge.backends.spans import epoch_of, to_ms
 from threatbridge.config import Config
 from threatbridge.model import Flow
 from threatbridge.query import ValidationError, fmt_time, parse_time
@@ -86,10 +87,10 @@ def test_times_as_they_are_written_and_read_again():
     rng = random.Random(1)
     for _ in range(5000):
         t = min(rng.choice([0, T, 951_782_400, 253_402_300_799]) + rng.random() * rng.choice([1, 1000]), 253_402_300_799.99)
-        assert _to_ms(t) == _start(fmt_time(_utc(t)))
+        assert to_ms(t) == epoch_of(iso(t))
     for _ in range(5000):                                    # whole milliseconds, as most records have: often stored as a little less
         t = round(rng.choice([0, T, 4_102_444_799]) + rng.random() * 1000, 3)
-        assert _to_ms(t) == t == _start(fmt_time(_utc(t)))
+        assert to_ms(t) == t == epoch_of(iso(t))
 
 
 # ---- counts ----------------------------------------------------------------------------------------
@@ -143,7 +144,7 @@ def test_a_threat_line_s_connection_lists_only_its_flows(tmp_path):
     listed = lambda c: [f["sport"] for f in c.post("/api/flows", json={**ask, "within": e["within"]}, headers=WRITE).json["flows"]]    # noqa: E731
     assert (c.get("/api/flows", query_string=ask).json["total"], listed(c)) == (4, [2000, 2002, 2003])
     (tmp_path / "2").mkdir()
-    before, after = _start(e["within"][1][0]) - 0.0015, _start(e["within"][1][1]) + 0.0015                          # just outside
+    before, after = epoch_of(e["within"][1][0]) - 0.0015, epoch_of(e["within"][1][1]) + 0.0015                          # just outside
     c = client(tmp_path / "2", flows + [Flow("10.0.0.2", "10.0.0.3", 3000, 445, "tcp", t, t, 1, 1, "x", "smb") for t in (before, after)])
     assert (c.get("/api/flows", query_string=ask).json["total"], listed(c)) == (6, [2000, 2002, 2003])
 

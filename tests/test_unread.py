@@ -19,7 +19,7 @@ from threatbridge.backends import MAX_UNREAD, CaseBackend
 from threatbridge.config import Config
 from threatbridge.model import SourceError, Stopped
 from threatbridge.progress import ask_to_skip
-from threatbridge.sources import dhcp, pcap, pcapfile
+from threatbridge.sources import dhcp, finding, pcap, pcapfile
 from threatbridge.sources.unread import NoRoom, NotRead, Unread, named
 
 A, B, SERVER = "10.0.0.5", "10.0.0.77", "10.0.0.9"
@@ -287,12 +287,12 @@ def test_what_is_in_a_folder_and_isnt_read_is_listed(tmp_path):
     unread = Unread()
     assert sources.find([d], unread)["pcap"] == [str(d / "a.pcap")]
     assert {os.path.basename(i.file): (i.reason, i.ask) for i in unread.items} == {
-        "notes.txt": (sources.UNKNOWN, False), "b.pcap": ("empty", True),
+        "notes.txt": (finding.UNKNOWN, False), "b.pcap": ("empty", True),
         "c.pcap.xz": ("a xz archive: unpack it first", True), "d.zip": ("a zip archive: unpack it first", True),
         "e.tar": ("a tar archive: unpack it first", True),
         "nfcapd.202405011200": ("a compressed nfcapd file: unpack it first", True),
         "nfcapd.current.77": ("nfcapd is still being written to; use the files it has already rotated", False),
-        "conn.log": (sources.UNKNOWN, True), "f.pcap": ("a link to nothing", True),
+        "conn.log": (finding.UNKNOWN, True), "f.pcap": ("a link to nothing", True),
         "pipe": ("a pipe, socket or device, not a file", True)}
     assert all(i.whole for i in unread.items)
 
@@ -302,7 +302,7 @@ def test_a_file_named_itself_is_always_asked_about(tmp_path):
     (tmp_path / "notes.txt").write_text("to do")
     unread = Unread()
     sources.find([tmp_path / "a.pcap", tmp_path / "notes.txt"], unread)
-    assert [(i.reason, i.ask) for i in unread.items] == [(sources.UNKNOWN, True)]
+    assert [(i.reason, i.ask) for i in unread.items] == [(finding.UNKNOWN, True)]
     with pytest.raises(SourceError, match="missing.pcap: no such file or directory"):       # a slip, not evidence
         sources.find([tmp_path / "a.pcap", tmp_path / "missing.pcap"], unread)
 
@@ -488,7 +488,7 @@ def test_the_case_asks_before_it_goes_on_without_a_file(tmp_path, folder):
     assert asked == [f"  {folder / 'b.pcap'}: empty", f"  {folder / 'c.pcap'}: not a readable pcap file"]
     assert case.summary()["flows"] == 1 and case.summary()["unread"] == {"files": 3, "in_part": 0, "total": 3, "list": [
         {"file": str(folder / "b.pcap"), "reason": "empty", "count": None, "whole": True},
-        {"file": str(folder / "notes.txt"), "reason": sources.UNKNOWN, "count": None, "whole": True},
+        {"file": str(folder / "notes.txt"), "reason": finding.UNKNOWN, "count": None, "whole": True},
         {"file": str(folder / "c.pcap"), "reason": "not a readable pcap file", "count": None, "whole": True}]}
     for said_no in (1, 2):
         answers = [True] * (said_no - 1) + [False]

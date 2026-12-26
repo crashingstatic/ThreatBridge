@@ -15,9 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic.json_schema import GenerateJsonSchema, models_json_schema
 
 from . import history
-from .app import API_VERSION, OPENAPI, create_app
+from .app import create_app
 from .backends import DemoBackend
 from .config import Config as Settings
+from .web.about import API_VERSION, OPENAPI
 
 
 class _Schema(GenerateJsonSchema):
@@ -1259,56 +1260,56 @@ class Endpoint:
 
 
 ENDPOINTS = {
-    "healthz": Endpoint("Is the service up", Health),
-    "api_config": Endpoint("What a client needs to know about this server (D20)", Config),
-    "api_openapi": Endpoint("This document", ("application/json", {"type": "object"})),
-    "api_protocols": Endpoint(
+    "about.healthz": Endpoint("Is the service up", Health),
+    "about.config": Endpoint("What a client needs to know about this server (D20)", Config),
+    "about.openapi": Endpoint("This document", ("application/json", {"type": "object"})),
+    "about.in_protocols": Endpoint(
         "How many flows carry each protocol in a time range (D20)", ProtocolCounts, ProtocolsQuery,
         errors=(400, 500, 502), description=(
             "Of the flows open in the time range that pass the filters. Without a time range: a "
             "case's whole span; Security Onion's last max_window. A Security Onion record naming several "
             "protocols counts for each.")),
-    "api_resolve": Endpoint("Check an IP and settle the anchor time a map starts from", Resolved, ResolveQuery,
+    "hosts.resolve": Endpoint("Check an IP and settle the anchor time a map starts from", Resolved, ResolveQuery,
                             errors=(400,)),
-    "api_contacts": Endpoint(
+    "hosts.contacts": Endpoint(
         "The inside hosts that talked to an address, a network or a domain name (ATK-11)", Contacts,
         ContactsQuery, errors=(400, 500, 501), description=(
             "Every inside host (internal_nets) that exchanged flows with the target in either direction, in the "
             "time range (the whole case without one), with its flows passing the filters. Hosts on the exclude "
             "list, and the target's own addresses, are left out. Case backend only.")),
-    "api_accounts": Endpoint(
+    "connections.accounts": Endpoint(
         "The accounts that made a connection's flows (D28)", Accounts, AccountsQuery, errors=(400, 501), description=(
             "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were "
             "open in [from, to]. Case backend only.")),
-    "api_evidence_estimate": Endpoint(
+    "about.evidence_estimate": Endpoint(
         "How long hashing the evidence files would take (D37)", EvidenceEstimate, errors=(501,), description=(
             "Hashing starts with GET /api/evidence; this only estimates it. The map asks before hashing projected "
             "to take more than 5 minutes. Case backend only.")),
-    "api_evidence": Endpoint(
+    "about.evidence": Endpoint(
         "The case's evidence files with their SHA-256 (D31)", Evidence, errors=(501,), description=(
             "Hashing starts on the first ask and runs in the background; ask again (about once a second) "
             "until done. The digests are kept until a file changes. Case backend only.")),
-    "api_machines_of": Endpoint(
+    "hosts.held_by": Endpoint(
         "Every machine that held an address (D27)", MachinesOf, MachinesQuery, errors=(400, 501), description=(
             "From the case's DHCP logs and the DHCP messages in its captures. Case backend only.")),
-    "api_machines": Endpoint(
+    "hosts.machines": Endpoint(
         "Each host's names, and the machine behind its address, at its time (D27, D47)", MachinesView, body=MachinesIn,
         errors=(400, 500), description=(
             "And how many machines held each address in the time range: more than one means the address changed hands. "
             "Names and machines come from a case's evidence: with the other backends there are none, only outside and excluded.")),
-    "api_flagged": Endpoint(
+    "hosts.flagged": Endpoint(
         "Beacons and long connections (ATK-12)", Flagged, FlaggedQuery, errors=(400, 500, 501), description=(
             "Beacons: a source, destination, port and protocol whose flows score at least beacon_score over at "
             "least beacon_min flows, active in the time range. Long connections: host pairs with flows lasting "
             "long_connection or more. Hosts on the exclude list are left out. Case backend only.")),
-    "api_neighbors": Endpoint(
+    "hosts.neighbors": Endpoint(
         "One hop: who connected to a host, or who it connected to, before or after the anchor", Neighbors,
         NeighborsQuery, errors=(400, 500, 502), description=(
             "Who connected to ip (in) or who it connected to (out), in the window before the anchor or after "
             "it (time; by default before for in, after for out). Hosts on the exclude list are left out. When the window and the time range "
             "don't overlap, start is after end and peers is empty. With filters, counts, times, ports and "
             "protocols are those of the flows that pass.")),
-    "api_flows": Endpoint(
+    "connections.flows": Endpoint(
         "One page of a connection's flows, oldest first", Flows, FlowsQuery, errors=(400, 500, 502),
         description=(
             "The flows src -> dst that were open in [from, to] (Security Onion: that started in it), by start. "
@@ -1318,25 +1319,25 @@ ENDPOINTS = {
         post_extra={"within": (list[tuple[str, str]], Field(None, description=(
             "intervals [from, to] from POST /api/suspect or /api/threatline (up to limits.within), to list only a kept "
             "connection's marked and suspect flows, or a threat line's (case backend)")))}),
-    "api_edge": Endpoint(
+    "connections.edge": Endpoint(
         "One connection, as it would be drawn", EdgeAlone, EdgeQuery, errors=(400, 500, 502), description=(
             "The count, times, ports and protocols of the flows src -> dst that were open in [from, to] (Security Onion: that started in it) and "
             "pass the filters. With none, count is 0 and the times null.")),
-    "api_edges": Endpoint(
+    "connections.edges": Endpoint(
         "Several connections, each over its own time", EdgesOver, body=EdgesQuery, errors=(400, 500, 502)),
-    "api_activity": Endpoint(
+    "connections.activity": Endpoint(
         "When several connections were active", Activity, body=ActivityQuery, errors=(400, 500, 502), description=(
             "The time from the earliest from to the latest to is divided into equal stretches of 1 second to 12 hours "
             "or whole days; each connection's flows are counted over its own time only.")),
-    "api_filter": Endpoint(
+    "about.check_filter": Endpoint(
         "Check one filter expression", CheckedFilter, FilterQuery, errors=(400,), description=(
             "Its canonical form, or a 400 saying what is wrong and where, e.g. \"at character 1: protocol "
             "names are case-sensitive: write SMB\". GET /api/config's filter gives the vocabulary and grammar.")),
-    "api_pivot": Endpoint(
+    "onion.pivot": Endpoint(
         "A Security Onion Dashboards query and link", Pivot, PivotQuery, errors=(400,), description=(
             "With b: every conversation between a and b, either direction, up to until; without: everything "
             "to or from a. The time clause is left out with TB_PIVOT_TIME_CLAUSE=false.")),
-    "api_pcap": Endpoint(
+    "onion.pcap": Endpoint(
         "A Security Onion flow's packets, from its sensor through SOC",
         (PCAP, {"type": "string", "contentMediaType": PCAP}), body=PcapRequest, errors=(400, 500, 501, 502, 503),
         description=(
@@ -1344,13 +1345,13 @@ ENDPOINTS = {
             "Connect API. Needs a SOC API client (TB_SOC_CLIENT_ID, TB_SOC_CLIENT_SECRET; Security Onion "
             "Pro), else 501. The request waits for the sensor, up to TB_PCAP_TIMEOUT seconds; a 502 says why "
             "the sensor could not provide it, with the SOC job's link where there is one.")),
-    "api_threatline": Endpoint(
+    "paths.threat_line": Endpoint(
         "Hosts and hops time-consistent with a conversation (case backend)", ThreatLine, ThreatLineQuery,
         errors=(400, 500, 501), description=(
             "Who could have reached a before the conversation a -> b, and where b could have gone after it. "
             "No edges when the filters show a -> b but it never got through (refused or denied). "
             "A 400 says when there are no flows from a to b in that time.")),
-    "api_paths": Endpoint(
+    "paths.attack_paths": Endpoint(
         "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
         Union[PathsBetween, AttackPaths], PathsQuery, errors=(400, 409, 500, 501), description=(
             "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths "
@@ -1359,43 +1360,43 @@ ENDPOINTS = {
             "when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths "
             "between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true "
             "searches anyway.")),
-    "api_suspect": Endpoint(
+    "paths.suspects": Endpoint(
         "What the marks keep of the drawn connections (D16, case backend)", Suspects, body=MarkedQuery,
         errors=(400, 500, 501)),
-    "api_joining": Endpoint(
+    "paths.joining": Endpoint(
         "The drawn connections on an attack path between two marked hosts (D45, case backend)", Joining, body=MarkedQuery,
         errors=(400, 500, 501), description=(
             "Every path that /api/paths could list counts, over the connections sent only. On a map with "
             "very many connections this can take longer than /api/suspect.")),
-    "api_export": Endpoint(
+    "paths.export": Endpoint(
         "The marked hosts, and the marked and suspect flows on the drawn connections", Export,
         body=MarkedQuery, errors=(400, 500, 502), description=(
             "For a CSV export. Without the case backend, the marked flows only.")),
-    "api_excludes": Endpoint("The shared exclude list", Excludes, errors=(500,)),
-    "api_excludes_add": Endpoint("Add an IP, CIDR or domain name", Excludes, body=ExcludeEntry, errors=(400, 500)),
-    "api_excludes_remove": Endpoint("Remove one", Excludes, body=ExcludeEntry, errors=(400, 500)),
-    "api_compromised": Endpoint("The shared marks (D15)", MarksView, errors=(500,)),
-    "api_compromised_mark": Endpoint("Mark a host compromised", MarksView, body=HostMarkIn, errors=(400, 500),
+    "shared.excludes": Endpoint("The shared exclude list", Excludes, errors=(500,)),
+    "shared.add_exclude": Endpoint("Add an IP, CIDR or domain name", Excludes, body=ExcludeEntry, errors=(400, 500)),
+    "shared.remove_exclude": Endpoint("Remove one", Excludes, body=ExcludeEntry, errors=(400, 500)),
+    "shared.marks": Endpoint("The shared marks (D15)", MarksView, errors=(500,)),
+    "shared.mark": Endpoint("Mark a host compromised", MarksView, body=HostMarkIn, errors=(400, 500),
                                      description=(
                                          "Marking a host again replaces its own mark; with no note, it keeps the "
                                          "note it had (D37).")),
-    "api_compromised_unmark": Endpoint("Unmark a host, with the marked flows it is an end of", MarksView,
+    "shared.unmark": Endpoint("Unmark a host, with the marked flows it is an end of", MarksView,
                                        body=HostToUnmark, errors=(400, 500)),
-    "api_compromised_replace": Endpoint(
+    "shared.replace_marks": Endpoint(
         "Replace every shared mark (Share)", MarksView, body=MarksToShare, errors=(400, 409, 500), description=(
             "Any invalid mark is a 400 and nothing changes; so is a missing list. If the shared marks have changed since "
             "version, it is a 409 and nothing changes: read them again. The map does it to share an opened map's marks, "
             "after asking.")),
-    "api_compromised_mark_flow": Endpoint("Mark a flow compromised", MarksView, body=FlowMarkIn, errors=(400, 500),
+    "shared.mark_flow": Endpoint("Mark a flow compromised", MarksView, body=FlowMarkIn, errors=(400, 500),
                                           description=(
                                               "Marking it again with a note replaces its note; with none, "
                                               "it keeps the note it had (D37).")),
-    "api_compromised_unmark_flow": Endpoint("Unmark a flow", MarksView, body=FlowMarkIn, errors=(400, 500)),
-    "api_sessions": Endpoint("The saved maps, or with name the one saved under it", Union[Sessions, SavedMap],
+    "shared.unmark_flow": Endpoint("Unmark a flow", MarksView, body=FlowMarkIn, errors=(400, 500)),
+    "shared.saved_maps": Endpoint("The saved maps, or with name the one saved under it", Union[Sessions, SavedMap],
                              SessionsQuery, errors=(400, 404, 500)),
-    "api_sessions_save": Endpoint("Save a map for every analyst", SaveResult, body=MapToSave, errors=(400, 409, 500)),
-    "api_sessions_delete": Endpoint("Delete a saved map", Sessions, body=MapToDelete, errors=(400, 404, 409, 500)),
-    "api_changes": Endpoint(
+    "shared.save_map": Endpoint("Save a map for every analyst", SaveResult, body=MapToSave, errors=(400, 409, 500)),
+    "shared.delete_map": Endpoint("Delete a saved map", Sessions, body=MapToDelete, errors=(400, 404, 409, 500)),
+    "shared.changes": Endpoint(
         "What was changed of what the analysts share, and by whom (D56)", Changes, description=(
             "Marks, excludes, saved maps, and packets fetched from a sensor. Only ever added to; what a change took "
             "away is in the file itself (changes.jsonl, beside the marks).")),
@@ -1437,7 +1438,7 @@ def routes():
                        compromised_file=os.path.join(d, "c.json"), sessions_dir=os.path.join(d, "maps"))
         app = create_app(cfg, DemoBackend(cfg))
     return {(m, r.rule): r.endpoint for r in app.url_map.iter_rules() for m in r.methods - {"HEAD", "OPTIONS"}
-            if r.endpoint not in ("static", "index")}
+            if r.endpoint not in ("static", "about.index")}
 
 
 def _post_form(query, extra):

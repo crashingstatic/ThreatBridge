@@ -4,7 +4,7 @@ The first chains keep to the rule the search follows, so their floors, the first
 numbers (2026-11-24) less a margin, only show that something broke. The attackers who do as they
 like are found as far as the owner's answers go (below). What it costs shows in the office nobody
 attacked. The tables:
-python -m threatbridge.measure
+python -m evaluation.measure
 """
 import random
 from dataclasses import replace
@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from threatbridge import analysis, lanl, measure
+from evaluation import lanl, measure
+from threatbridge import analysis
 from threatbridge.analysis import Mark
 from threatbridge.graph import build_graph
 
@@ -76,7 +77,7 @@ def test_both_kinds_of_chain_and_a_busy_background(results):
 # ---- attackers who do as they like ----------------------------------------------------------------
 
 # With every host of the chain marked as in by the time it was reached, all the attacker's steps.
-# With the victim alone marked, the hops too, except where the owner's answers in docs/FIX_PLAN.md
+# With the victim alone marked, the hops too, except where the owner's answers in docs/history/FIX_PLAN.md
 # stop: the Window holds at hosts nobody has marked (answer 1), and a call back is one step (5).
 @pytest.fixture(scope="module")
 def attacked():

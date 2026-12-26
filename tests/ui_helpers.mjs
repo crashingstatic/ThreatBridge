@@ -1,7 +1,7 @@
 // Shared setup for the browser tests: a Chromium page that collects console errors, screen
 // positions of graph elements, and JavaScript coverage when JS_COVERAGE is set:
 //   JS_COVERAGE=DIR node tests/ui_case.mjs ...   writes DIR/<test>.json (V8 block coverage)
-//   node tests/js_coverage.mjs DIR                lists the parts of app.js no test ran
+//   node tests/js_coverage.mjs DIR                lists the parts of the map's script no test ran
 // Set CHROMIUM_PATH to use a preinstalled browser, and TB_TOKEN to the server's login token
 // (local mode, D23).
 import assert from "node:assert/strict";
@@ -95,7 +95,7 @@ async function saveCoverage(page, name) {
   const entries = await page.coverage.stopJSCoverage();
   mkdirSync(COVERAGE_DIR, { recursive: true });
   writeFileSync(`${COVERAGE_DIR}/${name}.json`,
-                JSON.stringify(entries.filter((e) => e.url.endsWith("/static/app.js"))));
+                JSON.stringify(entries.filter((e) => /\/static\/(app|js\/\w+)\.js$/.test(e.url))));
 }
 
 // Do `action`, saying yes to the question it asks, which must match `question`; it must ask it
@@ -162,7 +162,7 @@ export function keepMap(name, doc) {
   writeFileSync(`${process.env.TB_SAVED_MAPS}/${name}.json`, JSON.stringify(doc));
 }
 
-// Save what the page ran of app.js (when JS_COVERAGE is set) and close the browser.
+// Save what the page ran of the map's script (when JS_COVERAGE is set) and close the browser.
 export async function finish(browser, page, name) {
   if (COVERAGE_DIR) await saveCoverage(page, name);
   await browser.close();

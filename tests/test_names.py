@@ -5,12 +5,13 @@ from datetime import datetime, timezone
 
 import pytest
 
-from threatbridge.app import MAX_BINS, create_app
+from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend, DemoBackend
 from threatbridge.config import Config
 from threatbridge.model import Flow
 from threatbridge.names import MOST, HostNames
 from threatbridge.query import fmt_time
+from threatbridge.web import limits
 
 T = 1_714_564_800.0                       # 2024-05-01T12:00:00Z
 WRITE = {"X-ThreatBridge": "1"}
@@ -167,5 +168,5 @@ def test_activity_of_the_demo_and_of_nothing(tmp_path):
     assert c.post("/api/activity", json={"edges": []}, headers=WRITE).get_json() == {
         "incomplete": [], "start": None, "end": None, "seconds": None, "connections": []}
     many = c.post("/api/activity", json={"edges": [edge], "bins": 10 ** 9}, headers=WRITE).get_json()
-    assert many["connections"][0]["active"][-1][0] < MAX_BINS
+    assert many["connections"][0]["active"][-1][0] < limits.MAX_BINS
     assert c.post("/api/activity", json={"edges": [edge], "bins": "x"}, headers=WRITE).status_code == 400

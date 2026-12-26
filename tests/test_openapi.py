@@ -13,12 +13,12 @@ from openapi_spec_validator import validate
 
 from conftest import CALLED, OPENAPI, ROOT, schema_error
 from threatbridge import apidoc
-from threatbridge import app as app_mod
 from threatbridge import compromised, excludes, filters, history, sessions
 from threatbridge.app import create_app
 from threatbridge.backends import ES_MAX_RESULTS, BackendError, CaseBackend, DemoBackend
 from threatbridge.config import Config
 from threatbridge.model import Flow
+from threatbridge.web import about, limits
 
 T = 1_714_564_800.0           # 2024-05-01T12:00:00Z
 WRITE = {"X-ThreatBridge": "1"}
@@ -112,7 +112,7 @@ def test_api_md_leaves_parameters_and_fields_to_the_document():
 def test_the_version_is_the_same_everywhere(tmp_path):
     cfg = Config(backend="demo", live_dns=False, compromised_file=str(tmp_path / "c.json"))
     client = create_app(cfg, DemoBackend(cfg)).test_client()
-    version = app_mod.API_VERSION
+    version = about.API_VERSION
     assert type(version) is int and version >= 1
     assert client.get("/healthz").get_json()["api_version"] == version
     assert client.get("/api/config").get_json()["api_version"] == version
@@ -123,16 +123,16 @@ def test_the_version_is_the_same_everywhere(tmp_path):
 def test_the_limits_are_those_applied(tmp_path):
     cfg = Config(backend="demo", live_dns=False, compromised_file=str(tmp_path / "c.json"),
                  threat_max_hosts=77, max_paths=88)
-    limits = create_app(cfg, DemoBackend(cfg)).test_client().get("/api/config").get_json()["limits"]
-    assert limits == {
-        "hops": app_mod.MAX_HOPS, "threat_line_hosts": 77, "paths": 88, "paths_per_pair": app_mod.PATHS_PER_PAIR,
-        "flow_page": app_mod.MAX_FLOW_PAGE, "connection_flows": None, "filter_length": filters.MAX_LENGTH,
-        "filter_depth": filters.MAX_DEPTH, "edges": app_mod.MAX_EDGES, "within": app_mod.MAX_WITHIN,
-        "export_flows": app_mod.MAX_EXPORT, "marks": compromised.MAX_MARKS, "note": compromised.MAX_NOTE,
+    told = create_app(cfg, DemoBackend(cfg)).test_client().get("/api/config").get_json()["limits"]
+    assert told == {
+        "hops": limits.MAX_HOPS, "threat_line_hosts": 77, "paths": 88, "paths_per_pair": limits.PATHS_PER_PAIR,
+        "flow_page": limits.MAX_FLOW_PAGE, "connection_flows": None, "filter_length": filters.MAX_LENGTH,
+        "filter_depth": filters.MAX_DEPTH, "edges": limits.MAX_EDGES, "within": limits.MAX_WITHIN,
+        "export_flows": limits.MAX_EXPORT, "marks": compromised.MAX_MARKS, "note": compromised.MAX_NOTE,
         "saved_maps": sessions.MAX_SESSIONS, "map_bytes": sessions.MAX_BYTES, "map_name": sessions.MAX_NAME,
-        "contacts": app_mod.MAX_CONTACTS, "contact_connections": app_mod.MAX_CONTACT_CONNECTIONS, "flagged": app_mod.MAX_FLAGGED, "machines": app_mod.MAX_MACHINES,
-        "unread": app_mod.MAX_UNREAD, "clocks": app_mod.MAX_CLOCKS, "pcaps": app_mod.MAX_PCAPS, "excludes": excludes.MAX_EXCLUDES,
-        "changes": history.MAX_CHANGES, "body": app_mod.MAX_BODY}
+        "contacts": limits.MAX_CONTACTS, "contact_connections": limits.MAX_CONTACT_CONNECTIONS, "flagged": limits.MAX_FLAGGED, "machines": limits.MAX_MACHINES,
+        "unread": limits.MAX_UNREAD, "clocks": limits.MAX_CLOCKS, "pcaps": limits.MAX_PCAPS, "excludes": excludes.MAX_EXCLUDES,
+        "changes": history.MAX_CHANGES, "body": limits.MAX_BODY}
     elastic = Config(backend="elastic", live_dns=False, compromised_file=str(tmp_path / "c.json"))
     config = create_app(elastic).test_client().get("/api/config").get_json()
     assert config["limits"]["connection_flows"] == ES_MAX_RESULTS

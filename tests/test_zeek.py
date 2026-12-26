@@ -13,7 +13,7 @@ from threatbridge.app import create_app
 from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
 from threatbridge.model import SourceError
-from threatbridge.sources import zeek
+from threatbridge.sources import finding, zeek
 from threatbridge.sources.unread import Unread
 from threatbridge.sources.workers import in_order
 
@@ -117,7 +117,7 @@ def test_gzip_as_zeek_archives_its_logs(tmp_path):
     with gzip.open(p, "wt") as fh:
         fh.write(tsv("conn", CONN_ROWS, CONN_FIELDS, CONN_TYPES))
     assert flows_of(p) == EXPECTED
-    assert sources._looked_at(str(p))[0] == "zeek"
+    assert finding.looked_at(str(p))[0] == "zeek"
 
 
 def test_dns_log_answers(tmp_path):
@@ -132,7 +132,7 @@ def test_dns_log_answers(tmp_path):
     j.write_text(json.dumps({"ts": t1, "uid": "Cq", "id.orig_h": "10.0.0.5", "id.orig_p": 1, "id.resp_h": "10.0.0.53",
                              "id.resp_p": 53, "proto": "udp", "query": "a.example", "rcode_name": "NOERROR",
                              "answers": ["10.0.0.80"]}) + "\n")
-    assert sources._looked_at(str(j))[0] == "zeek_dns"
+    assert finding.looked_at(str(j))[0] == "zeek_dns"
     found = {}
     zeek.dns_answers(str(j), found, {})
     assert found == {"a.example": {"10.0.0.80": [t1, t1]}}

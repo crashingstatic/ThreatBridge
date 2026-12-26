@@ -94,7 +94,7 @@ _EDGE_ACCOUNTS = ("SELECT DISTINCT l.account FROM json_each(?) AS j CROSS JOIN f
 def _where(where):
     """(SQL, parameters) of a filter on the flows (columns as "f.<name>"); None: every flow
     that wasn't stopped (model.STATES).
-    The SQL is filters.to_sql's (and backends.CaseBackend._where's): column names and
+    The SQL is filters.to_sql's (and CaseBackend._where's): column names and
     placeholders only, every value a bound parameter, so putting it in a query is safe."""
     return where or ("f.state = ''", [])
 
