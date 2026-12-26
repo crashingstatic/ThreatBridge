@@ -14,6 +14,8 @@ from threatbridge.backends import CaseBackend
 from threatbridge.config import Config
 from threatbridge.model import SourceError
 from threatbridge.sources import zeek
+from threatbridge.sources.unread import Unread
+from threatbridge.sources.workers import in_order
 
 HEADER = """#separator \\x09
 #set_separator\t,
@@ -142,6 +144,54 @@ def test_dns_log_answers(tmp_path):
         j.write_text(json.dumps({**record, "answers": answers}) + "\n")
         zeek.dns_answers(str(j), found, left)
         assert (len(found), left) == (added, {} if added else {"DNS answer(s) with too many names and addresses": 1})
+
+
+@pytest.mark.parametrize("sep, head", [("\t", []), ("\t", ["#separator \\x09"]), ("|", ["#separator \\x7C"]), ("|", ["#separator \\x7c"]),
+                                       (" ", ["#separator \\x20"])])
+def test_a_log_s_header_says_how_it_is_written(sep, head):
+    """Its separators and its marks of an unset and an empty field, without which they are Zeek's own; and a line that
+    can't be read costs only itself."""
+    def read(set_sep, unset, empty, says):
+        line = lambda *fields: sep.join(fields)
+        text = [*head, *(line(*s) for s in says), line("#fields", "ts", "query", "answers", "TTLs", "note"),
+                line("#types", "time", "string", "set[string]", "vector[interval]", "string"), "",
+                line("1", "a", f"x{set_sep}y", "5", "p,q") + "\r\n", line("2", unset, empty, unset, empty)]
+        left = {}
+        return list(zeek.parsed(text, left)), left
+    want = [{"ts": "1", "query": "a", "answers": ["x", "y"], "TTLs": ["5"], "note": "p,q"}, {"ts": "2", "answers": [], "note": ""}]
+    assert read(",", "-", "(empty)", []) == (want, {})
+    assert read(";", "~", "<none>", [("#set_separator", "\\x3b"), ("#unset_field", "~"), ("#empty_field", "<none>")]) == (want, {})
+
+
+def test_a_line_that_can_t_be_read_costs_only_itself():
+    left = {zeek.UNREADABLE: 1}
+    text = ["1\ta", "2\tb", "", "#fields\tts\tquery", "3\tc", '{"ts": 4', '{"ts": 5}', '{"ts": 6, "id": {"orig_h": "h"}}', "7\td"]
+    assert list(zeek.parsed(text, left)) == [{"ts": "3", "query": "c"}, {"ts": 5}, {"ts": 6, "id.orig_h": "h"}, {"ts": "7", "query": "d"}]
+    assert left == {zeek.UNREADABLE: 4}
+
+
+def test_a_file_is_a_zeek_log_by_its_header():
+    for text, kind in (("#separator \\x09\n#path\tconn\n", "conn"), ("#separator \\x09\n#path\tdns\n", "dns"), ("#separator \\x09\n#path\thttp\n", "other"),
+                       ("#separator \\x09\n#fields\tts\n", None), ("# a comment\n#path\tconn\n", None)):
+        assert zeek.kind(text.encode()) == kind, text
+
+
+def test_a_conn_log_that_fails_costs_only_itself(tmp_path, caplog):
+    """The others are read, what they refused is counted together, and the log says how far it is."""
+    logs = [tmp_path / name for name in ("a.log", "b.log", "c.log")]
+    for log in logs[::2]:
+        log.write_text(tsv("conn", CONN_ROWS, CONN_FIELDS, CONN_TYPES))
+    unread, told, seen = Unread(), [], {}
+    with caplog.at_level(logging.INFO):
+        flows = zeek.read_conn([str(p) for p in reversed(logs)], 1, lambda size, what: told.append((size, what)), in_order, unread, seen)
+    assert (len(flows), sorted(seen)) == (10, [str(logs[0]), str(logs[2])])
+    assert "2 refused connection(s) kept off the map" in caplog.text
+    size = logs[0].stat().st_size
+    assert told == [(size, "Zeek log 1 of 3, 5 connections"), (0, "Zeek log 2 of 3, 5 connections"), (size, "Zeek log 3 of 3, 10 connections")]
+    assert [(i.file, i.reason, i.count) for i in unread.items] == [
+        (str(logs[0]), zeek.INCOMPLETE, 1), (str(logs[1]), "can't be read (No such file or directory)", None), (str(logs[2]), zeek.INCOMPLETE, 1)]
+    with pytest.raises(SourceError, match="b.log: can't be read"):              # nowhere to say it
+        zeek.read_conn([str(logs[1])], 1, lambda *_: None, in_order)
 
 
 def answers_of(tmp_path, *records):
