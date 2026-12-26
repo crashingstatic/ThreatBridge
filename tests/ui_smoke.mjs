@@ -72,7 +72,7 @@ try {
   await page.selectOption("#direction", "in");
   await page.waitForFunction(() => document.getElementById("window").value === "12h");
   assert.equal(await page.inputValue("#limit"), "30");
-  assert.equal(await page.getAttribute("#ts", "placeholder"), "2024-05-01T12:00:00Z (blank = now)");
+  assert.equal(await page.getAttribute("#ts", "placeholder"), "now");
   assert.ok(await page.locator("#paths").isHidden());
   assert.ok(await page.locator("#routes").isHidden());
   await page.unroute("**/api/config");
@@ -111,9 +111,9 @@ try {
   const peerTimes = await contactsOf(peer.id);
   await page.mouse.click(peer.x, peer.y, { button: "right" });
   assert.deepEqual(await menuItems(), [
-    `${peer.id} @ ${peerTimes.join(" → ")}`, "Expand inbound: who connected to it (past)",
-    "Expand outbound: who it connected to (future)", "Expand outbound: who it connected to (past)",
-    "Expand inbound: who connected to it (future)", "", "Open host in SOC dashboard",
+    `${peer.id} @ ${peerTimes.join(" → ")}`, "Expand inbound, before",
+    "Expand outbound, after", "Expand outbound, before",
+    "Expand inbound, after", "", "Open host in SOC dashboard",
     ...peerTimes.map((t) => `Mark compromised at ${t}`), "Mark compromised (time unknown)", "Remove from map",
     "Add to shared exclude list"]);
   await page.click("text=Expand outbound");
@@ -126,7 +126,7 @@ try {
   const [a, b] = edge.id.split("->");
   assert.equal((await menuItems())[0], `${a} ↔ ${b}`, "edge menu belongs to clicked edge");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/edge-menu.png` });
-  const url = decodeURIComponent(await popupQuery(() => page.click("text=Filter SOC Dashboards")));
+  const url = decodeURIComponent(await popupQuery(() => page.click("text=Open connection in SOC dashboard")));
   assert.ok(url.startsWith(`${SOC}/#/dashboards?q=`), url);
   assert.ok(url.includes(`(source.ip:"${a}" AND destination.ip:"${b}")`), url);
   assert.ok(url.includes(`(source.ip:"${b}" AND destination.ip:"${a}")`), url);
@@ -182,7 +182,7 @@ try {
 
   // 4. Shared exclude list round-trip through the UI.
   await page.fill("#exclude-input", "10.200.0.0/16");
-  await accepting(page, /^Add 10\.200\.0\.0\/16 to the shared exclude list\?/, () => page.click("#exclude-form button"));
+  await accepting(page, /^Add 10\.200\.0\.0\/16 to the shared exclude list, for every analyst\?$/, () => page.click("#exclude-form button"));
   await waitStatus(/^Excluded 10\.200\.0\.0\/16 for everyone$/);
   await page.waitForSelector("#exclude-list li >> text=10.200.0.0/16");
   await unexclude(page, "10.200.0.0/16");
@@ -208,7 +208,7 @@ try {
   assert.ok(!marked.some((item) => item.startsWith("Mark compromised")), marked);
   await accepting(page, /^Unmark .* for everyone\?$/, () => choose("Unmark compromised"));
   await waitStatus(new RegExp(`^Unmarked ${esc(victim.id)}$`));
-  assert.equal(await detail("Compromised"), "no");
+  assert.equal(await detail("Compromised"), null);
   await page.waitForSelector("#compromised-list li", { state: "detached" });
   await rightClickVictim();
   await choose("Mark compromised at");
@@ -223,7 +223,7 @@ try {
   await page.fill("#range-from", "2024-05-01T11:00:00Z");
   await clickMap(page);
   await page.waitForFunction(() => document.getElementById("status").textContent
-    .includes("2024-05-01T11:00:00.000Z → 2024-05-01T12:00:00.000Z"));
+    .includes("2024-05-01T11:00:00Z → 2024-05-01T12:00:00Z"));
 
   // 5b. Bottom N (rarest) and Top N, with the toolbar's settings read from and kept in the URL.
   await checkpoint(page, "smoke-1");
@@ -233,7 +233,7 @@ try {
   assert.equal(await page.inputValue("#order"), "bottom");
   assert.equal(await page.inputValue("#range-to"), "2024-05-01T11:00:00Z");
   assert.equal(await status(),
-    "10.0.0.5: showing rarest 5 of 5 distinct peer(s), 2024-04-29T12:00:00.000Z → 2024-05-01T11:00:00.000Z");
+    "10.0.0.5: showing rarest 5 of 5 distinct peer(s), 2024-04-29T12:00:00Z → 2024-05-01T11:00:00Z");
   const counts = () => page.evaluate(() => window.threatbridge.cy.edges().map((e) => e.data("count")).sort());
   await page.fill("#limit", "2");
   await clickMap(page);
@@ -257,14 +257,14 @@ try {
   assert.equal(await page.inputValue("#order"), "bytes");
   await page.fill("#limit", "3");
   await clickMap(page);
-  await waitStatus(/^10\.0\.0\.5: showing top 3 by volume of 5 distinct peer\(s\), 2024-04-29T12:00:00\.000Z → 2024-05-01T11:00:00\.000Z$/);
+  await waitStatus(/^10\.0\.0\.5: showing top 3 by volume of 5 distinct peer\(s\), 2024-04-29T12:00:00Z → 2024-05-01T11:00:00Z$/);
   assert.deepEqual(await volumes(), every.slice(0, 3));
   await page.route("**/api/neighbors?*", async (route) => {
     const r = await route.fetch();
     await route.fulfill({ response: r, json: Object.assign(await r.json(), { unknown_bytes: 2 }) });
   });
   await clickMap(page);
-  await waitStatus(/2024-05-01T11:00:00\.000Z, volume not known of 2$/);
+  await waitStatus(/2024-05-01T11:00:00Z, volume not known of 2$/);
   await page.unroute("**/api/neighbors?*");
   await page.selectOption("#order", "top");
   await page.fill("#limit", "50");
@@ -279,12 +279,12 @@ try {
   });
   await clickMap(page);
   await waitStatus(/WARNING/);
-  assert.equal(await status(), "10.0.0.5: showing top 5, 2024-04-30T12:00:00.000Z → 2024-05-01T12:00:00.000Z" +
-                               " — WARNING: other hosts may have more connections than the last of these");
+  assert.equal(await status(), "10.0.0.5: showing top 5, 2024-04-30T12:00:00Z → 2024-05-01T12:00:00Z" +
+                               " — WARNING: may be incomplete");
   assert.ok(await statusIs("warn"));
   await page.selectOption("#order", "bottom");
   await clickMap(page);
-  await waitStatus(/rarest 5, .* — WARNING: scan hit the peer cap; the list may be incomplete$/);
+  await waitStatus(/rarest 5, .* — WARNING: may be incomplete$/);
   await page.selectOption("#order", "top");
   await page.unroute("**/api/neighbors?*");
   await page.route("**/api/neighbors?*", (route) => route.fulfill(
@@ -306,7 +306,7 @@ try {
   });
   await slowNeighbors(400);
   await clickMap(page);
-  await waitStatus(/^Querying inbound \(past\) for 10\.0\.0\.5…$/);
+  await waitStatus(/^Querying inbound for 10\.0\.0\.5…$/);
   await waitStatus(/^10\.0\.0\.5: showing top/);
   assert.equal(await page.evaluate(() => window.busySeen), false);
   await page.unroute("**/api/neighbors?*");

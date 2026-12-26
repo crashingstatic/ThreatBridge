@@ -250,6 +250,7 @@ try {
   assert.deepEqual((await rows()).map((r) => [r[1], r[3]]), [["10.8.0.5 → 198.51.100.9", ""]]);
   await page.unroute("**/api/activity");
   await click(edge("10.8.0.5->198.51.100.9"), "edge");
+  await page.waitForFunction(() => document.querySelector("#strip-rows .bars"));   // now, or once the threat line is there
   assert.ok((await rows())[0][3].length > 25);
 
   // 8. Marks narrow a connection, and its bars with it: only its marked and suspect flows. A marked
@@ -261,7 +262,8 @@ try {
   page.on("request", (r) => { if (r.url().endsWith("/api/activity")) sent.push(r.postDataJSON()); });
   await page.route("**/api/suspect*", async (route) => {
     const T = (s) => `2024-05-01T12:${s}.000Z`;
-    await route.fulfill({ json: { edges: [
+    const real = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...real, edges: [
       { source: "10.9.0.2", target: "10.9.0.3", status: "hidden" },
       { source: "10.9.0.2", target: "10.9.0.7", status: "kept", count: 1, first_seen: T("31:40"), last_seen: T("31:40"), open_from: T("31:40"),
         open_to: T("31:40"), bytes: 80, ports: [80], protocols: ["http"], marked: 0, suspect: 1, called_back: false, within: [[T("31:40"), T("31:40")]] }] } });

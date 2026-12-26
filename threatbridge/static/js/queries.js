@@ -31,7 +31,7 @@ export const defaultTime = (direction) => (direction === "in" ? "before" : "afte
 
 // Where a map with no time typed starts looking, in the box for it.
 export function showBlankTime() {
-  if (cfg.case) $("ts").placeholder = `blank = ${$("direction").value === "out" ? "start" : "end"} of data`;
+  if (cfg.case) $("ts").placeholder = `${$("direction").value === "out" ? "start" : "end"} of data`;
 }
 $("direction").addEventListener("change", showBlankTime);
 
@@ -55,8 +55,7 @@ export async function expand(ip, direction, time) {
 }
 
 function sayAsking(asked) {
-  const ways = asked.map((q) => `${q.direction === "in" ? "inbound" : "outbound"} ` +
-                                `(${(q.time || defaultTime(q.direction)) === "before" ? "past" : "future"})`);
+  const ways = asked.map((q) => (q.direction === "in" ? "inbound" : "outbound"));
   setStatus(`Querying ${ways.join(" and ")} for ${asked[0].ip}…`);
 }
 
@@ -166,8 +165,7 @@ function peersText(r, both) {
   return `${r.order === "bottom" ? "rarest" : "top"} ${r.peers.length}${r.order === "bytes" ? " by volume" : ""}` +
     (r.distinct_peers != null ? ` of ${r.distinct_peers} distinct peer(s)` : "") + `, ${r.start} → ${r.end}` +
     (r.unknown_bytes ? `, volume not known of ${r.unknown_bytes}` : "") +
-    (!r.truncated ? "" : r.order === "top" ? " — WARNING: other hosts may have more connections than the last of these"
-      : " — WARNING: scan hit the peer cap; the list may be incomplete");
+    (r.truncated ? " — WARNING: may be incomplete" : "");
 }
 
 // Why a search for a host's peers found nobody (D48). `when`: the time searched, as text.

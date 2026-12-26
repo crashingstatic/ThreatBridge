@@ -1,8 +1,8 @@
 // The details of the host or connection selected, and a connection's flows, a page at a time.
 import { cfg, state } from "./state.js";
-import { accountEvents, accountNames, bytesText, duration, protocolName, thousands } from "./text.js";
+import { accountEvents, accountNames, bytesText, duration, protocolName, thousands, timesText } from "./text.js";
 import { $, button, el, fail, keepFocus, setStatus, withTimes } from "./base.js";
-import { cy, isGroup, linksOf } from "./canvas.js";
+import { cy, isGroup } from "./canvas.js";
 import { ask, getJSON, request, saveFile, withRange, WRITE_HEADERS } from "./requests.js";
 import { groupDetails } from "./groups.js";
 import { contactsShown, withinOf } from "./elements.js";
@@ -27,9 +27,7 @@ export function refreshDetails(ip) {
 }
 
 function compromisedText(ip) {
-  const h = compromised.get(ip);
-  if (!h) return "no";
-  const time = markTimes(h.time, h.since, "yes, time unknown");
+  const h = compromised.get(ip), time = markTimes(h.time, h.since, "yes, time unknown");
   const through = h.count - (h.direct ? 1 : 0);
   return through ? `${time} (through ${through} marked flow(s))` : time;
 }
@@ -41,16 +39,12 @@ export function nodeDetails(n) {
   const rows = [
     ["Host", n.id()], ...(names.length ? [[names.length > 1 ? "Names" : "Name", names.join(", ")]] : []),
     ...(n.data("outside") ? [["Outside address", "yes"]] : []), [n.data("root") ? "Anchor time" : "First contact", n.data("anchor")],
-    ...contactsShown(n).slice(1).map((t) => ["Last contact", t]), ["IOC root", n.data("root") ? "yes" : "no"],
-    ["Compromised", compromisedText(n.id())],
+    ...contactsShown(n).slice(1).map((t) => ["Last contact", t]),
+    ...(compromised.has(n.id()) ? [["Compromised", compromisedText(n.id())]] : []),
     ...((compromised.get(n.id()) || {}).note ? [["Note", compromised.get(n.id()).note]] : []),
-    ["Hops from IOC", n.data("depth")],
-    ["Inbound expanded", n.data("expandedIn") ? "yes" : "no"],
-    ["Outbound expanded", n.data("expandedOut") ? "yes" : "no"],
-    ["Degree", linksOf(n).length],
   ];
   if (hasLeases()) rows.push(["Machine", machineText(n.data("machine"))]);
-  if (readAsUtc(n.data("machine"))) rows.push(["Lease times", "the DHCP server's local time, read as UTC"]);
+  if (readAsUtc(n.data("machine"))) rows.push(["Lease times", "local, read as UTC"]);
   showDetails(rows);
   if (hasLeases() && n.data("shared")) showHolders(n.id()).catch(() => {});
 }
@@ -72,7 +66,7 @@ export function edgeDetails(e) {
     ["Source", e.data("source")], ["Destination", e.data("target")],
     ["Connections", e.data("count")], ["Bytes", bytesText(e.data("bytes"))], ["Top dst ports", (e.data("ports") || []).join(", ")],
     ["Protocols", e.data("protocols").map(protocolName).join(", ")],
-    ...(e.data("sensors").length ? [["Sensors", e.data("sensors").join(", ") + (e.data("sensors").length > 1 ? "; a flow that several saw counts once for each" : "")]] : []),
+    ...(e.data("sensors").length ? [["Sensors", e.data("sensors").join(", ")]] : []),
     ["First seen", e.data("first_seen")], ["Last seen", e.data("last_seen")],
   ];
   const beacon = flagged.beacons.get(e.id()), long = flagged.long.get(e.id());
@@ -130,15 +124,14 @@ export function renderFlows(conn, r) {
   const info = el("span", { textContent: r.flows.length
     ? `${r.offset + 1}–${r.offset + r.flows.length} of ${thousands(r.total)}`
     : "none in the time range" });
-  const pager = el("div", { className: "pager" }, page("First", 0, r.offset > 0),
-                   page("Older", Math.max(0, r.offset - FLOW_PAGE), r.offset > 0), info,
-                   page("Newer", r.offset + FLOW_PAGE, r.offset + FLOW_PAGE < r.total),
-                   page("Last", last, r.offset < last));
+  const pager = el("div", { className: "pager" }, ...(last || r.offset ? [
+    page("First", 0, r.offset > 0), page("Older", Math.max(0, r.offset - FLOW_PAGE), r.offset > 0), info,
+    page("Newer", r.offset + FLOW_PAGE, r.offset + FLOW_PAGE < r.total), page("Last", last, r.offset < last)] : [info]));
   const list = el("ol", { className: "flows", start: r.offset + 1 }, ...r.flows.map((f) => {
-    const li = el("li", { textContent: f.start }, el("small", { textContent: flowMeta(f) }));
+    const li = el("li", { textContent: timesText(f.start) }, el("small", { textContent: flowMeta(f) }));
     if (f.accounts && f.accounts.length) {
       li.append(el("small", { className: "accounts", textContent: `Account: ${accountNames(f.accounts).join(", ")}`,
-                              title: accountEvents(f.accounts) }));
+                              title: timesText(accountEvents(f.accounts)) }));
     }
     if (f.community_id) li.append(el("code", { className: "cid", textContent: f.community_id, title: "Community ID" }));
     const key = flowOf(conn, f), mark = key && markedFlows.get(flowKey(key));
@@ -161,7 +154,7 @@ function flowActions(conn, f) {
   if (key) {
     const marked = markedFlows.has(flowKey(key));
     span.append(button(marked ? "Unmark" : "Mark compromised", () => (marked ? confirmUnmarkFlow(key) : markFlow(key)),
-                       { className: "mark", ariaLabel: `${marked ? "Unmark" : "Mark compromised"}, flow of ${f.start}` }));
+                       { className: "mark", ariaLabel: `${marked ? "Unmark" : "Mark compromised"}, flow of ${timesText(f.start)}` }));
   }
   if (f.id && cfg.soc_pivots !== false) {
     if (f.soc_pcap) {

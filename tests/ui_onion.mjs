@@ -63,7 +63,7 @@ try {
 
   // A connection two sensors saw: which, and that each counted it; every flow once, whatever order they come in.
   await edge(TWICE);
-  assert.equal((await details()).Sensors, "so-1, so-2; a flow that several saw counts once for each");
+  assert.equal((await details()).Sensors, "so-1, so-2");
   const seen = [];
   for (;;) {
     seen.push(...await page.$$eval("#flows ol.flows li", (l) => l.map((li) => li.querySelector("small").textContent)));
@@ -100,13 +100,14 @@ try {
   await waitStatus(/^Re-ran 1 of 1 query/);
   await waitLacks(`The map may be incomplete: ${PART}.`);
 
+  // An expansion that finds nobody is kept for a reload, too: it is one of the map's queries.
   // It is still said once Elasticsearch is well, after a reload, and of the map saved as a file and opened.
   await control({});
   const p = await at('node[id = "10.0.1.3"]');
   await page.mouse.dblclick(p.x, p.y);
   await waitStatus(/^10\.0\.1\.3: /);
   await waitLacks(`The map may be incomplete: ${PART}.`);
-  await page.waitForTimeout(400);                                       // the working map is kept for a reload
+  await page.waitForFunction(() => JSON.parse(sessionStorage.getItem("threatbridge-working-map")).map.queries.length === 2);     // kept for a reload
   await page.reload();
   await waitStatus(/^Restored the map/);
   await waitLacks(`The map may be incomplete: ${PART}.`);
@@ -126,12 +127,12 @@ try {
   await waitStatus(/^Opened onion\.json/);
   await waitLacks(`The map may be incomplete: ${PART}.`);
   await edge(TWICE);
-  assert.equal((await details()).Sensors, "so-1, so-2; a flow that several saw counts once for each");
+  assert.equal((await details()).Sensors, "so-1, so-2");
 
   // Other peers may have more than the last of these: the report says so with the query.
   await changed("**/api/neighbors?*", { truncated: true });
   await map();
-  assert.match(await status(), / — WARNING: other hosts may have more connections than the last of these$/);
+  assert.match(await status(), / — WARNING: may be incomplete$/);
   assert.match(await report(), /8 of 8 [^|]*, most connections first; others may belong here/);
 
   // Two searches over times that overlap: the connection is asked for again over both, and what that lacks is said.
@@ -142,7 +143,7 @@ try {
   await page.fill("#range-from", "2024-05-01T12:01:15Z");
   const again = await at('node[id = "10.0.3.1"]');
   await page.mouse.click(again.x, again.y, { button: "right" });
-  await page.locator("#menu li", { hasText: "Expand outbound: who it connected to (future)" }).click();
+  await page.locator("#menu li", { hasText: "Expand outbound, after" }).click();
   await waitLacks("The map may be incomplete: one sensor is away.");
   await edge("10.0.3.1->10.0.3.2");
   assert.deepEqual([(await details()).Connections, (await details()).Sensors.slice(0, 10)], ["3", "so-1, so-2"]);
@@ -178,11 +179,12 @@ try {
   await page.click("#cancel");
   await waitStatus(/^Cancelled$/);
   await control({});
-  for (let i = 0; i < 10 && downloads.length < 3; i++) {                // it looks at the job every 2 s
+  for (let i = 0; i < 10 && !(await status()).startsWith("PCAP of"); i++) {     // it looks at the job every 2 s
     await page.waitForTimeout(1000);
     await buttons.nth(2).click();
     await waitStatus(/^(PCAP of|2 packet downloads)/);
   }
+  for (let i = 0; i < 200 && downloads.length < 3; i++) await page.waitForTimeout(50);
   assert.equal(downloads.length, 3);
 
   assert.deepEqual(errors, []);

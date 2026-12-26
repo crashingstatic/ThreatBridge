@@ -18,15 +18,16 @@ body { display: flex; flex-direction: column; }
 #toolbar label { display: flex; flex-direction: column; gap: 2px; color: var(--muted); font-size: 11px; }
 #toolbar input, #toolbar select { background: var(--bg); color: var(--text); border: 1px solid var(--line);
   border-radius: 4px; padding: 5px 7px; font: inherit; }
-#ip { width: 16ch; } #ts { width: 30ch; } #range-from, #range-to { width: 24ch; }
+#ip { width: 16ch; } #ts { width: 25ch; } #range-from, #range-to { width: 24ch; }
 button, label.button { background: var(--hover); color: var(--text); border: 1px solid var(--line);
   border-radius: 4px; padding: 6px 12px; cursor: pointer; font: inherit; }
 button:hover, label.button:hover { background: #36496b; }
 label.button input { display: none; }
 #go { background: #2f6fde; border-color: #2f6fde; color: #fff; }
 .brand { font-size: 15px; margin: 0 6px 0 0; align-self: center; }
-/* Room for two lines, more go over the map: what it says never moves the map (D51). */
-#status-line { flex-basis: 100%; height: 2.8em; color: var(--muted); position: relative; z-index: 3; }
+#more-fields { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; }
+/* Room for one line, more go over the map: what it says never moves the map (D51). */
+#status-line { flex-basis: 100%; height: 1.4em; color: var(--muted); position: relative; z-index: 3; }
 #status-line > span { background: var(--panel); }
 #hidden-note, #incomplete, #strip-lacks, .warn { color: var(--warn); }
 #filter { width: 34ch; }
@@ -36,7 +37,6 @@ label.button input { display: none; }
 .chips li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border: 1px solid var(--line);
   border-radius: 12px; background: var(--bg); font-family: ui-monospace, monospace; font-size: 12px; }
 .chips button { padding: 0 6px; border-radius: 10px; }
-#apply-protocol:disabled { opacity: .5; cursor: default; }
 .local-marks { padding: 6px 8px; border: 1px solid var(--warn); border-radius: 4px; color: var(--text); }
 .part h3 { font-size: 12px; margin: 10px 0 0; color: var(--muted); font-weight: 600; }
 #status button { padding: 0 8px; font-size: 12px; }
@@ -52,6 +52,7 @@ main { display: flex; flex: 1; min-height: 300px; }
 #lost:not([hidden]) + #unseen { top: 64px; }
 #unseen[hidden], #lost[hidden] { display: none; }
 #unseen button { margin-left: 6px; padding: 1px 10px; }
+#tidy { position: absolute; z-index: 4; top: 10px; right: 10px; padding: 3px 10px; }
 #cy { flex: 1; min-height: 0; position: relative; }
 /* The connections in time order (D47). js/list.js sets its height. */
 #strip { position: relative; display: flex; flex-direction: column; flex: none; background: var(--panel);
@@ -141,9 +142,12 @@ main { display: flex; flex: 1; min-height: 300px; }
 .entries li { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 0;
   border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .entries button { padding: 1px 8px; flex-shrink: 0; }
+/* What can be done with an entry: words, not boxes (D61). */
+.entries li > button, .entries .buttons button { padding: 4px; background: none; border: 0; border-radius: 3px; color: var(--link); font-size: 12px; }
+.entries li > button:hover, .entries .buttons button:hover { background: var(--hover); }
 .entries .resolved { display: block; color: var(--muted); font-size: 11px; }
 .entries .note, ol.flows .note { display: block; font-size: 12px; white-space: pre-wrap; }
-.entries .buttons { display: flex; flex-direction: column; gap: 3px; flex-shrink: 0; }
+.entries .buttons { display: flex; flex-shrink: 0; }
 .entries .noting { flex-wrap: wrap; }
 .entries .noting > span { flex: 1; }
 .note-form { width: 100%; }
@@ -157,6 +161,11 @@ main { display: flex; flex: 1; min-height: 300px; }
 .entries li.pair { color: var(--muted); font-size: 12px; padding-top: 8px; }
 .route-form { display: grid; grid-template-columns: 1fr 1fr; }
 .route-form button, .mark-form input:first-child, .mark-form #compromised-note { grid-column: span 2; }
+/* The form for a mark, until a host is typed in it: that, and Mark (D61). It stays open then: folded again, it would
+   move the list below it from under the pointer. */
+.mark-form:not(.used) { grid-template-columns: 1fr auto; }
+.mark-form:not(.used) > input:first-child, .mark-form:not(.used) > button { grid-column: auto; }
+.mark-form:not(.used) > input:not(:first-child) { display: none; }
 #route-summary { margin: 8px 0 0; }
 #flows { margin-top: 14px; }
 #flows h3 { font-size: 12px; margin: 0 0 6px; color: var(--muted); font-weight: 600; }

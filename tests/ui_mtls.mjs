@@ -37,7 +37,7 @@ try {
   await page.waitForSelector("#exclude-list li >> text=192.0.2.99");
   await page.click("#exclude-list li:has-text('192.0.2.99') button");
   await page.waitForSelector("#exclude-list li >> text=192.0.2.99", { state: "detached" });
-  assert.deepEqual(asked, ["Add 192.0.2.99 to the shared exclude list",
+  assert.deepEqual(asked, ["Add 192.0.2.99 to the shared exclude list, for every analyst",
                            "Remove 192.0.2.99 from the shared exclude list, for every analyst"]);
   assert.deepEqual(errors, [], "browser console errors");
   console.log("UI mTLS test passed");

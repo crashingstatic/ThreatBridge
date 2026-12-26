@@ -4,12 +4,18 @@
 //   TB_URL=http://127.0.0.1:5056 node tests/ui_case.mjs [screenshot-dir]
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accepting, clearMarks, clickMap, exclude, finish, launch, unexclude, inPage } from "./ui_helpers.mjs";
+import { accepting, checkpoint, clearMarks, clickMap, exclude, finish, inPage, launch, unexclude } from "./ui_helpers.mjs";
 
 const BASE = process.env.TB_URL || "http://127.0.0.1:5056";
 const SHOTS = process.argv[2];
 const { browser, page, errors, at, answer, settled } = await launch({ base: BASE });
 
+// Load the page again, or another address: what ran so far is counted before it goes.
+let loads = 0;
+const load = async (url) => {
+  await checkpoint(page, `case-${loads += 1}`);
+  await (url ? page.goto(url) : page.reload());
+};
 const cyEval = (fn, arg) => inPage(page, fn, arg);
 const classes = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).classes(), id);
 const menuClick = async (text) => {
@@ -43,7 +49,7 @@ const findRoutes = async (src, srcTime, dst, dstTime) => {
   await page.$eval("#route-summary", (s) => { s.textContent = ""; });     // to see the new answer arrive
   await page.click("#route-form button");
   await page.waitForFunction(([s, d]) => document.getElementById("route-summary").textContent
-    .includes(` from ${s} to ${d}.`), [src, dst]);
+    .includes(` from ${s} to ${d}`), [src, dst]);
 };
 const remap = async () => {          // Map again; its attack paths are recomputed too
   await clickMap(page);
@@ -51,8 +57,8 @@ const remap = async () => {          // Map again; its attack paths are recomput
 };
 const TWO_PATHS = [
   ["203.0.113.66 → 10.0.0.20: 2 path(s)"],
-  ["203.0.113.66 → 10.0.0.5 → 10.0.0.20", "2024-05-01T12:00:00.000Z → 2024-05-01T12:15:00.000Z", "? → CORP\\alice"],
-  ["203.0.113.66 → 10.0.0.5 → 10.0.0.9 → 10.0.0.20", "2024-05-01T12:00:00.000Z → 2024-05-01T12:20:00.000Z",
+  ["203.0.113.66 → 10.0.0.5 → 10.0.0.20", "2024-05-01T12:00:00Z → 2024-05-01T12:15:00Z", "? → CORP\\alice"],
+  ["203.0.113.66 → 10.0.0.5 → 10.0.0.9 → 10.0.0.20", "2024-05-01T12:00:00Z → 2024-05-01T12:20:00Z",
    "? → CORP\\alice → CORP\\admin"]];
 
 const protocolOptions = () => page.$$eval("#protocol option", (l) => l.map((o) => [o.value, o.textContent]));
@@ -81,7 +87,7 @@ try {
   });
   const root = await at("node#10\\.0\\.0\\.9");
   await page.mouse.click(root.x, root.y, { button: "right" });
-  await menuClick("Expand inbound: who connected to it (past)");
+  await menuClick("Expand inbound, before");
   await page.waitForFunction(() => document.querySelectorAll("#protocol option").length === 4);
   assert.deepEqual(await protocolOptions(), [["", "All"], ["dce_rpc", "DCE-RPC"], ["http", "HTTP"], ["smb", "SMB"]]);
   assert.equal(await page.inputValue("#protocol"), "smb");
@@ -116,8 +122,8 @@ try {
     .map((d) => [d.textContent, d.nextElementSibling.textContent]));
   assert.deepEqual(machineRows, [
     ["Machine", "ws-042 (00:11:22:33:44:55)"],
-    ["Held by", "ws-042 (00:11:22:33:44:55), 2024-05-01T06:00:00.000Z → 2024-05-01T12:30:00.000Z"],
-    ["Held by", "laptop-7 (66:77:88:99:aa:bb), 2024-05-01T12:30:00.000Z → end"]]);
+    ["Held by", "ws-042 (00:11:22:33:44:55), 2024-05-01T06:00:00Z → 2024-05-01T12:30:00Z"],
+    ["Held by", "laptop-7 (66:77:88:99:aa:bb), 2024-05-01T12:30:00Z → end"]]);
   {
     // Asked for again before the first answer came, each machine is listed once.
     const slow = async (route) => { await new Promise((r) => setTimeout(r, 300)); await route.continue(); };
@@ -132,7 +138,7 @@ try {
   }
   // The lease its machine is known from came from a log in UTC: nothing to say about its times.
   assert.ok(!(await page.textContent("#detail-body")).includes("read as UTC"));
-  assert.ok(await page.locator(".legend > span", { hasText: "address held by several machines" }).isVisible());
+  assert.ok(await page.locator(".legend > span", { hasText: "several machines" }).isVisible());
   // Timestamps in the details never break across lines (D34).
   assert.deepEqual(await page.$$eval("#detail-body dd span.nowrap", (l) => l.map((x) => x.getClientRects().length)), [1, 1, 1, 1]);
   // The IOC host is a diamond with a white border, not only red. Labels are sized with the map:
@@ -158,16 +164,14 @@ try {
   const placed = await asPlaced();
   await page.mouse.click(p.x, p.y);
   await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Threat line"));
-  assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
-    "1 later host(s) (teal), 2 of them not on the map; ≤ 6 hops, ≤ 24h at a host nobody marked.");
+  assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s), 1 later, 2 of them not on the map");
   assert.deepEqual(await asPlaced(), placed);
   assert.ok((await classes("10.0.0.5->10.0.0.9")).includes("line-selected"));
   assert.ok((await classes("10.0.0.77")).includes("faded"));
   assert.equal(await page.textContent("#line-timeline button.add-line"), "Add 2 hosts and 2 connections to the map");
   await page.click("#line-timeline button.add-line");
   assert.equal(await page.locator("#line-timeline button.add-line").count(), 0);
-  assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s) (violet), " +
-    "1 later host(s) (teal); ≤ 6 hops, ≤ 24h at a host nobody marked.");
+  assert.equal(await status(), "Threat line through 10.0.0.5 → 10.0.0.9: 1 earlier host(s), 1 later");
   assert.ok((await classes("203.0.113.66")).includes("up"));
   assert.ok((await classes("10.0.0.20")).includes("down"));
   assert.ok((await classes("10.0.0.5->10.0.0.9")).includes("line-selected"));
@@ -192,14 +196,14 @@ try {
   await page.waitForSelector("#flows ol.flows li");
   assert.equal(await page.textContent("#flows .pager span"), "1–1 of 1");
   assert.equal(await page.$eval("#flows ol.flows li", (li) => li.firstChild.textContent),
-               "2024-05-01T12:10:00.000Z");
+               "2024-05-01T12:10:00Z");
   assert.match(await page.textContent("#flows ol.flows li small"), /^SMB · tcp 50001 → 445 · 0\.001 s · 2 pkts · 80 B \(40 sent, 40 received\)$/);
   // Its Community ID: the string Zeek, Suricata and Arkime record for 10.0.0.5:50001 -> 10.0.0.9:445/tcp.
   assert.equal(await page.textContent("#flows ol.flows li code.cid"), "1:8MBOhLc7pAkGPTFKiKHeNLwIK0Q=");
   // The account that made it (D28), from the Windows event on FS01, and the connection's accounts.
   assert.equal(await page.textContent("#flows ol.flows li small.accounts"), "Account: CORP\\alice");
   assert.equal(await page.getAttribute("#flows ol.flows li small.accounts", "title"),
-               "CORP\\alice: 4624 (type 3) on FS01.corp.example at 2024-05-01T12:10:01.000Z");
+               "CORP\\alice: 4624 (type 3) on FS01.corp.example at 2024-05-01T12:10:01Z");
   await page.waitForSelector("#detail-body dd.accounts");
   assert.equal(await page.textContent("#detail-body dd.accounts"), "CORP\\alice (1 flow)");
   // The threat line's timeline (D30), folded under the details: its connections in time order,
@@ -208,9 +212,9 @@ try {
   assert.equal(await page.textContent("#line-timeline summary"), "Threat line timeline (3)");
   await page.click("#line-timeline summary");
   assert.deepEqual(await timeline("#line-timeline"), [
-    ["up", "2024-05-01T12:00:00.000Z", "", "203.0.113.66 → 10.0.0.5", "1 flow · 443 · TLS", ""],
-    ["selected", "2024-05-01T12:10:00.000Z", "+10 min", "10.0.0.5 → 10.0.0.9", "1 flow · 445 · SMB", "Account: CORP\\alice"],
-    ["down", "2024-05-01T12:20:00.000Z", "+10 min", "10.0.0.9 → 10.0.0.20", "1 flow · 3389 · RDP", "Account: CORP\\admin"]]);
+    ["up", "2024-05-01T12:00:00Z", "", "203.0.113.66 → 10.0.0.5", "1 flow · 443 · TLS", ""],
+    ["selected", "2024-05-01T12:10:00Z", "+10 min", "10.0.0.5 → 10.0.0.9", "1 flow · 445 · SMB", "Account: CORP\\alice"],
+    ["down", "2024-05-01T12:20:00Z", "+10 min", "10.0.0.9 → 10.0.0.20", "1 flow · 3389 · RDP", "Account: CORP\\admin"]]);
   assert.deepEqual((await copied("#line-timeline button.copy")).split("\n").slice(0, 2), [
     "First flow\tLast flow\tGap\tFrom\tTo\tPart\tFlows\tDst ports\tProtocols\tAccounts",
     "2024-05-01T12:00:00.000Z\t2024-05-01T12:00:00.000Z\t\t203.0.113.66\t10.0.0.5\tearlier\t1\t443\tTLS\t"]);
@@ -268,9 +272,9 @@ try {
                "Attack path 203.0.113.66 → 10.0.0.5 → 10.0.0.9 → 10.0.0.20");
   const hops = await timeline("#detail-body");
   assert.deepEqual(hops.map((h) => [h[1], h[2], h[3], h[5]]), [
-    ["2024-05-01T12:00:00.000Z", "", "203.0.113.66 → 10.0.0.5", ""],
-    ["2024-05-01T12:10:00.000Z", "+10 min", "10.0.0.5 → 10.0.0.9", "Account: CORP\\alice"],
-    ["2024-05-01T12:20:00.000Z", "+10 min", "10.0.0.9 → 10.0.0.20", "Account: CORP\\admin"]]);
+    ["2024-05-01T12:00:00Z", "", "203.0.113.66 → 10.0.0.5", ""],
+    ["2024-05-01T12:10:00Z", "+10 min", "10.0.0.5 → 10.0.0.9", "Account: CORP\\alice"],
+    ["2024-05-01T12:20:00Z", "+10 min", "10.0.0.9 → 10.0.0.20", "Account: CORP\\admin"]]);
   assert.match(hops[1][4], /^SMB · tcp 50001 → 445 · 2 pkts · 80 B \(40 sent, 40 received\)$/);
   const tsv = (await copied("#detail-body button.copy")).trimEnd().split("\n").map((l) => l.split("\t"));
   assert.deepEqual(tsv[0], ["Time", "Gap", "From", "To", "Opened by", "Opened", "Proto", "Src port", "Dst port", "Protocol", "Packets", "Bytes",
@@ -319,22 +323,22 @@ try {
   await page.fill("#route-dst", "10.0.0.20");
   await page.click("#route-form button");
   await page.waitForFunction(() => document.querySelectorAll("#route-list li.path").length === 2);
-  assert.equal(await page.textContent("#route-summary"), "2 path(s) from 203.0.113.66 to 10.0.0.20.");
-  assert.equal(await status(), "2 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h at a host nobody marked.");
+  assert.equal(await page.textContent("#route-summary"), "2 path(s) from 203.0.113.66 to 10.0.0.20");
+  assert.equal(await status(), "2 path(s) from 203.0.113.66 to 10.0.0.20");
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 4);
   assert.ok((await classes("10.0.0.77")).includes("faded"));
   await shot("paths-between");
   // The IOC times: the first hop must leave after the first's, the path reach the second by its.
   await findRoutes("203.0.113.66", "2024-05-01T12:05:00Z", "10.0.0.20", "");
-  assert.equal(await page.textContent("#route-summary"), "0 path(s) from 203.0.113.66 to 10.0.0.20.");
+  assert.equal(await page.textContent("#route-summary"), "0 path(s) from 203.0.113.66 to 10.0.0.20");
   assert.deepEqual(await routeList(), [["No time-consistent path."]]);
-  assert.equal(await status(), "0 path(s) from 203.0.113.66 to 10.0.0.20. At most 6 hops, 24h at a host nobody marked.");
+  assert.equal(await status(), "0 path(s) from 203.0.113.66 to 10.0.0.20");
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 0);
   await findRoutes("203.0.113.66", "", "10.0.0.20", "2024-05-01T12:17:00Z");
-  assert.equal(await page.textContent("#route-summary"), "1 path(s) from 203.0.113.66 to 10.0.0.20.");
+  assert.equal(await page.textContent("#route-summary"), "1 path(s) from 203.0.113.66 to 10.0.0.20");
   assert.deepEqual(await routeList(), [TWO_PATHS[1]]);
   await findRoutes("10.0.0.20", "", "203.0.113.66", "");                 // the other way: none
-  assert.equal(await page.textContent("#route-summary"), "0 path(s) from 10.0.0.20 to 203.0.113.66.");
+  assert.equal(await page.textContent("#route-summary"), "0 path(s) from 10.0.0.20 to 203.0.113.66");
   await page.fill("#route-dst", "");
   await page.click("#route-form button");
   await waitStatus(/^Enter both hosts to find the paths between them$/);
@@ -346,7 +350,7 @@ try {
   await menuClick("Find paths to this host");
   await page.waitForFunction(() => document.getElementById("route-summary").textContent.includes("to 10.0.0.9"));
   assert.deepEqual(await page.$$eval("#route-list li.path", (l) => l.map((x) => x.innerText.split("\n"))), [
-    ["203.0.113.66 → 10.0.0.5 → 10.0.0.9", "2024-05-01T12:00:00.000Z → 2024-05-01T12:10:00.000Z",
+    ["203.0.113.66 → 10.0.0.5 → 10.0.0.9", "2024-05-01T12:00:00Z → 2024-05-01T12:10:00Z",
      "? → CORP\\alice"]]);
   assert.equal(await cyEval(() => window.threatbridge.cy.edges(".route").length), 2);   // the old ones cleared
   await page.locator("#route-list li.path").click();
@@ -369,7 +373,7 @@ try {
   await clickMap(page);
   await page.waitForFunction(() => /showing top/.test(document.getElementById("status").textContent));
   assert.match(await page.textContent("#status"),
-    /^10\.0\.0\.9: showing top 1 of 1 distinct peer\(s\), 2024-05-01T12:20:00\.000Z → /);
+    /^10\.0\.0\.9: showing top 1 of 1 distinct peer\(s\), 2024-05-01T12:20:00Z → /);
   assert.deepEqual(await cyEval(() => window.threatbridge.cy.nodes().map((n) => n.id()).sort()),
                    ["10.0.0.77", "10.0.0.9"]);
   assert.match(page.url(), /range_from=2024-05-01T12%3A20%3A00Z/);
@@ -386,10 +390,10 @@ try {
   await waitStatus(/^10\.0\.0\.20: showing top 1 of 1 distinct peer\(s\)/);
   const anchorOf = (id) => cyEval((i) => window.threatbridge.cy.getElementById(i).data("anchor"), id);
   for (const [item, edge, peer, anchor, span] of [
-    ["Expand outbound: who it connected to (past)", "10.0.0.20->10.0.0.30", "10.0.0.30", "2024-05-01T11:50:00.000Z",
-     "2024-04-30T12:17:00.000Z → 2024-05-01T12:17:00.000Z"],
-    ["Expand inbound: who connected to it (future)", "10.0.0.9->10.0.0.20", "10.0.0.9", "2024-05-01T12:20:00.000Z",
-     "2024-05-01T12:17:00.000Z → 2024-05-02T12:17:00.000Z"]]) {
+    ["Expand outbound, before", "10.0.0.20->10.0.0.30", "10.0.0.30", "2024-05-01T11:50:00.000Z",
+     "2024-04-30T12:17:00Z → 2024-05-01T12:17:00Z"],
+    ["Expand inbound, after", "10.0.0.9->10.0.0.20", "10.0.0.9", "2024-05-01T12:20:00.000Z",
+     "2024-05-01T12:17:00Z → 2024-05-02T12:17:00Z"]]) {
     const host = await at("node#10\\.0\\.0\\.20");
     await page.mouse.click(host.x, host.y, { button: "right" });
     await menuClick(item);
@@ -405,7 +409,7 @@ try {
   await page.fill("#contact-target", "10.0.0.20");
   await page.click("#contact-form button");
   await waitStatus(/^10\.0\.0\.20: 3 inside host\(s\) talked to it/);
-  assert.equal(await status(), "10.0.0.20: 3 inside host(s) talked to it, the first at 2024-05-01T11:50:00.000Z; " +
+  assert.equal(await status(), "10.0.0.20: 3 inside host(s) talked to it, the first at 2024-05-01T11:50:00Z; " +
                "1 on the map, 2 listed");
   assert.equal(await page.textContent("#contact-summary"), "10.0.0.20: 3 inside host(s), 2 not on the map:");
   const listed = await page.$$eval("#contact-list li", (l) => l.map((x) => x.innerText.split("\n")[0]));
@@ -419,10 +423,10 @@ try {
   const outside = await at("node#10\\.0\\.0\\.30");
   await page.mouse.click(outside.x, outside.y, { button: "right" });
   await menuClick("Inside hosts that talked to it");
-  await waitStatus(/^10\.0\.0\.30: 1 inside host\(s\) talked to it, the first at 2024-05-01T11:50:00\.000Z$/);
+  await waitStatus(/^10\.0\.0\.30: 1 inside host\(s\) talked to it, the first at 2024-05-01T11:50:00Z$/);
   await page.fill("#contact-target", "updates.example.com");
   await page.click("#contact-form button");
-  await waitStatus(/^updates\.example\.com: 1 inside host\(s\) talked to it, the first at 2024-05-01T12:30:00\.000Z$/);
+  await waitStatus(/^updates\.example\.com: 1 inside host\(s\) talked to it, the first at 2024-05-01T12:30:00Z$/);
   assert.ok(await cyEval(() => window.threatbridge.cy.getElementById("10.0.0.77->10.0.0.9").nonempty()));
   await page.fill("#contact-target", "nothing.example");
   await page.click("#contact-form button");
@@ -494,7 +498,7 @@ try {
     const beacons = [...Array(1400).keys()].map((i) => Object.assign({}, out, { src: `10.8.${i >> 8}.${i & 255}`, outside: i < 15 }));
     return route.fulfill({ response, json: Object.assign(r, { beacons, beacons_total: 1500 }) });
   });
-  await page.goto(BASE);
+  await load(BASE);
   await page.selectOption("#direction", "in");
   const beaconItems = () => page.$$eval("#beacon-list li", (l) => [l.length, l[16].textContent, l.at(-1).textContent]);
   await page.waitForSelector("#beacon-list li >> text=20 of 1,500");
@@ -516,7 +520,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll("#beacon-list li").length === 4);
 
   // Refused connections: counted, off the map, and shown when a filter asks for them.
-  await page.goto(BASE);
+  await load(BASE);
   await page.selectOption("#direction", "in");
   await waitStatus(/^Case: \d+ flows between \d+ hosts, .*\. Not shown: 3 refused connection\(s\)\. Clocks: 1 of 2 corrected\. Not read: 1 file\(s\) and parts of 1 file\(s\)$/);
   // The second sensor's clock, 30 s behind (D42): corrected, and told.
@@ -538,7 +542,7 @@ try {
   await page.fill("#ip", "10.7.0.1");
   await page.selectOption("#direction", "out");
   await clickMap(page);
-  await waitStatus(/^10\.7\.0\.1: it got through to nobody, 2024-05-01T11:40:00\.000Z → 2024-05-02T11:40:00\.000Z; it tried 1 host\(s\)$/);
+  await waitStatus(/^10\.7\.0\.1: it got through to nobody, 2024-05-01T11:40:00Z → 2024-05-02T11:40:00Z; it tried 1 host\(s\)$/);
   await page.fill("#filter", "refused");
   await page.press("#filter", "Enter");
   await waitStatus(/^Re-ran 1 of 1 query with 1 filter\(s\): 2 host\(s\), 1 connection\(s\)/);
@@ -551,8 +555,8 @@ try {
 
   // Both directions (D48), as a new page has it: with no time, both look back from the end of the
   // evidence. The map's link opens the same map, and shows no time that wasn't typed.
-  const END = "2024-05-01T15:40:00.000Z", START = "2024-04-30T15:40:00.000Z";
-  await page.goto(BASE);
+  const END = "2024-05-01T15:40:00Z", START = "2024-04-30T15:40:00Z";
+  await load(BASE);
   assert.equal(await page.inputValue("#direction"), "both");
   await page.fill("#ip", "10.0.0.5");
   await clickMap(page);
@@ -563,7 +567,7 @@ try {
   const hosts = (p) => p.evaluate(() => window.threatbridge.cy.nodes().map((n) => n.id()).sort());
   assert.deepEqual(await hosts(page), FOUR);
   assert.deepEqual(await cyEval(() => { const d = window.threatbridge.cy.$("[?root]").data(); return [d.id, d.anchor, d.last || null]; }),
-                   ["10.0.0.5", END, null]);
+                   ["10.0.0.5", END.replace("Z", ".000Z"), null]);
   const linked = await page.context().newPage();
   await linked.goto(page.url());
   await linked.waitForFunction((text) => document.getElementById("status").textContent === text, bothWays);
@@ -579,14 +583,14 @@ try {
   await page.fill("#ts", "2024-05-01T12:15:00Z");
   await page.fill("#ip", "10.0.0.9");
   await page.click("#go");
-  await waitStatus(/^10\.0\.0\.9: inbound: top 1 of 1 .*, 2024-04-30T12:15:00\.000Z → 2024-05-01T12:15:00\.000Z · outbound: top 1 of 1 .*, 2024-05-01T12:15:00\.000Z → 2024-05-02T12:15:00\.000Z$/);
+  await waitStatus(/^10\.0\.0\.9: inbound: top 1 of 1 .*, 2024-04-30T12:15:00Z → 2024-05-01T12:15:00Z · outbound: top 1 of 1 .*, 2024-05-01T12:15:00Z → 2024-05-02T12:15:00Z$/);
   assert.deepEqual(await hosts(page), ["10.0.0.20", "10.0.0.5", "10.0.0.9"]);
   assert.ok(!new URL(page.url()).searchParams.has("time"));
   // A double click expands both ways, too, and says why there is nobody.
   await settled();
   const dbl = await at("node#10\\.0\\.0\\.20");
   await page.mouse.dblclick(dbl.x, dbl.y);
-  await waitStatus(/^10\.0\.0\.20: inbound: top 2 of 2 .* · outbound: it connected to nobody, 2024-05-01T12:20:00\.000Z → 2024-05-02T12:20:00\.001Z; its connections: 2024-05-01T11:50:00\.000Z → /);
+  await waitStatus(/^10\.0\.0\.20: inbound: top 2 of 2 .* · outbound: it connected to nobody, 2024-05-01T12:20:00Z → 2024-05-02T12:20:00\.001Z; its connections: 2024-05-01T11:50:00Z → /);
   await page.fill("#ts", "");
   // An address nobody recorded: in the status, in the paths, and in the report.
   await page.fill("#ip", "10.0.0.99");
@@ -616,10 +620,11 @@ try {
     const top = x.getBoundingClientRect().top, box = document.getElementById("panel").getBoundingClientRect();
     return top >= box.top - 1 && top < box.bottom;
   });
-  const folded = { "compromised-section": true, paths: true, routes: false, contacts: false, flagged: false, clocks: false, "not-read": false,
+  // Attack paths, and nothing to say of them: not there (D61).
+  const folded = { "compromised-section": true, routes: false, contacts: false, flagged: false, clocks: false, "not-read": false,
                    sessions: false, excludes: false, changes: false };
   const fresh = async () => {
-    await page.goto(`${BASE}/?ip=10.0.0.9&dir=in`);
+    await load(`${BASE}/?ip=10.0.0.9&dir=in`);
     await waitStatus(/^10\.0\.0\.9: /);
     await settled();
     await page.waitForFunction(() => document.getElementById("flagged-count").textContent);
@@ -636,10 +641,23 @@ try {
   assert.deepEqual(await page.$$eval("#panel p, #panel li.hint", (l) => l.filter((x) => x.checkVisibility()).map((x) => x.textContent)), []);
   // What is left open or folded stays so; what opens because it was asked for doesn't.
   await page.click("#sessions > summary");
+  const markTwo = async (method) => {
+    for (const ip of ["10.0.0.5", "10.0.0.20"]) await page.request[method](`${BASE}/api/compromised`, { headers: { "X-ThreatBridge": "1" }, data: { ip } });
+    await page.waitForFunction((n) => document.getElementById("compromised-section-count").textContent === n, method === "post" ? "2" : "0");
+    await page.waitForFunction((shown) => document.getElementById("paths").checkVisibility() === shown, method === "post");
+    await settled();
+  };
+  await markTwo("post");
+  assert.equal((await parts()).find(([id]) => id === "paths")[1], true);
   await page.focus("#paths > summary");
   await page.keyboard.press("Enter");
+  await markTwo("delete");
+  assert.ok(await page.$eval("#compromised-section > summary", (x) => x === document.activeElement), "the focus isn't lost with it");
   await fresh();
-  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, paths: false });
+  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true });
+  await markTwo("post");
+  assert.equal((await parts()).find(([id]) => id === "paths")[1], false);
+  await markTwo("delete");
   await page.evaluate(() => { document.getElementById("panel").style.maxHeight = "150px"; });     // little of it fits
   const inbound = await at("node#10\\.0\\.0\\.5");
   await page.mouse.click(inbound.x, inbound.y, { button: "right" });
@@ -649,7 +667,7 @@ try {
   await page.mouse.click(inbound.x, inbound.y, { button: "right" });
   await menuClick("Inside hosts that talked to it");
   await waitStatus(/^10\.0\.0\.5: \d+ inside host\(s\) talked to it/);
-  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, paths: false, routes: true, contacts: true });
+  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, routes: true, contacts: true });
   assert.ok(await inPanel("#contacts > summary"));
   // A click on the map brings its details into view. A new map has none yet.
   await settled();
@@ -677,7 +695,131 @@ try {
   await shot("panel");
   await clickMap(page);
   await fresh();
-  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true, paths: false });
+  assert.deepEqual(Object.fromEntries(await parts()), { ...folded, sessions: true });
+
+  // What the page shows (D61). The settings used less often are behind More, which says how many are set, as they
+  // limit what is asked next even out of sight.
+  const seen = (id) => page.locator(id).isVisible(), more = () => page.textContent("#more");
+  assert.deepEqual([await seen("#range-from"), await more(), await page.getAttribute("#more", "aria-expanded")], [false, "More", "false"]);
+  const toolbar = () => page.$$eval("#toolbar > label, #toolbar > button", (l) => new Set(l.filter((x) => x.checkVisibility())
+    .map((x) => Math.round(x.getBoundingClientRect().bottom))).size);
+  assert.equal(await toolbar(), 1, "one row");
+  assert.equal(await page.$eval("#status-line", (x) => Math.round(x.getBoundingClientRect().height / parseFloat(getComputedStyle(x).fontSize) * 10) / 10), 1.4);
+  await page.click("#more");
+  assert.deepEqual([await seen("#range-from"), await page.getAttribute("#more", "aria-expanded")], [true, "true"]);
+  const middle = await cyEval(() => { const { cy } = window.threatbridge, b = cy.elements().renderedBoundingBox(); return [cy.height() - document.getElementById("cy").clientHeight, (b.y1 + b.y2 - cy.height()) / 2]; });
+  assert.ok(middle[0] === 0 && Math.abs(middle[1]) < 2, `the whole map stays in the middle of the room it has now: ${middle}`);
+  assert.ok(!(await seen("#apply-protocol")), "no protocol to apply");
+  const set = [];
+  await page.fill("#range-from", "2024-05-01T00:00:00Z");
+  set.push(await more());
+  await page.selectOption("#order", "bytes");
+  await page.fill("#limit", "7");
+  await page.selectOption("#protocol", "smb");
+  set.push(await more());
+  assert.ok(await seen("#apply-protocol"));
+  await page.click("#clear");
+  set.push(await more());
+  assert.deepEqual(set, ["More (1)", "More (4)", "More (3)"]);
+  await clickMap(page);
+  await waitStatus(/^10\.0\.0\.9: showing top 2 by volume of 2 /);
+  await settled();
+  await page.waitForFunction(() => (JSON.parse(sessionStorage.getItem("threatbridge-working-map")) || { map: { settings: {} } }).map.settings.order === "bytes");
+  await load();                                              // open as it was left; its count from the settings that came back
+  await waitStatus(/^Restored /);
+  assert.deepEqual([await seen("#range-from"), await more()], [true, "More (3)"]);
+  await page.fill("#range-from", "");
+  await page.selectOption("#order", "top");
+  await page.fill("#limit", "50");
+  assert.equal(await more(), "More");
+  await page.click("#more");
+  await load();
+  await waitStatus(/^Restored /);
+  assert.ok(!(await seen("#range-from")), "folded as it was left");
+  await load(`${BASE}/?ip=10.0.0.9&dir=in&range_from=2024-05-01T00:00:00Z`);
+  await waitStatus(/^10\.0\.0\.9: /);
+  assert.deepEqual([await seen("#range-from"), await more()], [false, "More (1)"], "a link's time range");
+
+  // Only the connections of what is selected, or pointed at in the list, have their labels.
+  await fresh();
+  const five = await at("node#10\\.0\\.0\\.5");
+  await page.mouse.click(five.x, five.y, { button: "right" });
+  await menuClick("Expand inbound, before");
+  await page.waitForFunction(() => window.threatbridge.cy.getElementById("203.0.113.66").nonempty());
+  await settled();
+  const labels = () => cyEval(() => window.threatbridge.cy.edges().filter((e) => e.pstyle("label").strValue).map((e) => e.id()).sort());
+  const select = (id) => cyEval((i) => { const cy = window.threatbridge.cy; cy.elements().unselect(); if (i) cy.getElementById(i).select(); }, id);
+  await select(null);
+  assert.deepEqual(await labels(), []);
+  await select("10.0.0.5");
+  assert.deepEqual(await labels(), ["10.0.0.5->10.0.0.9", "203.0.113.66->10.0.0.5"]);
+  await select("10.0.0.77->10.0.0.9");
+  assert.deepEqual(await labels(), ["10.0.0.77->10.0.0.9"]);
+  await select(null);
+  await page.hover('#strip-rows tr[data-edge="203.0.113.66->10.0.0.5"]');
+  assert.deepEqual(await labels(), ["203.0.113.66->10.0.0.5"]);
+
+  // A connection of one page of flows has no buttons to turn it.
+  const one = await at("edge#10\\.0\\.0\\.77-\\>10\\.0\\.0\\.9", "edge");
+  await page.mouse.click(one.x, one.y);
+  await page.waitForFunction(() => document.querySelector("#flows .pager span"));
+  assert.deepEqual([await page.textContent("#flows .pager"), await page.locator("#flows .pager button").count()], ["1–1 of 1", 0]);
+
+  // A mark's times and note are there from the first host typed. They stay: the list under the form mustn't
+  // move away from a click on it.
+  const markForm = () => page.$$eval("#compromised-form input", (l) => l.map((x) => x.checkVisibility()));
+  assert.deepEqual(await markForm(), [true, false, false, false]);
+  const [typed, mark] = await page.$$eval("#compromised-ip, #compromised-form button", (l) => l.map((x) => { const b = x.getBoundingClientRect(); return [b.left, b.right, b.top, b.bottom]; }));
+  assert.ok(mark[0] > typed[1] && mark[2] < typed[3] && mark[3] > typed[2], `Mark beside the address: ${[typed, mark]}`);
+  await page.focus("#compromised-ip");
+  assert.deepEqual(await markForm(), [true, true, true, true]);
+  await page.focus("#ip");
+  assert.deepEqual(await markForm(), [true, true, true, true]);
+
+  // An expansion that found nobody comes back with a reload, though nothing on the map moved for it.
+  const queries = () => cyEval(() => JSON.parse(sessionStorage.getItem("threatbridge-working-map")).map.queries.length);
+  await page.waitForTimeout(500);                           // whatever moved is kept by now
+  const before = await queries(), outsider = await at("node#203\\.0\\.113\\.66");
+  await select("203.0.113.66");
+  await page.mouse.click(outsider.x, outsider.y, { button: "right" });
+  await menuClick("Expand inbound, before");
+  await waitStatus(/^203\.0\.113\.66: nobody connected to it/);
+  await page.waitForFunction((n) => JSON.parse(sessionStorage.getItem("threatbridge-working-map")).map.queries.length === n, before + 1);
+  // What is only for the one looking isn't kept.
+  assert.ok(await cyEval(() => window.threatbridge.cy.edges(".told").nonempty()));
+  assert.doesNotMatch(await page.evaluate(() => sessionStorage.getItem("threatbridge-working-map")), /"told"/);
+
+  // A report's reader can't select anything, and hasn't the manual at hand: its picture of the map has every
+  // connection's label, and the legend's names in full. The page is as it was after it.
+  await markTwo("post");
+  await select(null);
+  await page.evaluate(() => {
+    const { cy } = window.threatbridge, make = window.cytoscape, { png } = cy, labelled = () => cy.edges(":visible").filter((e) => e.pstyle("label").strValue).length;
+    window.drew = { all: cy.edges(":visible").length };
+    cy.png = function (options) { window.drew.labels = labelled(); return png.call(this, options); };
+    window.cytoscape = Object.assign((options) => { window.drew.legend = options.elements.map((x) => x.data.label).filter((x) => x); return make(options); }, make);
+  });
+  const files = [], keep = (d) => files.push(d);
+  page.on("download", keep);
+  await page.click("#report");
+  await waitStatus(/^Saved the report: /);
+  for (let i = 0; i < 100 && files.length < 3; i++) await page.waitForTimeout(50);
+  page.off("download", keep);
+  const drew = await page.evaluate(() => window.drew);
+  assert.ok(drew.all > 1 && drew.labels === drew.all, JSON.stringify(drew));
+  assert.ok(drew.legend.includes("suspect, connected to a compromised host") || drew.legend.includes("address held by several machines"), JSON.stringify(drew.legend));
+  assert.deepEqual(await labels(), []);
+  await markTwo("delete");
+
+  // Without a map, no button for what needs one.
+  assert.deepEqual([await seen("#tidy"), await seen("#report"), await seen("#export-csv")], [true, true, true]);
+  await cyEval(() => { window.threatbridge.cy.elements().remove(); });
+  await page.waitForFunction(() => document.getElementById("tidy").hidden && document.getElementById("exports").hidden);
+  await page.evaluate(() => sessionStorage.clear());
+  await load(`${BASE}/?range_from=2024-05-01T00:00:00Z`);
+  await waitStatus(/^Case: /);
+  assert.equal(await more(), "More (1)");
+  assert.deepEqual([await seen("#tidy"), await seen("#report"), await seen("#export-csv")], [false, false, false]);
 
   assert.deepEqual(errors, [], "browser console errors");
   console.log("Case-mode UI test passed");

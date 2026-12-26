@@ -28,7 +28,7 @@ const SETTINGS = ["ip", "ts", "direction", "window", "range-from", "range-to", "
 const QUERY_FIELDS = ["op", "ip", "ts", "direction", "time", "anchor", "last", "window", "limit", "order", "a", "b", "from", "to",
                       "src", "dst", "src_time", "dst_time", "id", "source", "target"];
 
-const kept = (x) => x.classes().filter((c) => c !== "pointed" && c !== "grouped");
+const kept = (x) => x.classes().filter((c) => !["pointed", "grouped", "told"].includes(c));
 
 function mapDocument() {
   return {
@@ -118,6 +118,7 @@ export function keepWorking() {
   }, 300);
 }
 cy.on("add remove position viewport", keepWorking);
+cy.on("data", "node", keepWorking);             // expanded, and nobody new: the map stays as it was, its queries don't
 
 export async function restoreWorking() {
   let saved = null;

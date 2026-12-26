@@ -79,8 +79,7 @@ export async function excludesChanged(r, theirs) {
 // Changes to the shared exclude list ask first (D37): they change every analyst's map, and
 // what an entry hid doesn't come back to a map by itself.
 export async function addExclude(entry) {
-  if (!agrees(`Add ${entry} to the shared exclude list? It goes from every analyst's map, and threat ` +
-                      "lines and paths won't cross it.")) return false;
+  if (!agrees(`Add ${entry} to the shared exclude list, for every analyst?`)) return false;
   const r = await write("/api/excludes", "POST", { entry });
   const gone = await excludesChanged(r);
   const resolved = (r.resolved || {})[r.entry];

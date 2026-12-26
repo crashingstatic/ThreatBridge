@@ -1,5 +1,6 @@
 // The menus of a host, a connection and the map, and Security Onion's searches they open.
 import { cfg, state } from "./state.js";
+import { timesText } from "./text.js";
 import { $, el, fail, menu, setStatus } from "./base.js";
 import { cy, isGroup } from "./canvas.js";
 import { ask, getJSON, withRange } from "./requests.js";
@@ -31,8 +32,8 @@ export function showMenu(x, y, items, fromKeyboard) {
   menuFrom = fromKeyboard ? document.activeElement : null;
   menu.replaceChildren(...items.map((it) => {
     if (it === "-") return el("li", { className: "sep", role: "separator" });
-    if (it.title) return el("li", { className: "title", textContent: it.title });
-    const li = el("li", { textContent: it.label, tabIndex: -1 });
+    if (it.title) return el("li", { className: "title", textContent: timesText(it.title) });
+    const li = el("li", { textContent: timesText(it.label), tabIndex: -1 });
     li.setAttribute("role", "menuitem");
     li.addEventListener("click", () => { leaveMenu(); Promise.resolve(it.action()).catch(fail); });
     return li;
@@ -101,7 +102,7 @@ export function connectionMenu(e, x, y, fromKeyboard) {
                  action: () => toggleOnlyFlow(e) });
   }
   if (cfg.soc_pivots !== false) {
-    items.push({ label: `Filter SOC Dashboards: all conversations up to IOC time`, action: () => openPivot(a, b, until) },
+    items.push({ label: "Open connection in SOC dashboard", action: () => openPivot(a, b, until) },
                { label: "Copy SOC query", action: () => copyPivot(a, b, until) });
   }
   if (items.length) showMenu(x, y, [{ title: `${a} ↔ ${b}` }, ...items], fromKeyboard);
@@ -126,10 +127,10 @@ export function hostMenu(n, x, y, fromKeyboard) {
   nodeDetails(n);
   showMenu(x, y, [
     { title: `${n.id()} @ ${contactsShown(n).join(" → ") || "now"}` },
-    { label: "Expand inbound: who connected to it (past)", action: () => expand(n.id(), "in", "before") },
-    { label: "Expand outbound: who it connected to (future)", action: () => expand(n.id(), "out", "after") },
-    { label: "Expand outbound: who it connected to (past)", action: () => expand(n.id(), "out", "before") },
-    { label: "Expand inbound: who connected to it (future)", action: () => expand(n.id(), "in", "after") },
+    { label: "Expand inbound, before", action: () => expand(n.id(), "in", "before") },
+    { label: "Expand outbound, after", action: () => expand(n.id(), "out", "after") },
+    { label: "Expand outbound, before", action: () => expand(n.id(), "out", "before") },
+    { label: "Expand inbound, after", action: () => expand(n.id(), "in", "after") },
     "-",
     ...(cfg.soc_pivots === false ? [] :
       [{ label: "Open host in SOC dashboard", action: () => openPivot(n.id(), null, null) }]),

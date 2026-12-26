@@ -71,7 +71,7 @@ async function refreshJoining(sent, wanted) {
   } catch (err) {
     if (wanted()) {
       applyJoining([]);
-      $("hidden-note").textContent += " The search for paths between compromised hosts stopped early: none is red.";
+      $("hidden-note").textContent += " The search for paths between compromised hosts stopped early.";
     }
     throw err;
   } finally {

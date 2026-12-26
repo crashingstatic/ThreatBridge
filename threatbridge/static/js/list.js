@@ -30,7 +30,7 @@ const SORTS = {
 };
 // What a row's connection is on the map, drawn in the same colour; the first that applies.
 const LOOKS = { "line-selected": "", down: "threat line: later", up: "threat line: earlier", route: "path between two hosts",
-                attack: "attack path", marked: "marked", joining: "suspect, on a path between compromised hosts" };
+                attack: "attack path", marked: "marked", joining: "suspect, on a path" };
 
 function listRows() {
   const rows = links().not(".mark-hidden").map((e) => {

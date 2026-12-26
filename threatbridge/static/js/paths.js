@@ -1,7 +1,7 @@
 // Attack paths between marked hosts, every path between two hosts, and the timelines of both and of
 // threat lines.
 import { cfg, state } from "./state.js";
-import { accountNames, cellText, duration, protocolName, thousands } from "./text.js";
+import { accountNames, cellText, duration, protocolName, thousands, timesText } from "./text.js";
 import { $, button, clickable, count, el, fail, hintItem, keepFocus, setStatus, sleep } from "./base.js";
 import { cy } from "./canvas.js";
 import { unfold } from "./panel.js";
@@ -131,7 +131,7 @@ function timelineList(t) {
     .then(() => setStatus(`${t.title}: timeline copied to clipboard`)).catch(fail), { className: "copy" });
   const list = el("ol", { className: "timeline" }, ...t.rows.map((r) => {
     const li = el("li", { className: r.part || "" },
-                  el("span", { className: "time", textContent: r.time }),
+                  el("span", { className: "time", textContent: timesText(r.time) }),
                   r.gap ? el("span", { className: "gap", textContent: r.gap }) : "",
                   el("div", { textContent: r.hosts }), el("small", { textContent: r.meta }));
     if (r.accounts.length) li.append(el("small", { className: "accounts", textContent: `Account: ${r.accounts.join(", ")}` }));
@@ -170,7 +170,7 @@ export function showLineTimeline(r, conn, q) {
 function pathItem(p, what) {
   const hosts = [p.hops[0].source, ...p.hops.map((h) => h.target)];
   // In spans: a timestamp wraps as a whole.
-  const [first, last] = [p.hops[0], p.hops[p.hops.length - 1]].map((h) => el("span", { textContent: h.time }));
+  const [first, last] = [p.hops[0], p.hops[p.hops.length - 1]].map((h) => el("span", { textContent: timesText(h.time) }));
   const entry = el("div", { textContent: hosts.join(" → ") }, el("small", {}, first, " → ", last));
   const li = el("li", { className: "path" }, entry);
   if (p.hops[0].called_back) entry.append(el("small", { textContent: callBack(p.hops[0]) }));
@@ -233,6 +233,7 @@ function noPaths(why, again) {
   count("paths", "");
   const li = hintItem(why);
   if (again) li.append(" ", button(again, () => refreshPaths(false, true)));
+  $("paths").hidden = false;
   keepFocus($("path-list"), () => $("path-list").replaceChildren(li));
 }
 
@@ -260,6 +261,9 @@ function showPaths(r, quiet) {
   });
   if (!r.pairs.length && compromised.size > 1) entries.push(hintItem("No time-consistent path between the marked hosts."));
   if (r.absent.length) entries.push(hintItem(absentText(r.absent)));
+  // Nothing to say: not there, and the focus is with the marks it came from (D61).
+  if (!entries.length && $("paths").contains(document.activeElement)) $("compromised-section").querySelector("summary").focus();
+  $("paths").hidden = !entries.length;
   keepFocus($("path-list"), () => $("path-list").replaceChildren(...entries));
   const more = r.pairs.some((pair) => pair.truncated) ? "+" : "";
   count("paths", compromised.size > 1 ? `${thousands(paths.length)}${more}` : "");
@@ -277,19 +281,18 @@ function compromiseTime(ip, end) {
 export function routeEnd(ip, end) {
   const other = end === "src" ? "dst" : "src";
   $(`route-${end}`).value = ip;
-  $(`route-${end}-time`).value = compromiseTime(ip, end);
+  $(`route-${end}-time`).value = timesText(compromiseTime(ip, end));
   const otherIp = $(`route-${other}`).value.trim();
   if (otherIp && otherIp !== ip) return findRoutes();
   unfold("routes");
   $(`route-${other}`).focus();
-  setStatus(`Now enter the host to find paths ${end === "src" ? "to" : "from"} (side panel)`);
   return null;
 }
 
 async function findRoutesBetween(src, dst) {
   for (const [end, ip] of [["src", src], ["dst", dst]]) {
     $(`route-${end}`).value = ip;
-    $(`route-${end}-time`).value = compromiseTime(ip, end);
+    $(`route-${end}-time`).value = timesText(compromiseTime(ip, end));
   }
   await findRoutes();
 }
@@ -309,7 +312,7 @@ async function findRoutes() {
   try {
     r = await logged(q, "routes");
   } catch (err) {
-    if (!err.late) $("route-summary").textContent = `${src} to ${dst}: the search stopped early.`;
+    if (!err.late) $("route-summary").textContent = `${src} to ${dst}: the search stopped early`;
     throw err;
   }
   draw(q, r);
@@ -318,8 +321,7 @@ async function findRoutes() {
     const edges = cy.edges(".route");
     focus(edges.union(edges.connectedNodes()));
   }
-  setStatus(`${$("route-summary").textContent} At most ${cfg.threat_hops} hops, ${q.window} at a host nobody marked.`,
-            false, r.truncated);
+  setStatus($("route-summary").textContent, false, r.truncated);
 }
 
 // Every path between two hosts, drawn and listed.
@@ -330,9 +332,8 @@ export function showRoutes(r) {
   if (!r.paths.length) $("route-list").append(hintItem("No time-consistent path."));
   if (r.absent.length) $("route-list").append(hintItem(absentText(r.absent)));
   $("route-summary").textContent = r.truncated
-    ? `First ${r.paths.length} paths from ${r.src} to ${r.dst}, shortest first. There are more: ` +
-      "narrow them with the Window, the time range or the exclude list."
-    : `${r.paths.length} path(s) from ${r.src} to ${r.dst}.`;
+    ? `First ${r.paths.length} paths from ${r.src} to ${r.dst}, shortest first; there are more`
+    : `${r.paths.length} path(s) from ${r.src} to ${r.dst}`;
 }
 
 $("route-form").addEventListener("submit", (e) => {

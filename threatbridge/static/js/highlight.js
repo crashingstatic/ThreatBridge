@@ -5,6 +5,7 @@ import { protocolName } from "./text.js";
 import { $ } from "./base.js";
 import { cy } from "./canvas.js";
 import { lightGroups } from "./groups.js";
+import { tellMore } from "./toolbar.js";
 
 export const protocolSelect = $("protocol");
 
@@ -17,7 +18,7 @@ function applyProtocol() {
       e.addClass(e.data("protocols").includes(want) ? "proto-hit" : "proto-dim");
     }
   });
-  $("apply-protocol").disabled = !want;
+  $("apply-protocol").hidden = !want;
 }
 
 // The drop-down lists every protocol on the map's edges, by name. A choice holds until
@@ -30,6 +31,7 @@ export function refreshProtocols() {
   if (chosen && !found.has(chosen)) options.unshift(new Option(`${protocolName(chosen)} (not on the map)`, chosen));
   protocolSelect.replaceChildren(new Option("All", ""), ...options);
   protocolSelect.value = chosen;
+  tellMore();
   applyProtocol();
 }
 

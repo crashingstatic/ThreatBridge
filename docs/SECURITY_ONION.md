@@ -36,7 +36,7 @@ Edit `securityonion/soc-actions.json`: replace `THREATBRIDGE_HOST` with the serv
 
 ## Links to SOC
 
-Right-click a connection → *Filter SOC Dashboards* opens SOC Dashboards with every conversation between those two hosts, in either direction, up to the IOC time and within the time range. The map's filters don't go with it.
+Right-click a connection → *Open connection in SOC dashboard* opens SOC Dashboards with every conversation between those two hosts, in either direction, up to the IOC time and within the time range. The map's filters don't go with it.
 
 ## Packets of a flow
 

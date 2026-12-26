@@ -1,5 +1,5 @@
 // The threat line through a connection (cases).
-import { cfg, state } from "./state.js";
+import { state } from "./state.js";
 import { $, setStatus } from "./base.js";
 import { cy } from "./canvas.js";
 import { askMap, params } from "./requests.js";
@@ -42,10 +42,8 @@ function lightLine(q, r) {
   state.shownLine = r;
   const count = (role) => r.nodes.filter((n) => n.role === role || n.role === "both").length;
   const off = lineOffMap(r).hosts;
-  setStatus(`Threat line through ${q.a} → ${q.b}: ${count("up")} earlier host(s) (violet), ` +
-            `${count("down")} later host(s) (teal)${off ? `, ${off} of them not on the map` : ""}; ` +
-            `≤ ${cfg.threat_hops} hops, ≤ ${q.window} at a host nobody marked.` +
-            (r.truncated ? " WARNING: stopped at the host limit; the line is incomplete." : ""), false, r.truncated);
+  setStatus(`Threat line through ${q.a} → ${q.b}: ${count("up")} earlier host(s), ${count("down")} later` +
+            `${off ? `, ${off} of them not on the map` : ""}${r.truncated ? " — WARNING: incomplete" : ""}`, false, r.truncated);
 }
 
 export function drawLine(r) {

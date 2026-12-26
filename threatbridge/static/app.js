@@ -13,13 +13,13 @@ import { refreshPaths } from "./js/paths.js";
 import { loadFlagged } from "./js/flagged.js";
 import { renderSessions, restoreWorking } from "./js/maps.js";
 import { clocksText, notReadText, showClocks, showNotRead } from "./js/evidence.js";
+import { tellMore } from "./js/toolbar.js";
 import "./js/csv.js";
 import "./js/report.js";
 
 (async function init() {
   try { applyConfig(await getJSON("/api/config")); } catch (_) { /* keep HTML defaults */ }
   getJSON("/api/excludes").then(renderExcludes).catch(() => {});
-  $("paths").hidden = !cfg.analysis;
   $("routes").hidden = !cfg.analysis;
   $("contacts").hidden = !cfg.contacts;
   $("flagged").hidden = !cfg.flagged;
@@ -35,11 +35,12 @@ function applyConfig(config) {
   Object.assign(cfg, config);
   $("window").value = cfg.default_window;
   $("limit").value = cfg.default_limit;
+  tellMore();
   $("compromised-note").maxLength = cfg.limits.note;
   if (!cfg.case) return;
   showBlankTime();
-  $("range-from").placeholder = "blank = start of data";
-  $("range-to").placeholder = "blank = end of data";
+  $("range-from").placeholder = "start of data";
+  $("range-to").placeholder = "end of data";
   const stopped = ["refused", "denied"].filter((s) => cfg.case[s]).map((s) => `${thousands(cfg.case[s])} ${s}`);
   setStatus(`Case: ${cfg.case.flows} flows between ${cfg.case.hosts} hosts, ${cfg.case.start} → ${cfg.case.end}` +
             (stopped.length ? `. Not shown: ${stopped.join(" and ")} connection(s)` : "") +
@@ -57,6 +58,7 @@ function openLinked() {
   if (["both", "in", "out"].includes(q.get("dir"))) $("direction").value = q.get("dir");
   showBlankTime();
   if (["top", "bottom", "bytes"].includes(q.get("order"))) $("order").value = q.get("order");
+  tellMore();
   // Looking back both ways from the end of what there was: no time was typed, so none is shown.
   const back = q.get("dir") === "both" && q.get("time") === "before" && q.get("ts");
   if (back) $("ts").value = "";

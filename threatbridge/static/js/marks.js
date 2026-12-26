@@ -250,6 +250,7 @@ async function unmarkFlow(key) {
   setStatus(`Unmarked the flow ${key.src} → ${key.dst} at ${key.start}`);
 }
 
+$("compromised-ip").addEventListener("focus", () => $("compromised-form").classList.add("used"));
 $("compromised-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const fields = ["compromised-ip", "compromised-time", "compromised-since", "compromised-note"];
@@ -335,9 +336,9 @@ async function shareMarks() {
     const gone = [...now.marked.filter((h) => !own.has(h.ip)).map((h) => h.ip),
                   ...now.flows.filter((f) => !ownFlows.has(flowKey(f))).map((f) => `${f.src} → ${f.dst} at ${f.start}`)];
     const others = now.marked.filter((h) => own.has(h.ip) && ["time", "since", "note"].some((k) => (h[k] || "") !== (own.get(h.ip)[k] || "")));
-    if (!agrees(`${changed}Replace the ${now.marked.length + now.flows.length} shared mark(s) with this map's ${mine}? ` +
-                 `${gone.length ? `Unmarked for everyone: ${some(gone)}. ` : ""}` +
-                 `${others.length ? `Times or notes replaced: ${some(others.map((h) => h.ip))}. ` : ""}Every analyst's map will show them.`)) return;
+    if (!agrees(`${changed}Replace the ${now.marked.length + now.flows.length} shared mark(s) with this map's ${mine}, for every analyst?` +
+                `${gone.length ? ` Unmarked: ${some(gone)}.` : ""}` +
+                `${others.length ? ` Times or notes replaced: ${some(others.map((h) => h.ip))}.` : ""}`)) return;
     try {
       r = await write("/api/compromised", "PUT", { hosts: marks.hosts, flows: marks.flows, version: now.version });
     } catch (err) {

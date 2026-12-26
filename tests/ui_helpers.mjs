@@ -26,12 +26,12 @@ export async function launch({ context = {}, expected = null, base = null } = {}
     const url = new URL(base);
     await ctx.addCookies([{ name: `tb_token_${url.port}`, value: process.env.TB_TOKEN, url: url.origin }]);
   }
-  // The side panel's parts unfolded, as an analyst who uses them all would have left them (D49).
+  // The side panel's parts and the toolbar's More unfolded, as an analyst who uses them all would have left them (D49).
   await ctx.addInitScript((ids) => {
     if (!localStorage.getItem("threatbridge-panel")) {
       localStorage.setItem("threatbridge-panel", JSON.stringify(Object.fromEntries(ids.map((id) => [id, true]))));
     }
-  }, ["routes", "contacts", "flagged", "sessions", "excludes"]);
+  }, ["routes", "contacts", "flagged", "sessions", "excludes", "more"]);
   const page = await ctx.newPage();
   if (COVERAGE_DIR) await page.coverage.startJSCoverage({ resetOnNavigation: false });
   const errors = [];
@@ -122,7 +122,7 @@ export const clickMap = (page) => accepting(page, /^Discard this map \(\d+ hosts
 const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const exclude = async (page, entry) => {
   await page.fill("#exclude-input", entry);
-  await accepting(page, new RegExp(`^Add ${literal(entry)} to the shared exclude list\\?`),
+  await accepting(page, new RegExp(`^Add ${literal(entry)} to the shared exclude list, for every analyst\\?$`),
                   () => page.press("#exclude-input", "Enter"));
 };
 export const unexclude = (page, entry) => accepting(

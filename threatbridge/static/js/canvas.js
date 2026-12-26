@@ -12,7 +12,7 @@ export const STYLE = [
   { selector: "node", style: {
       "background-color": COLORS.node, label: "data(label)", color: "#d8dee9", "text-wrap": "wrap",
       "font-size": 12, "text-valign": "bottom", "text-margin-y": 4, width: 18, height: 18,
-      "text-background-color": "#11151c", "text-background-opacity": 0.7, "text-background-padding": 1 } },
+      "text-background-color": "#11151c", "text-background-opacity": 0.85, "text-background-padding": 1 } },
   { selector: "node[?outside]", style: { "background-color": COLORS.outside, shape: "round-rectangle" } },
   // The IOC host: a diamond with a white border, not only its blue (D34); an
   // expanded host's border, below, still says how it was expanded.
@@ -27,9 +27,10 @@ export const STYLE = [
   { selector: "edge", style: {
       width: "mapData(logBytes, 2, 10, 1, 8)", "curve-style": "bezier",
       "line-color": COLORS.edge, "target-arrow-color": COLORS.edge, "source-arrow-color": COLORS.edge,
-      "target-arrow-shape": "triangle", "arrow-scale": 0.9, label: "data(label)",
-      "font-size": 8, color: "#8a94a6", "text-rotation": "autorotate", "text-background-color": "#11151c",
-      "text-background-opacity": 0.8, "text-background-padding": 1 } },
+      "target-arrow-shape": "triangle", "arrow-scale": 0.9, "font-size": 10, color: "#8a94a6", "text-rotation": "autorotate", "text-background-color": "#11151c",
+      "text-background-opacity": 0.85, "text-background-padding": 1 } },
+  // Its label only when it, or a host at its end, is chosen or pointed at (D61).
+  { selector: "edge.told, edge:selected, edge.pointed", style: { label: "data(label)" } },
   { selector: "node[?compromised]", style: {
       "background-color": COLORS.compromised, "border-width": 3, "border-color": COLORS.outline } },
   // Marked connections are solid, suspect ones dashed (D16). Marked ones, and those on a path
@@ -82,6 +83,18 @@ export const STYLE = [
   { selector: ".pointed", style: { opacity: 1, "overlay-color": "#fff", "overlay-opacity": 0.3, "z-index": 30 } },
 ];
 export const cy = cytoscape({ container: $("cy"), wheelSensitivity: 0.3, maxZoom: 1.6, style: STYLE });
+
+// The connections of the host selected have their labels (D61).
+let telling = false;
+cy.on("select unselect add", () => {
+  if (telling) return;
+  telling = true;
+  queueMicrotask(() => {
+    telling = false;
+    const told = cy.nodes(":selected").connectedEdges();
+    cy.batch(() => { cy.edges(".told").not(told).removeClass("told"); told.addClass("told"); });
+  });
+});
 
 export const threatbridge = window.threatbridge = { cy };      // for debugging, and for the browser tests
 // The map's hosts and connections, those in a group too (D53), but not the groups drawn for them.

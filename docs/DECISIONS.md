@@ -397,3 +397,17 @@ Nothing lost, and every map in step (fix plan items 49 to 52).
 3. *What two sensors saw counts once.* For each side of a connection, the packets and bytes of the sensor that saw the most of it; captures that don't overlap in time add up, whatever their names, as rotated files do. NetFlow: the exporter (its address and folder) that saw the most. Zeek: flows with the same ends, the same way round, that different sensors (D42) saw open at the same time, are one: that of the sensor that saw the most packets, over the time any did. Before, a beacon that a second sensor saw in part scored lower, or not at all. Limits: where each sensor saw another part of one side, that is too few; what one capture file holds twice (two interfaces that saw the same) still counts twice; and so does the same traffic in two forms (a capture and NetFlow or a Zeek log).
 4. *The map.* A time typed without a zone is UTC when it is compared too. When a browser has been told to show no more questions, it answers no at once: the status line says that nothing was done, and which question it was. A host's holders are listed once each. A search for a large network draws at most 500 connections (D25).
 5. *Statuses.* *Done* means run against the real thing (above).
+
+## D61. Names on the page, explanations in the documents
+
+*Owner, 2026-12-26; INT-18, INT-20*
+
+The toolbar took two rows of 14 controls and an empty line, 160 pixels, and texts said what things mean: "Both: inbound (past) and outbound (future)", "≤ 6 hops, ≤ 24h at a host nobody marked".
+
+1. *The page names things and says what was found.* What they mean is in [MAP.md](MAP.md): the directions, the limits of a search, the colours, what the exclude list does, whose marks an opened map shows. A warning that an answer lacks something stays, as does the reason nothing was found (D48) and what a question is about (D37). The report keeps its explanations, as its readers don't have this manual at hand; so does the legend in its picture of the map, where every connection has its label.
+2. *One row in the toolbar*: the host, its time, *Direction*, *Window*, *Map*, *Filter* and *Find host*. The time range, *Peers*, *N*, the protocol highlighted and *Clear* are behind *More*, which stays as the analyst left it, in that browser. As a time range out of sight could mislead, *More* says how many of them are set. *Tidy* is on the map.
+3. *What can't be used isn't there*: *Tidy*, *Export CSV* and *Report* without a map, *Attack paths* with nothing to say, *Apply as filter* with no protocol chosen, the pager of a single page. The form for a mark shows its times and note once it is in use.
+4. *A host's details* leave out what the map shows or only the program needs: whether it is the IOC host, its hops from it, which ways it was expanded, its number of connections, and that it isn't compromised.
+5. *A connection's label* is drawn for the connection selected, those of the host selected, and the one pointed at in the list. The list has every connection's.
+6. *Times* are written without `.000`. Exports, the report and what is copied have the milliseconds.
+7. *An expansion that finds nobody* is kept for a reload, as the map's other queries are. It wasn't, as only a change on the map saved it; the report made after a reload lacked it.

@@ -97,7 +97,6 @@ try {
   for (const [id, kind] of [[ONE, "node"], [`${ONE}->${SRV}`, "edge"]]) {
     await click(SRV);
     assert.deepEqual(await members(), []);
-    assert.equal((await details()).Degree, "61");
     assert.equal(await said(), "10.4.0.9, srv.corp.example, IOC host, 61 connection(s)");
     await click(id, {}, kind);
     assert.deepEqual(await selected(), [id]);

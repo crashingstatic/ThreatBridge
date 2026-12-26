@@ -29,7 +29,7 @@ Environment variables, read at start-up. In the container they are in `deploy/th
 | `TB_INTERNAL_NETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10` | the client's own networks: inside hosts, as *Who talked to* lists them |
 | `TB_WINDOW` / `TB_MAX_WINDOW` | `24h` / `30d` | the toolbar's *Window* to begin with, and the most it may be |
 | `TB_LIMIT` / `TB_MAX_LIMIT` | `50` / `200` | the toolbar's *N* to begin with, and the most it may be |
-| `TB_RARE_SCAN_CAP` | `10000` | most peers counted for Bottom N, Volume and, where needed, Top N (Security Onion) |
+| `TB_RARE_SCAN_CAP` | `10000` | most peers counted for *Fewest connections*, *Most bytes* and, where needed, *Most connections* (Security Onion) |
 | `TB_THREAT_HOPS` / `TB_THREAT_MAX_HOSTS` | `6` / `300` | threat line and attack path limits |
 | `TB_MAX_PATHS` | `500` | paths listed between two hosts |
 | `TB_LIVE_DNS` / `TB_DNS_TTL` / `TB_DNS_TIMEOUT` | `true` / `300` / `2` | live lookups of domain names on the exclude list |

@@ -1,18 +1,22 @@
 // Pieces of the page: elements, buttons, list entries, the status line, questions to the analyst.
-import { thousands, TIMESTAMP } from "./text.js";
+import { thousands, timesText, TIMESTAMP } from "./text.js";
 
 export const $ = (id) => document.getElementById(id);
 export const statusEl = $("status");
 export const menu = $("menu");
 
 export function setStatus(msg, isError, isWarn) {
-  statusEl.textContent = msg || "";
+  statusEl.textContent = timesText(msg || "");
   statusEl.classList.toggle("error", !!isError);
   statusEl.classList.toggle("warn", !!isWarn && !isError);
 }
 
 // Tell what went wrong, but not of an answer nobody waits for any more (askMap).
-export function fail(err) { if (!err.late) setStatus(err.message, !err.cancelled); }
+// A fault of the page itself goes to the console too, with where it happened. (No answer from the server is a TypeError as well.)
+export function fail(err) {
+  if (err instanceof ReferenceError || (err instanceof TypeError && !/fetch/i.test(err.message))) console.error(err);
+  if (!err.late) setStatus(err.message, !err.cancelled);
+}
 
 // An element with properties (textContent, className, ...) and children.
 export function el(tag, props, ...children) {
@@ -27,14 +31,14 @@ export function button(label, action, props) {
   b.addEventListener("click", () => Promise.resolve(action()).catch(fail));
   return b;
 }
-export const withTimes = (text) => String(text).split(TIMESTAMP)
+export const withTimes = (text) => timesText(text).split(TIMESTAMP)
   .map((part, i) => (i % 2 ? el("span", { className: "nowrap", textContent: part }) : part)).filter((p) => p !== "");
 
 // A list entry: its text, a note in small type under it (if any), and a button.
 export function listEntry(text, note, label, action) {
   const span = el("span", {}, ...withTimes(text));
-  if (note) span.append(el("small", { className: "resolved", textContent: note }));
-  return el("li", {}, span, button(label, action, { ariaLabel: `${label} ${text}` }));
+  if (note) span.append(el("small", { className: "resolved", textContent: timesText(note) }));
+  return el("li", {}, span, button(label, action, { ariaLabel: `${label} ${timesText(text)}` }));
 }
 
 export const hintItem = (text) => el("li", { className: "hint", textContent: text });
@@ -71,9 +75,9 @@ export function keepFocus(root, redraw) {
 // A question to the analyst. A browser told to show no more of them answers no at once, and what was
 // asked for would not be done without a word.
 export function agrees(question) {
-  const asked = performance.now(), yes = window.confirm(question);
+  const asked = performance.now(), yes = window.confirm(timesText(question));
   if (!yes && performance.now() - asked < 50) {
-    setStatus(`Not done: the browser no longer shows this page's questions until it is reloaded. This one was: ${question}`, true);
+    setStatus(`Not done: the browser hides this page's questions until it is reloaded: ${question}`, true);
   }
   return yes;
 }

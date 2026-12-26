@@ -12,7 +12,7 @@ Whatever a row says of Security Onion is unverified, a *Done* row's too: no vers
 one (TEST_PLAN SO-01 to SO-07). Nor has any been used on a real intrusion, and no manual test has a
 result yet (TEST_PLAN, *Results*).
 
-D1 to D60 in the notes are the design decisions: [DECISIONS.md](DECISIONS.md).
+D1 to D61 in the notes are the design decisions: [DECISIONS.md](DECISIONS.md).
 
 ## Security
 
@@ -121,8 +121,9 @@ What several analysts, or one analyst with several cases, keep on the server.
 | INT-15 | SHALL ask before any change that loses work the map can't undo, above all work other analysts share, naming what goes and for whom | Done | D37 |
 | INT-16 | SHOULD list the connections on the map in time order, with when each was active, its flows and bytes, sortable, tied to what is selected on the map, and usable from the keyboard | Done | D47 |
 | INT-17 | SHOULD say why a search found nothing, and SHOULD draw a host's connections both ways on its first map | Done | D48 |
-| INT-18 | SHOULD keep the side panel short: parts that fold, with how much is in each, what was asked for in sight, and no hint texts | Done | D49 |
+| INT-18 | SHOULD keep the side panel short: parts that fold, with how much is in each, what was asked for in sight, and no hint texts | Done | D49, D61 |
 | INT-19 | SHOULD not move the map or the view for another analyst's change, and SHALL say when hosts came to the map out of view | Done | D51 |
+| INT-20 | SHOULD name things and say what was found, leave explaining to the documents, and show no control that can't be used; SHALL say when settings out of sight limit what is shown | Done | D61 |
 | INT-S1 | SHOULD provide undo/redo for analysis iterations | Missing | |
 | INT-S2 | SHOULD save and restore analysis sessions | Done | Saved maps (version 2): hosts with their positions, connections, highlights, view and toolbar, and the filters, the marks and the queries the map was built from, shared under a name or saved to a file; an opened map keeps its own marks until shared (D19). Exclude and compromised lists persist; `--db` keeps the parsed case; the URL keeps the root IP, time, direction, window, peer order and time range. |
 | INT-S3 | SHOULD export analysis results in standard formats (JSON, XML, CSV) | Done | Maps as JSON files; *Export CSV*: the marked hosts, and the marked and suspect flows on the map, as two CSV files (cells that would read as formulas are prefixed with `'`). No XML. |

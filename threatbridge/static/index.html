@@ -12,44 +12,47 @@
   <header id="toolbar">
     <h1 class="brand">ThreatBridge</h1>
     <label>Host / IOC IP <input id="ip" placeholder="10.0.0.5" autocomplete="off" spellcheck="false"></label>
-    <label>Anchor time (UTC) <input id="ts" placeholder="2024-05-01T12:00:00Z (blank = now)" spellcheck="false"></label>
+    <label>Anchor time (UTC) <input id="ts" placeholder="now" spellcheck="false"></label>
     <label>Direction
       <select id="direction">
-        <option value="both">Both: inbound (past) and outbound (future)</option>
-        <option value="in">Inbound: who connected to the host (past)</option>
-        <option value="out">Outbound: who the host connected to (future)</option>
+        <option value="both">Both</option>
+        <option value="in">Inbound</option>
+        <option value="out">Outbound</option>
       </select>
     </label>
     <label>Window <input id="window" size="5" value="24h"></label>
-    <label>Range from (UTC) <input id="range-from" placeholder="blank = no limit" spellcheck="false"></label>
-    <label>Range to (UTC) <input id="range-to" placeholder="blank = no limit" spellcheck="false"></label>
-    <label>Peers
-      <select id="order">
-        <option value="top">Top (most connections)</option>
-        <option value="bottom">Bottom (rarest)</option>
-        <option value="bytes">Volume (most bytes)</option>
-      </select>
-    </label>
-    <label>N <input id="limit" size="4" value="50"></label>
     <button id="go" type="button">Map</button>
-    <button id="tidy" type="button">Tidy</button>
-    <button id="clear" type="button">Clear</button>
-    <label>Highlight protocol
-      <select id="protocol"><option value="">All</option></select>
-    </label>
-    <button id="apply-protocol" type="button" disabled title="Add the protocol highlighted as a filter">Apply as filter</button>
-    <label class="filter">Filter (Enter applies)
+    <label class="filter">Filter
       <input id="filter" placeholder="e.g. (SMB || TLS) &amp;&amp; sport 42000" autocomplete="off" spellcheck="false">
     </label>
     <label>Find host <input id="find-host" placeholder="10.0.0.5" autocomplete="off" spellcheck="false"></label>
+    <button id="more" type="button" aria-expanded="false" aria-controls="more-fields">More</button>
     <ul id="filter-list" class="chips" aria-label="Filters applied"></ul>
     <span id="busy" hidden><span id="busy-text"></span> <button id="cancel" type="button">Cancel</button></span>
+    <div id="more-fields" role="group" aria-label="More settings" hidden>
+      <label>Range from (UTC) <input id="range-from" placeholder="no limit" spellcheck="false"></label>
+      <label>Range to (UTC) <input id="range-to" placeholder="no limit" spellcheck="false"></label>
+      <label>Peers
+        <select id="order">
+          <option value="top">Most connections</option>
+          <option value="bottom">Fewest connections</option>
+          <option value="bytes">Most bytes</option>
+        </select>
+      </label>
+      <label>N <input id="limit" size="4" value="50"></label>
+      <label>Highlight protocol
+        <select id="protocol"><option value="">All</option></select>
+      </label>
+      <button id="apply-protocol" type="button" hidden>Apply as filter</button>
+      <button id="clear" type="button">Clear</button>
+    </div>
     <div id="status-line"><span id="status" role="status"></span> <span id="hidden-note"></span> <span id="incomplete" role="status"></span></div>
   </header>
   <main>
     <div id="stage">
       <div id="lost" role="alert" hidden></div>
       <div id="unseen" role="status" hidden><span id="unseen-count"></span> <button id="unseen-fit" type="button">Fit</button></div>
+      <button id="tidy" type="button" hidden>Tidy</button>
       <div id="cy" tabindex="0" role="application" aria-label="Map" aria-describedby="map-size map-chosen"></div>
       <span id="map-size" class="unseen">empty</span> <span id="map-chosen" class="unseen" role="status"></span>
       <section id="strip" aria-label="Connections in time order" hidden>
@@ -84,8 +87,7 @@
       <section id="selected"><h2>Details</h2><div id="detail-body"></div></section>
       <details id="compromised-section" class="part" open>
         <summary><h2>Compromised hosts</h2> <span id="compromised-section-count" class="count"></span></summary>
-        <p id="local-marks" class="local-marks" hidden>Showing the marks saved with <span id="local-marks-name"></span>,
-          not the shared ones. Changes stay in this map until you share them.
+        <p id="local-marks" class="local-marks" hidden>Marks of <span id="local-marks-name"></span>, not shared
           <button id="share-marks" type="button">Share</button></p>
         <form id="compromised-form" class="entry-form route-form mark-form">
           <input id="compromised-ip" placeholder="10.0.0.5" spellcheck="false" autocomplete="off" aria-label="Host to mark compromised">
@@ -99,10 +101,10 @@
         <ul id="compromised-list" class="entries"></ul>
         <h3>Marked flows</h3>
         <ul id="marked-flow-list" class="entries"></ul>
-        <div class="file-buttons"><button id="export-csv" type="button">Export CSV</button>
+        <div id="exports" class="file-buttons" hidden><button id="export-csv" type="button">Export CSV</button>
           <button id="report" type="button">Report</button></div>
       </details>
-      <details id="paths" class="part" open>
+      <details id="paths" class="part" open hidden>
         <summary><h2>Attack paths</h2> <span id="paths-count" class="count"></span></summary>
         <ul id="path-list" class="entries"></ul>
       </details>
@@ -174,17 +176,17 @@
       </div>
       <div class="legend" aria-label="Legend">
         <span><span class="sw root"></span> IOC host</span>
-        <span><span class="sw clients"></span> ordinary clients of a host</span>
+        <span><span class="sw clients"></span> clients</span>
         <span><span class="sw outside"></span> outside address</span>
         <span><span class="sw wider"></span> more bytes</span>
         <span><span class="sw compromised"></span> compromised</span>
         <span><span class="sw marked-line"></span> marked connection</span>
-        <span><span class="sw joining-line"></span> suspect, on a path between compromised hosts</span>
+        <span><span class="sw joining-line"></span> suspect, on a path</span>
         <span><span class="sw suspect-line"></span> suspect</span>
-        <span><span class="sw called-line"></span> suspect, connected to a compromised host</span>
+        <span><span class="sw called-line"></span> suspect, calls back</span>
         <span><span class="sw attack"></span> attack path</span>
         <span><span class="sw route"></span> path between two hosts</span>
-        <span><span class="sw shared"></span> address held by several machines</span>
+        <span><span class="sw shared"></span> several machines</span>
         <span><span class="sw beacon"></span> beacon</span>
         <span><span class="sw long"></span> long connection</span>
         <span><span class="sw up"></span> threat line: earlier</span>

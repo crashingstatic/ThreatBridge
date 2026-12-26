@@ -11,6 +11,10 @@ export const protocolName = (p) => (cfg.protocol_names || {})[p] || p.toUpperCas
 // Text with each timestamp in it kept on one line (D34).
 export const TIMESTAMP = /(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)/;
 
+// Times as the page writes them: 2024-05-01T12:00:00Z, with milliseconds only if there are any (D61).
+// Those in quotes are part of a query, which stays as it was sent.
+export const timesText = (text) => String(text).replace(/(T\d\d:\d\d:\d\d)\.000Z(?!")/g, "$1Z");
+
 // "5.3 GB"; "" when unknown.
 export function volume(bytes) {
   if (bytes == null) return "";

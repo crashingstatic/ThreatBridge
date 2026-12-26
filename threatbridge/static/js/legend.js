@@ -6,7 +6,12 @@ import { cy, OFF, STYLE } from "./canvas.js";
 const PICTURE = 4000, LEGEND_ROOM = 440;
 export async function mapPicture() {
   const box = cy.elements().boundingBox(), scale = Math.min(2, (PICTURE - 40) / box.w, (PICTURE - LEGEND_ROOM) / box.h);
-  const map = await createImageBitmap(cy.png({ full: true, scale, output: "blob" }));
+  // In a picture nothing can be selected: it has every connection's label (D61).
+  const untold = cy.edges().not(".told");
+  untold.addClass("told");
+  const picture = cy.png({ full: true, scale, output: "blob" });
+  untold.removeClass("told");
+  const map = await createImageBitmap(picture);
   const legend = await createImageBitmap(legendPicture(Math.max(map.width, 1360) / 2));
   const canvas = document.createElement("canvas"), g = canvas.getContext("2d");
   canvas.width = Math.min(PICTURE, Math.max(map.width, legend.width) + 40);
@@ -31,6 +36,10 @@ const LEGEND = {
   long: ["edge[?long]", "edge", { long: true }], up: ["edge.up", "edge", {}, "up"], down: ["edge.down", "edge", {}, "down"],
 };
 
+// A report's reader has no manual at hand: what the picture says where the page has a short name (D61).
+const IN_FULL = { clients: "ordinary clients of a host", "joining-line": "suspect, on a path between compromised hosts",
+                  "called-line": "suspect, connected to a compromised host", shared: "address held by several machines" };
+
 // What on the map an entry explains.
 const explained = (kind) => cy.elements(LEGEND[kind][0]).not(OFF).not(kind.endsWith("-line") ? COVERED : null);
 
@@ -50,7 +59,7 @@ function legendPicture(width) {
   let x = 0, y = 0;
   const put = (id, at, data, classes) => elements.push({ data: Object.assign({ id, label: "" }, data), classes, position: { x: at, y } });
   for (const entry of document.querySelectorAll(".legend > span")) {
-    const kind = entry.querySelector(".sw").classList[1], text = entry.textContent.trim();
+    const kind = entry.querySelector(".sw").classList[1], text = IN_FULL[kind] || entry.textContent.trim();
     const [, group, data, classes] = LEGEND[kind], wide = SAMPLE + pen.measureText(text).width + 24;
     const there = explained(kind);
     if (there.empty()) continue;

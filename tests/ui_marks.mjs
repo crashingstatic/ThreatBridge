@@ -15,6 +15,7 @@ const { browser, ctx, page, errors, at, answer, unused, settled } = await launch
 
 const E = "10.9.0.1", A = "10.9.0.2", X = "10.9.0.3", B = "10.9.0.4", C = "10.9.0.5", F = "10.9.0.6", Y = "10.9.0.7";
 const R1 = "10.9.1.1", R2 = "10.9.1.2", GONE = "10.9.0.99";
+const told = (time) => time.replace(".000Z", "Z");          // as the page writes it (D61)
 const cyEval = (fn, arg) => inPage(page, fn, arg);
 const edge = (a, b) => `edge[id = "${a}->${b}"]`;
 const node = (ip) => `node[id = "${ip}"]`;
@@ -93,7 +94,7 @@ try {
   assert.deepEqual(await page.$$eval("#protocol option", (l) => l.map((o) => o.value)), ["", "rdp", "smb", "ssh", "ssl"]);
   // The legend says what each line is.
   assert.deepEqual(await page.$$eval(".legend > span", (l) => l.map((x) => x.textContent.trim()).slice(4, 8)),
-                   ["compromised", "marked connection", "suspect, on a path between compromised hosts", "suspect"]);
+                   ["compromised", "marked connection", "suspect, on a path", "suspect"]);
   await shot("marked-host");
   // Enter in the Window works it out anew. Each step came 5 minutes after the one before: with 4,
   // only X -> B leads to B.
@@ -109,7 +110,7 @@ try {
   // marked through it, reached at its start. From A and X, A -> Y and X -> C came after:
   // nothing is hidden now (ATK-5, INT-8).
   await menu(edge(A, X), "Mark compromised", "edge");
-  await page.waitForSelector(`#marked-flow-list li >> text=${A} → ${X} @ 2024-05-01T12:06:40.000Z`);
+  await page.waitForSelector(`#marked-flow-list li >> text=${A} → ${X} @ 2024-05-01T12:06:40Z`);
   assert.equal(await hiddenNote(), "");
   assert.ok((await classes(`${A}->${X}`)).includes("marked"));
   assert.ok(!(await classes(`${A}->${X}`)).includes("suspect"));
@@ -124,10 +125,10 @@ try {
   assert.equal(await style(`${E}->${A}`, "line-outline-width"), "0px");
   assert.deepEqual(await listed("#compromised-list li"), [
     [`${B} @ time unknown`, "Remove", "Note"],
-    [`${A} @ 2024-05-01T12:06:40.000Z`, "through 1 marked flow(s)", "Remove"],
-    [`${X} @ 2024-05-01T12:06:40.000Z`, "through 1 marked flow(s)", "Remove"]]);
+    [`${A} @ 2024-05-01T12:06:40Z`, "through 1 marked flow(s)", "Remove"],
+    [`${X} @ 2024-05-01T12:06:40Z`, "through 1 marked flow(s)", "Remove"]]);
   assert.deepEqual(await listed("#marked-flow-list li"),
-                   [[`${A} → ${X} @ 2024-05-01T12:06:40.000Z`, "tcp 50151 → 445", "Remove", "Note"]]);
+                   [[`${A} → ${X} @ 2024-05-01T12:06:40Z`, "tcp 50151 → 445", "Remove", "Note"]]);
   p = await at(edge(A, X), "edge");
   await page.mouse.click(p.x, p.y, { button: "right" });
   assert.deepEqual(await menuItems(), [`${A} ↔ ${X}`, "Unmark compromised"]);
@@ -190,7 +191,7 @@ try {
 
   // Apply as filter: the protocol previewed becomes a filter, and the preview goes back to All
   // (INT-6). With TLS only, the threat line's connection doesn't pass: that query is skipped.
-  assert.ok(await page.$eval("#apply-protocol", (b) => b.disabled));
+  assert.ok(await page.$eval("#apply-protocol", (b) => b.hidden));
   await page.selectOption("#protocol", "ssl");
   await page.click("#apply-protocol");
   await waitStatus(/^Re-ran 2 of 3 queries with 1 filter\(s\): 2 host\(s\), 0 connection\(s\)\. Left out: no flows from 10\.9\.0\.2 to 10\.9\.0\.3 in that time range$/);
@@ -392,7 +393,7 @@ try {
   const mark = (path, data, method = "post") => page.request[method](`${BASE}/api/compromised${path}`, {
     headers: { "X-ThreatBridge": "1" }, data });
   await mark("", { ip: C, time: "2024-05-01T12:16:40Z" });
-  await other.waitForSelector(`#compromised-list li >> text=${C} @ 2024-05-01T12:16:40.000Z`, { timeout: 8000 });
+  await other.waitForSelector(`#compromised-list li >> text=${C} @ 2024-05-01T12:16:40Z`, { timeout: 8000 });
   const bf = { src: B, dst: F, start: "2024-05-01T12:21:40.000Z", sport: 50153, dport: 22, proto: "tcp" };
   await mark("/flows", bf);
   await other.waitForSelector(`#marked-flow-list li >> text=${B} → ${F}`, { timeout: 8000 });
@@ -476,7 +477,7 @@ try {
   answer((d) => { asked = d.message(); d.dismiss(); });
   await page.click("#share-marks");
   await page.waitForTimeout(300);
-  assert.equal(asked, `Replace the 2 shared mark(s) with this map's 2? Unmarked for everyone: ${C}. Every analyst's map will show them.`);
+  assert.equal(asked, `Replace the 2 shared mark(s) with this map's 2, for every analyst? Unmarked: ${C}.`);
   assert.ok(await page.locator("#local-marks").isVisible());
   assert.deepEqual((await shared()).hosts.map((h) => h.ip), [B, C]);
   // They are still its own after a reload, and still not shared.
@@ -496,12 +497,12 @@ try {
   await page.click("#share-marks");
   for (let i = 0; i < 100 && questions.length < 2; i++) await page.waitForTimeout(50);
   assert.deepEqual(questions, [
-    `Replace the 2 shared mark(s) with this map's 2? Unmarked for everyone: ${C}. Times or notes replaced: ${B}. Every analyst's map will show them.`,
-    `The shared marks have changed meanwhile. Replace the 4 shared mark(s) with this map's 2? Unmarked for everyone: ${C}, ${F}, ` +
-    `${A} → ${X} at ${made.start}. Times or notes replaced: ${B}. Every analyst's map will show them.`]);
+    `Replace the 2 shared mark(s) with this map's 2, for every analyst? Unmarked: ${C}. Times or notes replaced: ${B}.`,
+    `The shared marks have changed meanwhile. Replace the 4 shared mark(s) with this map's 2, for every analyst? Unmarked: ${C}, ${F}, ` +
+    `${A} → ${X} at ${told(made.start)}. Times or notes replaced: ${B}.`]);
   assert.deepEqual((await shared()).marked.map((h) => h.ip).sort(), [B, C, F]);
   assert.ok(await page.locator("#local-marks").isVisible());
-  await accepting(page, /^Replace the 4 shared mark\(s\) with this map's 2\?/, () => page.click("#share-marks"));
+  await accepting(page, /^Replace the 4 shared mark\(s\) with this map's 2, for every analyst\?/, () => page.click("#share-marks"));
   await waitStatus(/^Shared this map's 2 mark\(s\) with every analyst$/);
   assert.ok(await page.locator("#local-marks").isHidden());
   assert.deepEqual((await shared()).hosts.map((h) => h.ip).sort(), [B, Y]);
@@ -541,12 +542,12 @@ try {
   await accepting(page, /^Unmark /, () => page.click(`#compromised-list li:has-text('${Y}') button`));
   await page.waitForFunction(() => window.threatbridge.cy.nodes().length === 2);   // then it goes (C2)
   await menu(edge(A, X), "Mark compromised", "edge");
-  await page.waitForSelector(`#marked-flow-list li >> text=${A} → ${X} @ ${T1}`);
+  await page.waitForSelector(`#marked-flow-list li >> text=${A} → ${X} @ ${told(T1)}`);
   assert.deepEqual((await shared()).flows, []);
   let flowAsked = null;
   answer((d) => { flowAsked = d.message(); return d.dismiss(); });
   await page.click("#marked-flow-list li button");
-  assert.equal(flowAsked, `Unmark the flow ${A} → ${X} at ${T1} in this map?`);
+  assert.equal(flowAsked, `Unmark the flow ${A} → ${X} at ${told(T1)} in this map?`);
   assert.equal(await page.locator("#marked-flow-list li").count(), 1, "Cancel keeps it");
   await accepting(page, /^Unmark the flow 10\.9\.0\.2 → 10\.9\.0\.3 at .* in this map\?$/,
                   () => page.click("#marked-flow-list li button"));
@@ -585,7 +586,7 @@ try {
   await openFile(page, "v2.json", Object.assign({}, v2, { queries: [...v2.queries, { op: "something new" }] }));
   await waitStatus(/^Opened v2\.json: /);
   await settled();
-  assert.deepEqual(await listed("#marked-flow-list li"), [[`${A} → ${X} @ ${T1}`, "tcp 50151 → 445", "Remove", "Note"]]);
+  assert.deepEqual(await listed("#marked-flow-list li"), [[`${A} → ${X} @ ${told(T1)}`, "tcp 50151 → 445", "Remove", "Note"]]);
   assert.deepEqual(await listed("#filter-list li"), [["SMB", "×"]]);
   await page.click("#filter-list li button");
   await waitStatus(/^Re-ran 6 of 6 queries/);             // a query it doesn't know does nothing
@@ -606,7 +607,7 @@ try {
   await page.fill("#compromised-time", "2024-05-01T12:05:00Z");
   await page.fill("#compromised-since", "2024-05-01T12:05:00Z");
   await page.click("#compromised-form button");
-  await page.waitForSelector(`#compromised-list li >> text=${B} @ ${FIVE}, active from ${FIVE}`);
+  await page.waitForSelector(`#compromised-list li >> text=${B} @ ${told(FIVE)}, active from ${told(FIVE)}`);
   assert.equal(await page.inputValue("#compromised-since"), "");
   assert.equal(await hiddenNote(), "1 connection(s) hidden by marks");
   assert.deepEqual(await hidden(), [`${X}->${C}`, C]);
@@ -624,13 +625,13 @@ try {
   await page.fill("#compromised-ip", B);
   await page.fill("#compromised-time", "2024-05-01T12:05:00Z");
   await page.click("#compromised-form button");
-  assert.equal(sinceAsked, `${B} is marked compromised at ${FIVE}, active from ${FIVE} for everyone. Change it to 2024-05-01T12:05:00Z?`);
+  assert.equal(sinceAsked, `${B} is marked compromised at ${told(FIVE)}, active from ${told(FIVE)} for everyone. Change it to 2024-05-01T12:05:00Z?`);
   await page.fill("#compromised-ip", C);
   await page.fill("#compromised-time", "2024-05-01T13:00:00Z");
   await page.click("#compromised-form button");
   await page.waitForSelector("#path-list li.path");
   assert.deepEqual(await listed("#path-list li.path"),
-                   [[`${B} → ${X} → ${C}`, `${CALLED} → 2024-05-01T12:16:40.000Z`, `${X} connected to ${B}`]]);
+                   [[`${B} → ${X} → ${C}`, `${told(CALLED)} → 2024-05-01T12:16:40Z`, `${X} connected to ${B}`]]);
   await settled();
   assert.ok((await classes(`${X}->${B}`)).includes("attack-back") && !(await classes(`${X}->${C}`)).includes("attack-back"));
   assert.deepEqual(await hidden(), []);
@@ -640,9 +641,9 @@ try {
   // The ends of the paths fill in the times they go by: from B once active on it, to C by its time.
   await menu(node(B), "Find paths from this host");
   await menu(node(C), "Find paths to this host");
-  await waitStatus(/^1 path\(s\) from 10\.9\.0\.4 to 10\.9\.0\.5\. /);
+  await waitStatus(/^1 path\(s\) from 10\.9\.0\.4 to 10\.9\.0\.5$/);
   assert.deepEqual([await page.inputValue("#route-src-time"), await page.inputValue("#route-dst-time")],
-                   [FIVE, "2024-05-01T13:00:00.000Z"]);
+                   [told(FIVE), "2024-05-01T13:00:00Z"]);
   // An opened map keeps the times, its marks' too, and marks hosts the same way.
   const [timesFile] = await Promise.all([page.waitForEvent("download"), page.click("#session-download")]);
   const times = JSON.parse(await readFile(await timesFile.path(), "utf8"));
@@ -654,11 +655,11 @@ try {
   await waitStatus(/^Opened times\.json: /);
   await settled();
   assert.deepEqual((await listed("#compromised-list li")).map((l) => l[0]),
-                   [`${B} @ ${FIVE}, active from ${FIVE}`, `${C} @ 2024-05-01T13:00:00.000Z`]);
+                   [`${B} @ ${told(FIVE)}, active from ${told(FIVE)}`, `${C} @ 2024-05-01T13:00:00Z`]);
   await page.fill("#compromised-ip", F);
   await page.fill("#compromised-since", "2024-05-01T12:30:00Z");
   await page.click("#compromised-form button");
-  await page.waitForSelector(`#compromised-list li >> text=${F} @ time unknown, active from 2024-05-01T12:30:00.000Z`);
+  await page.waitForSelector(`#compromised-list li >> text=${F} @ time unknown, active from 2024-05-01T12:30:00Z`);
   assert.deepEqual((await shared()).hosts, []);
 
   await clickMap(page);                                  // the shared marks again: none
