@@ -1,62 +1,52 @@
-# PCAPMap
+# ThreatBridge
 
-PCAPMap is a graphical tool designed to visualize network traffic captured in PCAP files. By leveraging the power of Python and libraries such as Tkinter, Scapy, NetworkX, and Bokeh, PCAPMap provides an intuitive interface for users to load PCAP files, generate network maps, and interact with the visualized data.
+A map of who talked to whom, for working out how an attacker got in and where they went.
 
-## Getting Started
+Start from one suspicious address and a time. The map draws the hosts that connected to it before, and those it connected to after. Expand any of them, mark the ones you know are compromised, and ThreatBridge finds every path between them that fits in time.
 
-### Prerequisites
+It reads either:
 
-Ensure you have the following installed on your machine:
+- **evidence files,** after the fact: packet captures (pcap, pcapng), NetFlow (nfcapd), Zeek logs, DHCP logs and Windows Security event logs; or
+- **Security Onion 2.4,** live: Zeek's connection records in its Elasticsearch, opened from an alert in SOC.
 
-- Python 3.x
-- Tkinter
-- Scapy
-- NetworkX
-- Bokeh
+Threat lines, attack paths, beacons, accounts and machine names need evidence files.
 
-![image](https://github.com/mgalde/PCAPMap/assets/30883926/5a0d9571-b618-47f2-9429-239276b8abf2)
-
-
-You can install the necessary libraries using pip:
+## Quick start with evidence files
 
 ```bash
-pip install scapy networkx bokeh
+uv sync --no-default-groups                                 # the locked packages (uv: https://docs.astral.sh/uv/)
+uv run python -m threatbridge --case /cases/incident-42/    # files or directories, in any mix
 ```
 
-### Installation
+Open the address it prints when ready (`http://127.0.0.1:5055/?token=...`). Enter an IP and, if you know it, a time. NetFlow files need [nfdump](https://github.com/phaag/nfdump).
 
-1. Clone the repository or download the source code.
-2. Navigate to the project directory.
-3. Run the `PCAPAnalyzer.py` script to launch the application.
+| Option | |
+|---|---|
+| `--db FILE` | keep the parsed flows and reuse them while the evidence is unchanged |
+| `--yes` | don't ask before a build that will take more than 5 minutes |
+| `--skip-unreadable` | go on without files that can't be read, instead of asking |
 
-## Usage
+No evidence at hand? `TB_BACKEND=demo uv run python -m threatbridge` shows made-up data.
 
-1. Launch the application by executing the `PCAPAnalyzer.py` script.
-2. Click on the "Open PCAP" button to load a PCAP file.
-3. Once a PCAP file is loaded, the "Generate Network Map" button will become active. Click on it to generate the network map.
-4. The network map will be displayed in a new browser tab.
-5. Optionally, click on the "Save Network Map" button to save the network map to an HTML file.
-6. Click on the "Exit" button to close the application.
+## Quick start with Security Onion
 
-![image](https://github.com/mgalde/PCAPMap/assets/30883926/3c1f5551-56c9-40ca-91bc-1f66d3946640)
+ThreatBridge runs as a container on the manager. Analysts log in with client certificates. [docs/SECURITY_ONION.md](docs/SECURITY_ONION.md) has the steps. **It hasn't been tested on a live Security Onion install;** the same document lists what to check.
 
+## Documents
 
-
-
-![image](https://github.com/mgalde/PCAPMap/assets/30883926/6c104a6d-0043-4f34-a10a-4ff937763315)
-
-
-
-## Limitations
-
-- The program may struggle with very large PCAP files due to memory and processing limitations.
-- The generated network map is static and does not support real-time updates.
-- The visualization may become cluttered and hard to interpret with a high number of nodes and edges.
-
-## Contributing
-
-Feel free to fork the project, open issues, and submit pull requests. Your contributions are welcome!
+| | |
+|---|---|
+| [Using the map](docs/MAP.md) | Expanding, marking, threat lines, attack paths, filters, the exclude list, the report |
+| [Evidence files](docs/CASE_FILES.md) | What is read and how, clocks, storage, login, speed |
+| [Security Onion](docs/SECURITY_ONION.md) | Deployment, SOC actions, packet downloads, what to check |
+| [Settings](docs/SETTINGS.md) | Every `TB_*` environment variable |
+| [HTTP API](docs/API.md) | For scripts and other tools; also as OpenAPI at `/api/openapi.json` |
+| [Development](docs/DEVELOPMENT.md) | Tests, layout of the code, dependencies, releases |
+| [Requirements](docs/REQUIREMENTS.md) | What it has to do and the status of each; [why it works as it does](docs/DECISIONS.md) |
+| [Results](docs/RESULTS.md) | How well it finds attacks, measured; [trying it on a closed case](docs/PILOT.md) |
+| [Manual tests](docs/TEST_PLAN.md) | What automated tests can't check; [a test range for it](docs/TEST_RANGE_PROMPT.md) |
+| [Prior art](docs/PRIOR_ART.md) | Papers and tools that do something similar |
 
 ## License
 
-[MIT License](LICENSE)
+MIT. Cytoscape.js is MIT licensed; see `threatbridge/static/vendor/cytoscape.LICENSE`.
