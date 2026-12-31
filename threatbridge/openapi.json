@@ -67,7 +67,7 @@
     }
    },
    "get": {
-    "summary": "The shared marks (D15)",
+    "summary": "The shared marks",
     "responses": {
      "200": {
       "description": "OK",
@@ -92,7 +92,7 @@
    },
    "post": {
     "summary": "Mark a host compromised",
-    "description": "Marking a host again replaces its own mark; with no note, it keeps the note it had (D37).",
+    "description": "Marking a host again replaces its own mark; with no note, it keeps the note it had.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -243,7 +243,7 @@
    },
    "post": {
     "summary": "Mark a flow compromised",
-    "description": "Marking it again with a note replaces its note; with none, it keeps the note it had (D37).",
+    "description": "Marking it again with a note replaces its note; with none, it keeps the note it had.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -569,7 +569,7 @@
   },
   "/api/accounts": {
    "get": {
-    "summary": "The accounts that made a connection's flows (D28)",
+    "summary": "The accounts that made a connection's flows",
     "description": "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were open in [from, to]. Case backend only.",
     "parameters": [
      {
@@ -650,7 +650,7 @@
     }
    },
    "post": {
-    "summary": "The accounts that made a connection's flows (D28)",
+    "summary": "The accounts that made a connection's flows",
     "description": "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were open in [from, to]. Case backend only.",
     "parameters": [
      {
@@ -701,7 +701,7 @@
   },
   "/api/changes": {
    "get": {
-    "summary": "What was changed of what the analysts share, and by whom (D56)",
+    "summary": "What was changed of what the analysts share, and by whom",
     "description": "Marks, excludes, saved maps, and packets fetched from a sensor. Only ever added to; what a change took away is in the file itself (changes.jsonl, beside the marks).",
     "responses": {
      "200": {
@@ -725,7 +725,7 @@
   },
   "/api/config": {
    "get": {
-    "summary": "What a client needs to know about this server (D20)",
+    "summary": "What a client needs to know about this server",
     "responses": {
      "200": {
       "description": "OK",
@@ -787,7 +787,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -938,7 +938,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -1032,7 +1032,7 @@
   },
   "/api/evidence": {
    "get": {
-    "summary": "The case's evidence files with their SHA-256 (D31)",
+    "summary": "The case's evidence files with their SHA-256",
     "description": "Hashing starts on the first ask and runs in the background; ask again (about once a second) until done. The digests are kept until a file changes. Case backend only.",
     "responses": {
      "200": {
@@ -1059,7 +1059,7 @@
   },
   "/api/evidence/estimate": {
    "get": {
-    "summary": "How long hashing the evidence files would take (D37)",
+    "summary": "How long hashing the evidence files would take",
     "description": "Hashing starts with GET /api/evidence; this only estimates it. The map asks before hashing projected to take more than 5 minutes. Case backend only.",
     "responses": {
      "200": {
@@ -1154,7 +1154,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -1321,7 +1321,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -1415,7 +1415,7 @@
   },
   "/api/machines": {
    "get": {
-    "summary": "Every machine that held an address (D27)",
+    "summary": "Every machine that held an address",
     "description": "From the case's DHCP logs and the DHCP messages in its captures. Case backend only.",
     "parameters": [
      {
@@ -1470,7 +1470,7 @@
     }
    },
    "post": {
-    "summary": "Each host's names, and the machine behind its address, at its time (D27, D47)",
+    "summary": "Each host's names, and the machine behind its address, at its time",
     "description": "And how many machines held each address in the time range: more than one means the address changed hands. Names and machines come from a case's evidence: with the other backends there are none, only outside and excluded.",
     "parameters": [
      {
@@ -1622,7 +1622,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -1740,7 +1740,7 @@
   "/api/paths": {
    "get": {
     "summary": "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true searches anyway.",
+    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends when it is done, or when the client closes the connection. Once 10 s of work on the paths between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true searches anyway.",
     "parameters": [
      {
       "name": "src",
@@ -1822,7 +1822,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -1873,7 +1873,7 @@
    },
    "post": {
     "summary": "Every time-respecting path between two hosts, or between the marked hosts (case backend)",
-    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true searches anyway.",
+    "description": "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends when it is done, or when the client closes the connection. Once 10 s of work on the paths between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true searches anyway.",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -2006,7 +2006,7 @@
   },
   "/api/protocols": {
    "get": {
-    "summary": "How many flows carry each protocol in a time range (D20)",
+    "summary": "How many flows carry each protocol in a time range",
     "description": "Of the flows open in the time range that pass the filters. Without a time range: a case's whole span; Security Onion's last max_window. A Security Onion record naming several protocols counts for each.",
     "parameters": [
      {
@@ -2028,7 +2028,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -2068,7 +2068,7 @@
     }
    },
    "post": {
-    "summary": "How many flows carry each protocol in a time range (D20)",
+    "summary": "How many flows carry each protocol in a time range",
     "description": "Of the flows open in the time range that pass the filters. Without a time range: a case's whole span; Security Onion's last max_window. A Security Onion record naming several protocols counts for each.",
     "parameters": [
      {
@@ -2269,7 +2269,7 @@
      {
       "name": "filter",
       "in": "query",
-      "description": "a filter expression (D17); repeat for several, combined with AND",
+      "description": "a filter expression; repeat for several, combined with AND",
       "schema": {
        "items": {
         "type": "string"
@@ -2547,7 +2547,7 @@
   },
   "/api/joining": {
    "post": {
-    "summary": "The drawn connections on an attack path between two marked hosts (D45, case backend)",
+    "summary": "The drawn connections on an attack path between two marked hosts (case backend)",
     "description": "Every path that /api/paths could list counts, over the connections sent only. On a map with very many connections this can take longer than /api/suspect.",
     "parameters": [
      {
@@ -2662,7 +2662,7 @@
   },
   "/api/suspect": {
    "post": {
-    "summary": "What the marks keep of the drawn connections (D16, case backend)",
+    "summary": "What the marks keep of the drawn connections (case backend)",
     "parameters": [
      {
       "$ref": "#/components/parameters/write"
@@ -2858,7 +2858,7 @@
   "schemas": {
    "AccountLabel": {
     "additionalProperties": false,
-    "description": "An account a Windows Security event ties to a flow (D28).",
+    "description": "An account a Windows Security event ties to a flow.",
     "properties": {
      "account": {
       "description": "DOMAIN\\user, or user@REALM for Kerberos events",
@@ -3057,7 +3057,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -3172,7 +3172,7 @@
     ],
     "properties": {
      "incomplete": {
-      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; always empty with the other backends",
       "items": {
        "type": "string"
       },
@@ -3261,7 +3261,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -3433,7 +3433,7 @@
       "type": "integer"
      },
      "leases": {
-      "description": "DHCP holdings: who held which address when (D27)",
+      "description": "DHCP holdings: who held which address when",
       "type": "integer"
      },
      "dhcp_read_as_utc": {
@@ -3444,7 +3444,7 @@
       "type": "array"
      },
      "logons": {
-      "description": "flows labelled with the account that made them, from Windows Security events (D28)",
+      "description": "flows labelled with the account that made them, from Windows Security events",
       "type": "integer"
      },
      "clocks": {
@@ -3647,7 +3647,7 @@
    },
    "Clocks": {
     "additionalProperties": false,
-    "description": "The clocks behind the evidence (D42).",
+    "description": "The clocks behind the evidence.",
     "properties": {
      "tolerance": {
       "description": "seconds by which two times on a path may be the wrong way round",
@@ -3683,7 +3683,7 @@
    },
    "Config": {
     "additionalProperties": false,
-    "description": "What a client needs to know about this server (D20).",
+    "description": "What a client needs to know about this server.",
     "properties": {
      "api_version": {
       "description": "the API version this server speaks",
@@ -4072,7 +4072,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -4236,7 +4236,7 @@
     "additionalProperties": false,
     "properties": {
      "incomplete": {
-      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; always empty with the other backends",
       "items": {
        "type": "string"
       },
@@ -4528,7 +4528,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -4544,7 +4544,7 @@
     "additionalProperties": false,
     "properties": {
      "incomplete": {
-      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; always empty with the other backends",
       "items": {
        "type": "string"
       },
@@ -4596,7 +4596,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -4635,7 +4635,7 @@
    },
    "Evidence": {
     "additionalProperties": false,
-    "description": "The case's evidence files with their SHA-256 (D31).",
+    "description": "The case's evidence files with their SHA-256.",
     "properties": {
      "done": {
       "description": "every file hashed; until then, ask again",
@@ -4687,7 +4687,7 @@
    },
    "EvidenceEstimate": {
     "additionalProperties": false,
-    "description": "How long hashing the evidence files would take (D37).",
+    "description": "How long hashing the evidence files would take.",
     "properties": {
      "total": {
       "description": "bytes to hash",
@@ -4947,7 +4947,7 @@
       "description": "the flow's Community ID (version 1, seed 0), as Zeek, Suricata and Arkime record it; null for ICMP and SCTP, whose type, code or ports the readers don't keep. Security Onion: the one Zeek recorded, if any"
      },
      "accounts": {
-      "description": "the accounts that made it (D28); empty when none is known",
+      "description": "the accounts that made it; empty when none is known",
       "items": {
        "type": "string"
       },
@@ -5152,7 +5152,7 @@
    },
    "FilterVocabulary": {
     "additionalProperties": false,
-    "description": "The filter language (D17), taken from the parser itself.",
+    "description": "The filter language, taken from the parser itself.",
     "properties": {
      "fields": {
       "items": {
@@ -5346,7 +5346,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -5483,7 +5483,7 @@
       "description": "the flow's Community ID (version 1, seed 0), as Zeek, Suricata and Arkime record it; null for ICMP and SCTP, whose type, code or ports the readers don't keep. Security Onion: the one Zeek recorded, if any"
      },
      "accounts": {
-      "description": "case backend: the accounts that made it (D28)",
+      "description": "case backend: the accounts that made it",
       "items": {
        "$ref": "#/components/schemas/AccountLabel"
       },
@@ -5672,7 +5672,7 @@
     ],
     "properties": {
      "incomplete": {
-      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; always empty with the other backends",
       "items": {
        "type": "string"
       },
@@ -5803,7 +5803,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -5848,7 +5848,7 @@
       "type": "string"
      },
      "api_version": {
-      "description": "the API version this server speaks (D20)",
+      "description": "the API version this server speaks",
       "type": "integer"
      }
     },
@@ -5958,7 +5958,7 @@
       "type": "array"
      },
      "accounts": {
-      "description": "case backend: the accounts that made this hop's flow (D28)",
+      "description": "case backend: the accounts that made this hop's flow",
       "items": {
        "type": "string"
       },
@@ -6015,7 +6015,7 @@
       "type": "integer"
      },
      "names": {
-      "description": "its names at time (null: at the end), best first; at most 10 (D47)",
+      "description": "its names at time (null: at the end), best first; at most 10",
       "items": {
        "$ref": "#/components/schemas/HostName"
       },
@@ -6674,7 +6674,7 @@
       "type": "array"
      },
      "accounts": {
-      "description": "case backend with Windows events: the accounts on those flows (D28)",
+      "description": "case backend with Windows events: the accounts on those flows",
       "items": {
        "type": "string"
       },
@@ -6774,7 +6774,7 @@
    },
    "Machine": {
     "additionalProperties": false,
-    "description": "One machine's holding of an address (D27).",
+    "description": "One machine's holding of an address.",
     "properties": {
      "mac": {
       "type": "string"
@@ -6932,7 +6932,7 @@
    },
    "MadeWith": {
     "additionalProperties": false,
-    "description": "The settings an answer was worked out with (D31).",
+    "description": "The settings an answer was worked out with.",
     "properties": {
      "window": {
       "type": "string"
@@ -7000,7 +7000,7 @@
    },
    "MapDocument": {
     "additionalProperties": false,
-    "description": "A saved map (D19, D22): its hosts where they were, its connections with their counts as drawn,\nthe highlights (classes), the view, the toolbar, the filters, its own marks and the queries it was\nbuilt from, in order. The map reads only what it understands and leaves out what is malformed.",
+    "description": "A saved map: its hosts where they were, its connections with their counts as drawn,\nthe highlights (classes), the view, the toolbar, the filters, its own marks and the queries it was\nbuilt from, in order. The map reads only what it understands and leaves out what is malformed.",
     "properties": {
      "version": {
       "description": "1: saved before filters and marks; it has no filters, marks or queries",
@@ -7187,7 +7187,7 @@
    },
    "MapGroup": {
     "additionalProperties": false,
-    "description": "A host's ordinary clients drawn as one (D53): those of the map's edges with client that lead to it, and that nothing\nelse is known of. The hosts and edges themselves are in nodes and edges, the hosts without a position.",
+    "description": "A host's ordinary clients drawn as one: those of the map's edges with client that lead to it, and that nothing\nelse is known of. The hosts and edges themselves are in nodes and edges, the hosts without a position.",
     "properties": {
      "host": {
       "description": "the host they are clients of",
@@ -7233,7 +7233,7 @@
       "$ref": "#/components/schemas/Position"
      },
      "pinned": {
-      "description": "dragged by the analyst: automatic Fit leaves it where it is (D29)",
+      "description": "dragged by the analyst: automatic Fit leaves it where it is",
       "type": "boolean"
      },
      "classes": {
@@ -7543,7 +7543,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -7560,7 +7560,7 @@
    },
    "Marks": {
     "additionalProperties": false,
-    "description": "Marks to use instead of the shared ones (an opened map's own, D19).",
+    "description": "Marks to use instead of the shared ones (an opened map's own).",
     "properties": {
      "hosts": {
       "items": {
@@ -7607,7 +7607,7 @@
    },
    "MarksView": {
     "additionalProperties": false,
-    "description": "The marks (D15), shared by every analyst.",
+    "description": "The marks, shared by every analyst.",
     "examples": [
      {
       "flows": [
@@ -7720,7 +7720,7 @@
     ],
     "properties": {
      "incomplete": {
-      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; always empty with the other backends",
       "items": {
        "type": "string"
       },
@@ -7931,7 +7931,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -8009,7 +8009,7 @@
    },
    "Nothing": {
     "additionalProperties": false,
-    "description": "What there is of a host for which a search found no peers (D48).",
+    "description": "What there is of a host for which a search found no peers.",
     "properties": {
      "seen": {
       "anyOf": [
@@ -8261,7 +8261,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -8390,7 +8390,7 @@
         "type": "null"
        }
       ],
-      "description": "with direction in and order top, whether this client does what the host's other clients here do (D53), so that a map may draw them as one: not if it has under a quarter of the usual (median) connections, over ten times the usual bytes, a port or a protocol that fewer than a tenth of them used, or a flow with a known account; else null"
+      "description": "with direction in and order top, whether this client does what the host's other clients here do, so that a map may draw them as one: not if it has under a quarter of the usual (median) connections, over ten times the usual bytes, a port or a protocol that fewer than a tenth of them used, or a flow with a known account; else null"
      },
      "outside": {
       "description": "whether it is outside internal_nets",
@@ -8490,7 +8490,7 @@
     ],
     "properties": {
      "incomplete": {
-      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); always empty with the other backends",
+      "description": "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; always empty with the other backends",
       "items": {
        "type": "string"
       },
@@ -8561,7 +8561,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -8918,7 +8918,7 @@
       ]
      },
      "filters": {
-      "description": "filter expressions (D17), combined with AND",
+      "description": "filter expressions, combined with AND",
       "items": {
        "type": "string"
       },
@@ -8932,7 +8932,7 @@
    },
    "Unread": {
     "additionalProperties": false,
-    "description": "What of the evidence wasn't read (D39).",
+    "description": "What of the evidence wasn't read.",
     "properties": {
      "files": {
       "description": "files and folders not read at all",

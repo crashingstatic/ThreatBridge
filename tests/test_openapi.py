@@ -109,6 +109,15 @@ def test_api_md_leaves_parameters_and_fields_to_the_document():
     assert not re.search(r"^\| (Field|Parameter) \|", read("docs", "API.md"), re.M)
 
 
+def test_only_design_documents_cite_decisions():
+    """"D17" says nothing to who uses or calls ThreatBridge."""
+    design = {"DECISIONS.md", "REQUIREMENTS.md", "TEST_PLAN.md"}
+    files = [("README.md",), ("threatbridge", "openapi.json"), *(("docs", f) for f in os.listdir(os.path.join(ROOT, "docs"))
+                                                                if f.endswith(".md") and f not in design)]
+    assert len(files) > 10
+    assert {f[-1]: re.findall(r"\bD\d{1,2}\b", read(*f)) for f in files} == {f[-1]: [] for f in files}
+
+
 def test_the_version_is_the_same_everywhere(tmp_path):
     cfg = Config(backend="demo", live_dns=False, compromised_file=str(tmp_path / "c.json"))
     client = create_app(cfg, DemoBackend(cfg)).test_client()

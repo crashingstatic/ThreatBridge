@@ -1,18 +1,9 @@
 # ThreatBridge HTTP API
 
 The map uses this API, and scripts, MCP servers and data tools can too. API version **2**.
-Every endpoint is a stable interface (EXT-S2): its paths, parameters and fields stay as they are
-described. New endpoints, parameters and response fields can be added without changing the
-version; anything removed or changed in meaning raises it. `api_version`
-in `GET /healthz` and `GET /api/config` says which version a server speaks.
 
-Every endpoint's parameters, request body and response fields are described in the OpenAPI 3.1
-document, [`threatbridge/openapi.json`](../threatbridge/openapi.json), also served at
-`GET /api/openapi.json` (D21). It is generated from the code (`python -m threatbridge.apidoc`,
-which needs pydantic), and every response the API tests get is checked against it. This page has
-what a schema can't say.
-
-No version has been released yet. What changed while it was built is in [history/API_CHANGES.md](history/API_CHANGES.md).
+Every parameter and field is described in the OpenAPI document: `GET /api/openapi.json`, or
+[`threatbridge/openapi.json`](../threatbridge/openapi.json).
 
 ## Conventions
 
@@ -22,7 +13,7 @@ No version has been released yet. What changed while it was built is in [history
   open the printed address once in a browser, which sets a cookie (`tb_token_<port>`). Without
   it the answer is 401. Local mode also answers only requests whose `Host` header names this
   server (`localhost`, `127.0.0.1`, `[::1]`, the listening address, `TB_ALLOWED_HOSTS`); any
-  other gets 421 (D23).
+  other gets 421.
 - **Fields.** Every answer has exactly the fields its schema lists, those marked required always.
 - **Times** in answers are ISO-8601 UTC with milliseconds, e.g. `2024-05-01T12:00:00.000Z`. Times
   you send may also carry an offset (`+02:00`, converted to UTC), no zone (taken as UTC), or be
@@ -32,14 +23,14 @@ No version has been released yet. What changed while it was built is in [history
   (`TB_WINDOW`, `24h`).
 - **The time range** (`range_from`, `range_to`, optional, either end open) limits every query that
   takes it: only flows open at some time in it count (Security Onion and demo: that started in it).
-- **Filters** (D17), on every query about flows: repeat `filter=` in a query string, or send
+- **Filters**, on every query about flows: repeat `filter=` in a query string, or send
   `"filters": [...]` with a `POST`. A flow counts only if it matches every one, or is a marked
   flow. Up to `max_filters`, each up to `limits.filter_length` characters; an expression that
   can't be read is a 400 saying what and where (`GET /api/filter` checks one). Without filters,
   every flow counts.
 - **Queries as POST.** Each query that takes filters can also be a `POST` with its parameters in a
   JSON object (text or numbers, the same names), plus `filters` and `marks`: marks to use instead
-  of the shared ones (an opened map's own, D19), for what filters never hide and for attack paths
+  of the shared ones (an opened map's own), for what filters never hide and for attack paths
   and suspect connections.
 - **Writes** (`POST`, `PUT`, `DELETE`) send a JSON object and need the header `X-ThreatBridge: 1`;
   without it the answer is 403. Browsers cannot add that header to a cross-site request, which is
@@ -118,7 +109,7 @@ Saved maps:
 
 ## The filter language
 
-The language is D17 in the requirements. `filter` in `GET /api/config` gives its vocabulary,
+`filter` in `GET /api/config` gives the language's vocabulary,
 taken from the parser itself: the fields with what they compare, the kinds of value, the
 operators' spellings and the protocol names. Names are case-sensitive: fields in lower case,
 protocols in capitals. The grammar:
@@ -137,23 +128,23 @@ protocol    = "TCP" | "UDP" | a name in "protocols", or another Zeek service in 
 
 ## Marks and suspect connections
 
-The marks (D15) are shared by every analyst. A host is marked itself, with two optional times and a
+The marks are shared by every analyst. A host is marked itself, with two optional times and a
 note, or through a marked flow it is an end of. `hosts` in every answer about marks lists every
 marked host either way: its `count` is its own mark plus its marked flows, its `time` is when the
 attacker was in by, the earliest known of its own mark's time and those flows' starts, and its `since`
 is when they were active on it from. The searches use the latest of those times, not the earliest, so that
 no mark hides how the attacker got there. `marked` lists
 the hosts marked themselves. Unmarking a host also unmarks the flows it is an end of; marking a
-host or flow again replaces its mark, and keeps its note unless the request gives one (D37: a
+host or flow again replaces its mark, and keeps its note unless the request gives one (a
 note another analyst wrote since isn't lost to a client's older copy). `PUT /api/compromised` replaces every mark at once. It
 needs both lists and the `version` of the marks it replaces: if they have changed since, it is a 409 and nothing changes, and nor does
 it if any mark is invalid. The map does it to share an opened map's marks, after asking.
 `version` changes whenever the marks do, so a client can poll for other analysts' changes; the map polls the exclude list with them.
 
-`POST /api/suspect` says what the marks keep of the connections on a map (D16). Connections are
+`POST /api/suspect` says what the marks keep of the connections on a map. Connections are
 grouped into parts of the map, the hosts the connections sent join. In a part with no marked
 host a connection is `unaffected`. In a part with marks, a flow is suspect when it lies on a
-time-ordered line, by the rule of attack paths (D41), that ends at a marked host or starts at one, or
+time-ordered line, by the rule of attack paths, that ends at a marked host or starts at one, or
 when its source called a marked host by it (`called_back`, if that is the only reason). A connection that carries no marked or
 suspect flow is `hidden`; one that does is `kept`, with the
 counts, times, ports and protocols of those flows only, and `within`, the intervals in which they
@@ -161,11 +152,11 @@ fit, which `POST /api/flows` takes to list them. `POST /api/export` gives the sa
 marked host, for a CSV export.
 
 `POST /api/joining` takes the same request, and says which of those connections are on an attack path between
-two marked hosts, over the connections sent only (D45). It counts every path, not only those `/api/paths` lists.
+two marked hosts, over the connections sent only. It counts every path, not only those `/api/paths` lists.
 
 ## The map document
 
-What the map saves (D19, D22), with `POST /api/sessions` and in a file: a stable format,
+What the map saves, with `POST /api/sessions` and in a file: a stable format,
 `MapDocument` in the OpenAPI document. Version 2 holds the map's hosts where they were (`pinned`: the analyst dragged it there), its
 connections with their counts as drawn, the highlights, the view, the toolbar and the paths
 form, the filters, the map's own marks, and the queries it was built from, in order, so that it

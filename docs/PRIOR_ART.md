@@ -189,7 +189,7 @@ From Security Onion's release posts (read):
 - "Security Onion 2.4 will reach End Of Life (EOL) on October 1, 2026." ThreatBridge's README
   is written for 2.4.
 - 3.0.0 (2026-03-31): "3.0 no longer includes Stenographer and so full packet capture is
-  handled by Suricata." The PCAP paths (D12) need checking against that.
+  handled by Suricata." The PCAP paths need checking against that.
 - 3.2.0 ships Elasticsearch 9.3.7 and Zeek 8.0.9; 3.3.0 Elasticsearch 9.4.5. The posts say
   nothing about changes to the connection records' fields.
 - Pro features listed include "MCP Server", "External API", "Onion AI", an agentic framework

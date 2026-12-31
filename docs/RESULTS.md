@@ -1,7 +1,7 @@
 # Results
 
-How well ThreatBridge finds an attack, measured as [DECISIONS.md](DECISIONS.md) D35
-describes. Each run records the version, the date and the machine. Add runs at the top of
+How well ThreatBridge finds an attack. How it is measured is in
+[DECISIONS.md](DECISIONS.md#d35-measuring). Each run records the version, the date and the machine. Add runs at the top of
 their section.
 
 ## How to read the tables
@@ -46,7 +46,7 @@ SMB, RDP or FTP, no attack and one inside host, so it says nothing about the sea
 
 `python -m evaluation.measure`; CI holds floors on it (`tests/test_detection.py`).
 
-### 0.1.0, 2026-12-25: clocks measured (D42)
+### 0.1.0, 2026-12-25: clocks measured
 
 Now the clocks of two sensors are compared by the connections both saw, and corrected. The attacker's middle
 hop is recorded by a second sensor, 30 seconds behind, that also saw 2% of the other connections. The other
@@ -60,9 +60,9 @@ What the tolerance of 5 seconds costs, where sources share no connections: in th
 168 and 52 of 300 pairs are joined by a path, against 80, 37, 168 and 51 without it (in the order of the
 table below).
 
-### 0.1.0, 2026-12-25: with the rule of D41
+### 0.1.0, 2026-12-25: with the new search rule
 
-The same cases after the search's rule changed (DECISIONS.md, D41): a connection can be used
+The same cases after the search's rule changed: a connection can be used
 while it is open, a marked host can be left at any later time, and a host that connected to a
 marked one may be controlled through it. The clocks were still taken as right.
 
@@ -92,7 +92,7 @@ What it says:
   chains is listed until the Window is as wide as the wait, or that host is marked.
 - With only the victim marked, a call back shows as one suspect step. The hops beyond it (10 of 24)
   become suspect once the host that called is marked too.
-- Sensors 30 seconds apart still break two chains in six (fixed since, D42: the section above).
+- Sensors 30 seconds apart still break two chains in six (fixed since: the section above).
 - The price is more false paths where nobody attacked: 80 pairs in 300 joined (it was 35), and 168 (it was
   47) with a management server, whose sessions reach everything. When the marks also say since when the
   attacker was active, 37 and 51. A path between two marked hosts is a lead, not a finding.
@@ -111,7 +111,7 @@ The chains one by one:
 Every hop is still found and every chain listed. The victim alone points at 219 to 254 hosts of 525; paths
 at 4 to 9.
 
-### 0.1.0, 2026-12-25: attackers who don't move by the search's rule, before D41
+### 0.1.0, 2026-12-25: attackers who don't move by the search's rule, before the new one
 
 The chains measured first (below) move forward every 10 to 40 minutes, which is what the search
 assumes, so they could only be found. These are the same chains with one thing changed:
@@ -145,7 +145,7 @@ little by itself: about one pair in nine is joined by one where nobody attacked,
 management server. [FIX_PLAN.md](history/FIX_PLAN.md) items 23 to 26 are to find these attackers; the run
 above shows what the first three of them cost.
 
-### 0.1.0, 2026-11-24, before D41, Linux x86_64, 4 CPUs, Python 3.13 (cloud container)
+### 0.1.0, 2026-11-24, before the new search rule, Linux x86_64, 4 CPUs, Python 3.13 (cloud container)
 
 A seeded day of office traffic: 300 workstations, a domain controller, DNS, a proxy, a file
 server, ten application servers and five administrators' jump hosts, 30,000 flows. Three chains

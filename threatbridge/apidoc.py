@@ -52,7 +52,7 @@ Protocols = Annotated[list[str], Field(description=(
     "for TLS, ...), plus `icmp`, and `unknown` for flows nothing identified. Security Onion gives Zeek's own; "
     "case files are identified from the payload, then by well-known port"))]
 Ports = Annotated[list[int], Field(description="the most used destination ports, up to 5")]
-Filters = Annotated[list[str], Field(description="filter expressions (D17), combined with AND")]
+Filters = Annotated[list[str], Field(description="filter expressions, combined with AND")]
 Value = Union[str, float]           # a query's parameter in a POST body: text or a number
 
 
@@ -68,7 +68,7 @@ class Error(Shape):
 class Health(Shape):
     status: Literal["ok"]
     backend: Backend
-    api_version: int = Field(description="the API version this server speaks (D20)")
+    api_version: int = Field(description="the API version this server speaks")
 
 
 class Limits(Shape):
@@ -130,7 +130,7 @@ class FilterOperators(Shape):
 
 
 class FilterVocabulary(Shape):
-    """The filter language (D17), taken from the parser itself."""
+    """The filter language, taken from the parser itself."""
     fields: list[FilterField]
     kinds: FilterKinds
     operators: FilterOperators
@@ -149,7 +149,7 @@ class NotRead(Shape):
 
 
 class Unread(Shape):
-    """What of the evidence wasn't read (D39)."""
+    """What of the evidence wasn't read."""
     files: int = Field(description="files and folders not read at all")
     in_part: int = Field(description="files read in part")
     total: int = Field(description="entries, of which the list has the first (limits.unread)")
@@ -173,7 +173,7 @@ class Clock(Shape):
 
 
 class Clocks(Shape):
-    """The clocks behind the evidence (D42)."""
+    """The clocks behind the evidence."""
     tolerance: float = Field(description="seconds by which two times on a path may be the wrong way round")
     corrected: int = Field(description="sources whose times were corrected")
     groups: int = Field(description="1 if every clock could be compared with the others")
@@ -190,10 +190,10 @@ class CaseSummary(Shape):
     start: Optional[Time] = Field(description="the first flow's start; null for an empty case")
     end: Optional[Time] = Field(description="the last flow's start; null for an empty case")
     dns_names: int = Field(description="names in the evidence's DNS answers")
-    leases: int = Field(description="DHCP holdings: who held which address when (D27)")
+    leases: int = Field(description="DHCP holdings: who held which address when")
     dhcp_read_as_utc: list[str] = Field(description="Windows DHCP logs whose times, their server's local time, were "
                                                     "read as UTC because TB_DHCP_TIMEZONE isn't set")
-    logons: int = Field(description="flows labelled with the account that made them, from Windows Security events (D28)")
+    logons: int = Field(description="flows labelled with the account that made them, from Windows Security events")
     clocks: Clocks
     unread: Unread
 
@@ -204,7 +204,7 @@ class Directions(Shape):
 
 
 class Config(Shape):
-    """What a client needs to know about this server (D20)."""
+    """What a client needs to know about this server."""
     api_version: int = Field(description="the API version this server speaks")
     version: str = Field(description="ThreatBridge's own version, as released")
     limits: Limits
@@ -249,7 +249,7 @@ class ProtocolCount(Shape):
 
 class Answer(Shape):
     incomplete: list[str] = Field(description=(
-        "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set (D58); "
+        "what the answer lacks, as text: Elasticsearch searched only part of the records, or has no index or field of the name set; "
         "always empty with the other backends"))
 
 
@@ -286,7 +286,7 @@ class Peer(Shape):
     protocols: Protocols
     sensors: list[str] = Field(None, description=SENSORS)
     ordinary: Optional[bool] = Field(description=(
-        "with direction in and order top, whether this client does what the host's other clients here do (D53), so that a map may "
+        "with direction in and order top, whether this client does what the host's other clients here do, so that a map may "
         "draw them as one: not if it has under a quarter of the usual (median) connections, over ten times the usual bytes, a port "
         "or a protocol that fewer than a tenth of them used, or a flow with a known account; else null"))
     outside: bool = Field(description="whether it is outside internal_nets")
@@ -348,7 +348,7 @@ class Span(Shape):
 
 
 class Nothing(Shape):
-    """What there is of a host for which a search found no peers (D48)."""
+    """What there is of a host for which a search found no peers."""
     seen: Optional[Span] = Field(description=(
         "the first and last moment of its connections, either way, those that never got through too; null: the address is not in the evidence"))
     this_way: Optional[Span] = Field(description=(
@@ -387,7 +387,7 @@ class Neighbors(Answer):
 
 
 class AccountLabel(Shape):
-    """An account a Windows Security event ties to a flow (D28)."""
+    """An account a Windows Security event ties to a flow."""
     account: str = Field(description="DOMAIN\\user, or user@REALM for Kerberos events")
     event: Literal[4624, 4648, 4768, 4769] = Field(description="the event ID that tells it")
     logon_type: Optional[int] = Field(description="4624: the logon type (3 network, 8 network cleartext, 10 remote)")
@@ -417,7 +417,7 @@ class Flow(Shape):
         description="what stopped it: its other end refused it, or a firewall or router denied it. Such flows are "
                     "listed only with a filter that says refused or denied")
     community_id: Optional[str] = Field(description=COMMUNITY_ID)
-    accounts: list[AccountLabel] = Field(None, description="case backend: the accounts that made it (D28)")
+    accounts: list[AccountLabel] = Field(None, description="case backend: the accounts that made it")
     sensor: str = Field(None, description="Security Onion: the sensor that recorded it")
     id: str = Field(None, description="Security Onion: the connection log's Elasticsearch ID, for POST /api/pcap")
     soc_pcap: str = Field(None, description="Security Onion: SOC's link that has the sensor extract the flow's packets")
@@ -544,11 +544,11 @@ class LineEdge(Edge):
     """A host pair's flows that fit the line."""
     role: Literal["selected", "up", "down"]
     within: list[tuple[Time, Time]] = Field(description="when they fit, to list them (POST /api/flows)")
-    accounts: list[str] = Field(None, description="case backend with Windows events: the accounts on those flows (D28)")
+    accounts: list[str] = Field(None, description="case backend with Windows events: the accounts on those flows")
 
 
 class MadeWith(Shape):
-    """The settings an answer was worked out with (D31)."""
+    """The settings an answer was worked out with."""
     window: str
     hops: int
     range_from: Optional[Time]
@@ -582,7 +582,7 @@ class Hop(Shape):
     bytes_sent: Optional[int] = Field(description=SENT)
     bytes_received: Optional[int] = Field(description=RECEIVED)
     protocols: Protocols
-    accounts: list[str] = Field(None, description="case backend: the accounts that made this hop's flow (D28)")
+    accounts: list[str] = Field(None, description="case backend: the accounts that made this hop's flow")
 
 
 class Path(Shape):
@@ -683,7 +683,7 @@ class ExportFlow(Shape):
     bytes_sent: Optional[int] = Field(description=SENT)
     bytes_received: Optional[int] = Field(description=RECEIVED)
     community_id: Optional[str] = Field(description=COMMUNITY_ID)
-    accounts: list[str] = Field(description="the accounts that made it (D28); empty when none is known")
+    accounts: list[str] = Field(description="the accounts that made it; empty when none is known")
     status: Literal["marked", "suspect"]
 
 
@@ -762,7 +762,7 @@ class FlowMarkIn(MadeIn):
 
 
 class Marks(Shape):
-    """Marks to use instead of the shared ones (an opened map's own, D19)."""
+    """Marks to use instead of the shared ones (an opened map's own)."""
     hosts: list[HostMarkIn] = None
     flows: list[FlowMarkIn] = None
 
@@ -791,7 +791,7 @@ class MarkedHost(Shape):
 
 
 class MarksView(Shape):
-    """The marks (D15), shared by every analyst."""
+    """The marks, shared by every analyst."""
     model_config = example({
         "hosts": [{"ip": "10.0.0.20", "time": "2024-05-01T13:00:00.000Z", "since": None, "note": "EDR", "direct": True,
                    "count": 2}],
@@ -848,7 +848,7 @@ class Accounts(Shape):
 
 
 class Machine(Shape):
-    """One machine's holding of an address (D27)."""
+    """One machine's holding of an address."""
     mac: str
     name: Optional[str] = Field(description="its host name, if DHCP gave one")
     from_: Time = Field(alias="from")
@@ -885,7 +885,7 @@ class HostMachine(Shape):
     time: Optional[Time]
     machine: Optional[Machine] = Field(description="the holding covering time; null if none is known")
     machines: int = Field(description="the machines that held the address in the time range")
-    names: list[HostName] = Field(description="its names at time (null: at the end), best first; at most 10 (D47)")
+    names: list[HostName] = Field(description="its names at time (null: at the end), best first; at most 10")
     outside: bool = Field(description="whether it is outside internal_nets")
     excluded: bool = Field(description="whether an entry of the shared exclude list covers it")
 
@@ -905,7 +905,7 @@ class EvidenceFile(Shape):
 
 
 class EvidenceEstimate(Shape):
-    """How long hashing the evidence files would take (D37)."""
+    """How long hashing the evidence files would take."""
     total: int = Field(description="bytes to hash")
     seconds: float = Field(description=(
         "the estimate, from reading and hashing a sample of the largest file; 0 when the digests are known and "
@@ -913,7 +913,7 @@ class EvidenceEstimate(Shape):
 
 
 class Evidence(Shape):
-    """The case's evidence files with their SHA-256 (D31)."""
+    """The case's evidence files with their SHA-256."""
     done: bool = Field(description="every file hashed; until then, ask again")
     hashed: int = Field(description="bytes hashed so far")
     total: int = Field(description="bytes to hash")
@@ -960,7 +960,7 @@ class MapNode(Shape):
     """A host, where it was."""
     id: Annotated[str, Field(min_length=1)]
     position: Position = None
-    pinned: bool = Field(None, description="dragged by the analyst: automatic Fit leaves it where it is (D29)")
+    pinned: bool = Field(None, description="dragged by the analyst: automatic Fit leaves it where it is")
     classes: list[str] = Field(None, description=(
         "the highlights (up, down, line-selected, faded, attack, attack-back, route, route-back), and other classes, "
         "which opening a map ignores"))
@@ -974,7 +974,7 @@ class MapNode(Shape):
 
 
 class MapGroup(Shape):
-    """A host's ordinary clients drawn as one (D53): those of the map's edges with client that lead to it, and that nothing
+    """A host's ordinary clients drawn as one: those of the map's edges with client that lead to it, and that nothing
     else is known of. The hosts and edges themselves are in nodes and edges, the hosts without a position."""
     host: str = Field(description="the host they are clients of")
     outside: bool = Field(description="whether these are the outside addresses, or the inside ones")
@@ -1052,7 +1052,7 @@ Setting = Literal["ip", "ts", "direction", "window", "range-from", "range-to", "
 
 
 class MapDocument(Shape):
-    """A saved map (D19, D22): its hosts where they were, its connections with their counts as drawn,
+    """A saved map: its hosts where they were, its connections with their counts as drawn,
     the highlights (classes), the view, the toolbar, the filters, its own marks and the queries it was
     built from, in order. The map reads only what it understands and leaves out what is malformed."""
     version: Literal[1, 2] = Field(description="1: saved before filters and marks; it has no filters, marks or queries")
@@ -1072,7 +1072,7 @@ class MapDocument(Shape):
 
 RangeFrom = Annotated[str, Field(description="the start of the analyst's time range: only flows open in it count (Security Onion: that started in it)")]
 RangeTo = Annotated[str, Field(description="the end of the analyst's time range")]
-Filter = Annotated[list[str], Field(description="a filter expression (D17); repeat for several, combined with AND")]
+Filter = Annotated[list[str], Field(description="a filter expression; repeat for several, combined with AND")]
 Window = Annotated[str, Field(pattern=r"^\s*\d+\s*[smhdwSMHDW]\s*$", description=(
     "per hop: a number and a unit (s, m, h, d, w), at most max_window; default default_window"))]
 Hops = Annotated[int, Field(description="the hop limit, 1 to limits.hops; default threat_hops")]
@@ -1261,10 +1261,10 @@ class Endpoint:
 
 ENDPOINTS = {
     "about.healthz": Endpoint("Is the service up", Health),
-    "about.config": Endpoint("What a client needs to know about this server (D20)", Config),
+    "about.config": Endpoint("What a client needs to know about this server", Config),
     "about.openapi": Endpoint("This document", ("application/json", {"type": "object"})),
     "about.in_protocols": Endpoint(
-        "How many flows carry each protocol in a time range (D20)", ProtocolCounts, ProtocolsQuery,
+        "How many flows carry each protocol in a time range", ProtocolCounts, ProtocolsQuery,
         errors=(400, 500, 502), description=(
             "Of the flows open in the time range that pass the filters. Without a time range: a "
             "case's whole span; Security Onion's last max_window. A Security Onion record naming several "
@@ -1278,22 +1278,22 @@ ENDPOINTS = {
             "time range (the whole case without one), with its flows passing the filters. Hosts on the exclude "
             "list, and the target's own addresses, are left out. Case backend only.")),
     "connections.accounts": Endpoint(
-        "The accounts that made a connection's flows (D28)", Accounts, AccountsQuery, errors=(400, 501), description=(
+        "The accounts that made a connection's flows", Accounts, AccountsQuery, errors=(400, 501), description=(
             "From Windows Security events 4624, 4648, 4768 and 4769 matched to the flows src -> dst that were "
             "open in [from, to]. Case backend only.")),
     "about.evidence_estimate": Endpoint(
-        "How long hashing the evidence files would take (D37)", EvidenceEstimate, errors=(501,), description=(
+        "How long hashing the evidence files would take", EvidenceEstimate, errors=(501,), description=(
             "Hashing starts with GET /api/evidence; this only estimates it. The map asks before hashing projected "
             "to take more than 5 minutes. Case backend only.")),
     "about.evidence": Endpoint(
-        "The case's evidence files with their SHA-256 (D31)", Evidence, errors=(501,), description=(
+        "The case's evidence files with their SHA-256", Evidence, errors=(501,), description=(
             "Hashing starts on the first ask and runs in the background; ask again (about once a second) "
             "until done. The digests are kept until a file changes. Case backend only.")),
     "hosts.held_by": Endpoint(
-        "Every machine that held an address (D27)", MachinesOf, MachinesQuery, errors=(400, 501), description=(
+        "Every machine that held an address", MachinesOf, MachinesQuery, errors=(400, 501), description=(
             "From the case's DHCP logs and the DHCP messages in its captures. Case backend only.")),
     "hosts.machines": Endpoint(
-        "Each host's names, and the machine behind its address, at its time (D27, D47)", MachinesView, body=MachinesIn,
+        "Each host's names, and the machine behind its address, at its time", MachinesView, body=MachinesIn,
         errors=(400, 500), description=(
             "And how many machines held each address in the time range: more than one means the address changed hands. "
             "Names and machines come from a case's evidence: with the other backends there are none, only outside and excluded.")),
@@ -1357,14 +1357,14 @@ ENDPOINTS = {
             "With src and dst: every path from src to dst, up to limits.paths. With neither: the paths "
             "between each pair of marked hosts, with the times GET /api/compromised gives (in a POST, "
             "those of its marks), the first limits.paths_per_pair per pair. A search has no time limit: it ends "
-            "when it is done, or when the client closes the connection (D43). Once 10 s of work on the paths "
+            "when it is done, or when the client closes the connection. Once 10 s of work on the paths "
             "between marked hosts show that it would take more than 5 minutes, a 409 says how long; go_on=true "
             "searches anyway.")),
     "paths.suspects": Endpoint(
-        "What the marks keep of the drawn connections (D16, case backend)", Suspects, body=MarkedQuery,
+        "What the marks keep of the drawn connections (case backend)", Suspects, body=MarkedQuery,
         errors=(400, 500, 501)),
     "paths.joining": Endpoint(
-        "The drawn connections on an attack path between two marked hosts (D45, case backend)", Joining, body=MarkedQuery,
+        "The drawn connections on an attack path between two marked hosts (case backend)", Joining, body=MarkedQuery,
         errors=(400, 500, 501), description=(
             "Every path that /api/paths could list counts, over the connections sent only. On a map with "
             "very many connections this can take longer than /api/suspect.")),
@@ -1375,11 +1375,11 @@ ENDPOINTS = {
     "shared.excludes": Endpoint("The shared exclude list", Excludes, errors=(500,)),
     "shared.add_exclude": Endpoint("Add an IP, CIDR or domain name", Excludes, body=ExcludeEntry, errors=(400, 500)),
     "shared.remove_exclude": Endpoint("Remove one", Excludes, body=ExcludeEntry, errors=(400, 500)),
-    "shared.marks": Endpoint("The shared marks (D15)", MarksView, errors=(500,)),
+    "shared.marks": Endpoint("The shared marks", MarksView, errors=(500,)),
     "shared.mark": Endpoint("Mark a host compromised", MarksView, body=HostMarkIn, errors=(400, 500),
                                      description=(
                                          "Marking a host again replaces its own mark; with no note, it keeps the "
-                                         "note it had (D37).")),
+                                         "note it had.")),
     "shared.unmark": Endpoint("Unmark a host, with the marked flows it is an end of", MarksView,
                                        body=HostToUnmark, errors=(400, 500)),
     "shared.replace_marks": Endpoint(
@@ -1390,14 +1390,14 @@ ENDPOINTS = {
     "shared.mark_flow": Endpoint("Mark a flow compromised", MarksView, body=FlowMarkIn, errors=(400, 500),
                                           description=(
                                               "Marking it again with a note replaces its note; with none, "
-                                              "it keeps the note it had (D37).")),
+                                              "it keeps the note it had.")),
     "shared.unmark_flow": Endpoint("Unmark a flow", MarksView, body=FlowMarkIn, errors=(400, 500)),
     "shared.saved_maps": Endpoint("The saved maps, or with name the one saved under it", Union[Sessions, SavedMap],
                              SessionsQuery, errors=(400, 404, 500)),
     "shared.save_map": Endpoint("Save a map for every analyst", SaveResult, body=MapToSave, errors=(400, 409, 500)),
     "shared.delete_map": Endpoint("Delete a saved map", Sessions, body=MapToDelete, errors=(400, 404, 409, 500)),
     "shared.changes": Endpoint(
-        "What was changed of what the analysts share, and by whom (D56)", Changes, description=(
+        "What was changed of what the analysts share, and by whom", Changes, description=(
             "Marks, excludes, saved maps, and packets fetched from a sensor. Only ever added to; what a change took "
             "away is in the file itself (changes.jsonl, beside the marks).")),
 }

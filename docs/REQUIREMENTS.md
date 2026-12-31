@@ -164,7 +164,7 @@ What several analysts, or one analyst with several cases, keep on the server.
 | EXT-1 | SHALL provide plugin architecture compatible with Security Onion workflows | Partial | SOC action links and the Dashboards pivot. SOC action configuration not verified on a live install. |
 | EXT-2 | SHALL export identified attack paths as filtered PCAP files | TODO | D5 |
 | EXT-S1 | SHOULD integrate with common SIEM platforms for alert enrichment | Missing | Launched from SOC; does not enrich alerts. |
-| EXT-S2 | SHOULD support API endpoints for programmatic access | Done | JSON API for neighbours, flows, threat lines, paths, pivots, PCAP, excludes, compromised hosts and saved maps (mutual TLS), documented as a stable interface in [API.md](API.md) and the OpenAPI document (D21); tests keep both in step with the routes. |
+| EXT-S2 | SHOULD support API endpoints for programmatic access | Done | JSON API for neighbours, flows, threat lines, paths, pivots, PCAP, excludes, compromised hosts and saved maps (mutual TLS), documented in [API.md](API.md) and the OpenAPI document (D21), and stable within its version (D20); tests keep both in step with the routes. |
 | EXT-S3 | SHOULD provide webhook notifications | Missing | |
 | EXT-S4 | SHOULD describe the API in a machine-readable form, kept in step with the code | Done | D21. Generated from the code; every API response the tests get is checked against it. |
 | EXT-S5 | SHOULD let a client find out, from the API, what it needs to build valid requests: the API version, every limit, the filter vocabulary and the protocols in the data | Done | D20. The vocabulary is checked against what the parser takes. |
